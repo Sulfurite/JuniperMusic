@@ -2,6 +2,8 @@ use crate::{
     art::{Art, Key},
     catalog::{ApiError, Collection, Page, Storefront, ViewQuery},
     engine::{Command, Connection, Engine, Event},
+    login::Login,
+    lyrics::{Lyrics, LyricsError},
     model::{EndGate, Playback, Quality, Repeat, Settings, State, Theme, Track},
     skin::{self, Icon, Palette, icon_button},
 };
@@ -33,7 +35,7 @@ impl View {
         match self {
             Self::Browse => "Обзор",
             Self::Search => "Поиск",
-            Self::ForYou => "Для вас",
+            Self::ForYou => "Главная",
             Self::Library => "Медиатека",
             Self::Favorites => "Избранное",
             Self::Queue => "Очередь",
@@ -44,12 +46,20 @@ impl View {
     }
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum LibraryTab {
+    Songs,
+    Albums,
+    Playlists,
+}
 enum TrackAction {
     Play,
     Next,
     Queue,
     Favorite,
     Local,
+    Artist,
+    Copy,
     Jump(usize),
     Remove(usize),
 }
@@ -59,6 +69,7 @@ struct Cover {
     accent: Option<[u8; 3]>,
     used: Instant,
     retry: Instant,
+    loaded_at: Option<Instant>,
 }
 
 pub struct Juniper {
@@ -68,7 +79,7 @@ pub struct Juniper {
     file: PathBuf,
     dirty: Option<Instant>,
     view: View,
-    back: View,
+    navigation: Vec<(View, Option<Collection>)>,
     query: String,
     focus_search: bool,
     collection: Option<Collection>,
@@ -77,6 +88,7 @@ pub struct Juniper {
     stores: Vec<Storefront>,
     stores_error: Option<ApiError>,
     local_mode: bool,
+    library_tab: LibraryTab,
     favorite_pending: bool,
     notice: Option<(&'static str, Instant)>,
     generation: u64,
@@ -86,7 +98,14 @@ pub struct Juniper {
     seek: Option<f64>,
     quality_info: bool,
     covers: HashMap<Key, Cover>,
-    appearance: Option<(bool, [u8; 3])>,
+    appearance: Option<(bool, [u8; 3], bool, bool)>,
+    motion_allowed: bool,
+    login: Login,
+    lyrics_open: bool,
+    lyrics_id: u64,
+    lyrics: Option<Result<Arc<Lyrics>, LyricsError>>,
+    lyrics_cache: HashMap<(String, String), (Instant, Arc<Lyrics>)>,
+    lyric_focus: Option<usize>,
 }
 
 impl Juniper {
@@ -106,8 +125,8 @@ impl Juniper {
             settings,
             file,
             dirty: None,
-            view: View::Browse,
-            back: View::Browse,
+            view: View::ForYou,
+            navigation: Vec::new(),
             query: String::new(),
             focus_search: false,
             collection: None,
@@ -116,6 +135,7 @@ impl Juniper {
             stores: vec![],
             stores_error: None,
             local_mode: false,
+            library_tab: LibraryTab::Songs,
             favorite_pending: false,
             notice: None,
             generation: 0,
@@ -126,6 +146,13 @@ impl Juniper {
             quality_info: false,
             covers: HashMap::new(),
             appearance: None,
+            motion_allowed: skin::system_allows_animations(),
+            login: Login::default(),
+            lyrics_open: false,
+            lyrics_id: 0,
+            lyrics: None,
+            lyrics_cache: HashMap::new(),
+            lyric_focus: None,
         }
     }
 
@@ -143,11 +170,16 @@ impl Juniper {
         {
             match event {
                 Event::Connection(connection) => {
+                    if let Connection::Fault(error) = connection {
+                        self.login.finish(Err(error.message()));
+                    }
                     let loaded = self.has_catalog();
                     self.connection = connection;
                     if matches!(
                         self.connection,
-                        Connection::Fault(_) | Connection::SignedOut | Connection::ProtectionFailed
+                        Connection::Fault(_)
+                            | Connection::SignedOut { .. }
+                            | Connection::ProtectionFailed
                     ) {
                         self.state = State::default();
                         self.seek = None;
@@ -156,10 +188,29 @@ impl Juniper {
                     if self.has_catalog() && !loaded {
                         self.send(Command::Storefronts);
                         self.refresh();
+                        if let Some(track) = self
+                            .settings
+                            .queue
+                            .current
+                            .clone()
+                            .or_else(|| self.settings.queue.upcoming.first().cloned())
+                        {
+                            self.warm(track);
+                        }
                     }
                 }
                 Event::Page(id, result) if id == self.request => {
-                    self.page = Some(result.map(Arc::new))
+                    if self.settings.queue.current.is_none()
+                        && let Ok(page) = &result
+                        && let Some(track) = page
+                            .groups
+                            .iter()
+                            .flat_map(|group| &group.tracks)
+                            .find(|track| track.playable())
+                    {
+                        self.warm(track.clone());
+                    }
+                    self.page = Some(result);
                 }
                 Event::Storefronts(Ok(stores)) => {
                     self.stores = stores;
@@ -201,7 +252,27 @@ impl Juniper {
                         self.refresh();
                     }
                 }
+                Event::Lyrics(id, result) if id == self.lyrics_id => {
+                    if let (Ok(lyrics), Some(track)) = (&result, &self.settings.queue.current) {
+                        if self.lyrics_cache.len() >= 24
+                            && let Some(key) = self
+                                .lyrics_cache
+                                .iter()
+                                .min_by_key(|(_, (created, _))| *created)
+                                .map(|(key, _)| key.clone())
+                        {
+                            self.lyrics_cache.remove(&key);
+                        }
+                        self.lyrics_cache.insert(
+                            (track.id.clone(), track.store.clone()),
+                            (Instant::now(), lyrics.clone()),
+                        );
+                    }
+                    self.lyrics = Some(result);
+                }
                 Event::Notice(message) => self.notice(message),
+                Event::AuthStage(stage) => self.login.stage(stage),
+                Event::AuthFinished(result) => self.login.finish(result),
                 _ => {}
             }
         }
@@ -224,11 +295,16 @@ impl Juniper {
                 Some(ViewQuery::Search(self.query.trim().to_owned()))
             }
             View::ForYou => Some(ViewQuery::ForYou),
+            View::Library if self.library_tab == LibraryTab::Songs => Some(ViewQuery::LibrarySongs),
             View::Library => Some(ViewQuery::Library),
             View::Favorites if !self.local_mode => Some(ViewQuery::Favorites(
                 self.settings.favorites_playlist.clone(),
             )),
-            View::Collection => self.collection.clone().map(ViewQuery::Collection),
+            View::Collection => self
+                .collection
+                .clone()
+                .map(Box::new)
+                .map(ViewQuery::Collection),
             _ => None,
         };
         self.send(Command::Page(
@@ -239,18 +315,50 @@ impl Juniper {
 
     fn navigate(&mut self, target: View) {
         if target != self.view {
+            self.remember_view();
             self.view = target;
             self.refresh();
         }
     }
 
     fn open_collection(&mut self, collection: Collection) {
-        if self.view != View::Collection {
-            self.back = self.view;
-        }
+        self.remember_view();
         self.collection = Some(collection);
         self.view = View::Collection;
         self.refresh();
+    }
+
+    fn open_artist_for(&mut self, track: &Track) {
+        self.open_collection(Collection {
+            id: track.id.clone(),
+            kind: "artist-of-song".into(),
+            name: track.artist.clone(),
+            artist: String::new(),
+            store: track.store.clone(),
+            art: None,
+            genre: String::new(),
+            year: String::new(),
+            explicit: false,
+            artist_id: None,
+            release_date: String::new(),
+            copyright: String::new(),
+            wide_art: false,
+        });
+    }
+
+    fn remember_view(&mut self) {
+        if self.navigation.len() == 40 {
+            self.navigation.remove(0);
+        }
+        self.navigation.push((self.view, self.collection.clone()));
+    }
+
+    fn go_back(&mut self) {
+        if let Some((view, collection)) = self.navigation.pop() {
+            self.view = view;
+            self.collection = collection;
+            self.refresh();
+        }
     }
 
     fn changed(&mut self) {
@@ -281,6 +389,12 @@ impl Juniper {
         matches!(self.connection, Connection::Ready { .. })
     }
 
+    fn warm(&self, track: Track) {
+        if matches!(self.state.status, Playback::Idle | Playback::Ended) {
+            self.send(Command::Warm(track, self.settings.quality));
+        }
+    }
+
     fn play(&mut self, track: Track) {
         if !self.playable() {
             self.notice("Подключите Apple Music в настройках.");
@@ -299,10 +413,20 @@ impl Juniper {
         };
         self.seek = None;
         self.synced = Instant::now();
+        if self.lyrics_open {
+            self.refresh_lyrics();
+        }
         self.changed();
         self.send(Command::Play {
             generation: self.generation,
             track,
+            next: self
+                .settings
+                .queue
+                .upcoming
+                .first()
+                .cloned()
+                .filter(|_| self.settings.repeat != Repeat::One),
             quality: self.settings.quality,
         });
     }
@@ -380,6 +504,8 @@ impl Juniper {
                 }
                 self.changed();
             }
+            TrackAction::Artist => self.open_artist_for(track),
+            TrackAction::Copy => {}
             TrackAction::Jump(index) => {
                 if self.playable()
                     && let Some(track) = self.settings.queue.jump(index)
@@ -404,6 +530,7 @@ impl Juniper {
             cover.texture =
                 Some(ctx.load_texture("Apple Music", art.image, egui::TextureOptions::LINEAR));
             cover.accent = art.accent;
+            cover.loaded_at = Some(Instant::now());
         } else {
             cover.retry = Instant::now() + Duration::from_secs(35);
         }
@@ -432,6 +559,29 @@ impl Juniper {
     }
 
     fn cover(&mut self, ui: &Ui, rect: egui::Rect, template: Option<&str>, colors: Palette) {
+        self.cover_rounded(ui, rect, template, colors, 8);
+    }
+
+    fn cover_rounded(
+        &mut self,
+        ui: &Ui,
+        rect: egui::Rect,
+        template: Option<&str>,
+        colors: Palette,
+        radius: u8,
+    ) {
+        self.cover_painted(ui, rect, template, colors, (radius, 0.0));
+    }
+
+    fn cover_painted(
+        &mut self,
+        ui: &Ui,
+        rect: egui::Rect,
+        template: Option<&str>,
+        colors: Palette,
+        treatment: (u8, f32),
+    ) {
+        let (radius, drift) = treatment;
         if !ui.is_rect_visible(rect) {
             return;
         }
@@ -449,7 +599,7 @@ impl Juniper {
             if let Some(cover) = self.covers.get_mut(&key) {
                 cover.used = now;
                 if let Some(texture) = &cover.texture {
-                    return Some(texture.id());
+                    return Some((texture.id(), cover.loaded_at));
                 }
                 if cover.retry > now {
                     return None;
@@ -465,18 +615,44 @@ impl Juniper {
                         accent: None,
                         used: now,
                         retry: now + Duration::from_secs(30),
+                        loaded_at: None,
                     },
                 );
                 self.prune_covers();
             }
             None
         });
-        if let Some(texture) = texture {
+        if let Some((texture, loaded)) = texture {
+            let duration = if self.motion_allowed && self.settings.animations {
+                0.15
+            } else {
+                0.0
+            };
+            let t = loaded.map_or(1.0, |loaded| {
+                (loaded.elapsed().as_secs_f32() / duration).clamp(0.0, 1.0)
+            });
+            if duration > 0.0 && t < 1.0 {
+                ui.painter().rect_filled(rect, radius, colors.tile);
+                ui.ctx().request_repaint_after(Duration::from_millis(16));
+            }
+            let opacity = if duration == 0.0 {
+                1.0
+            } else {
+                1.0 - (1.0 - t).powi(3)
+            };
+            let ratio = (rect.width() / rect.height()).min(1.0);
+            let crop = (1.0 - ratio) * 0.5;
+            let uv = egui::Rect::from_min_max(
+                egui::pos2((crop + drift).clamp(0., 1.), 0.),
+                egui::pos2((1. - crop + drift).clamp(0., 1.), 1.),
+            );
             egui::Image::new((texture, rect.size()))
-                .corner_radius(7)
+                .uv(uv)
+                .corner_radius(radius)
+                .tint(Color32::WHITE.gamma_multiply(opacity))
                 .paint_at(ui, rect);
         } else {
-            ui.painter().rect_filled(rect, 7, colors.tile);
+            ui.painter().rect_filled(rect, radius, colors.tile);
             Icon::Note.paint(
                 ui,
                 rect.center(),
@@ -490,39 +666,54 @@ impl Juniper {
         let collapsed = self.settings.collapsed;
         egui::SidePanel::left("rail")
             .resizable(false)
-            .exact_width(if collapsed { 58.0 } else { 192.0 })
+            .exact_width(if collapsed { 48.0 } else { 170.0 })
             .frame(
                 Frame::new()
                     .fill(p.rail)
-                    .inner_margin(Margin::symmetric(10, 14)),
+                    .inner_margin(Margin::symmetric(4, 5)),
             )
             .show(ctx, |ui| {
-                ui.horizontal(|ui| {
-                    let (rect, _) = ui.allocate_exact_size(vec2(36.0, 36.0), egui::Sense::hover());
-                    ui.painter().rect_filled(rect, 10, p.accent);
-                    Icon::Note.paint(ui, rect.center(), 22.0, p.on_accent);
-                    if !collapsed {
-                        ui.label(RichText::new("Juniper").size(23.0).strong());
-                    }
-                });
-                ui.add_space(18.0);
+                if icon_button(ui, p, Icon::Back, "Назад", vec2(37., 35.), false).clicked() {
+                    self.go_back();
+                }
+                if icon_button(
+                    ui,
+                    p,
+                    Icon::Panel,
+                    "Размер бокового меню",
+                    vec2(37.0, 32.0),
+                    false,
+                )
+                .clicked()
+                {
+                    self.settings.collapsed = !collapsed;
+                    self.changed();
+                }
+                ui.add_space(2.0);
                 for (view, icon) in [
-                    (View::Browse, Icon::Browse),
                     (View::Search, Icon::Search),
-                    (View::ForYou, Icon::Spark),
+                    (View::ForYou, Icon::Home),
+                    (View::Browse, Icon::Browse),
                     (View::Library, Icon::Library),
                     (View::Favorites, Icon::Heart),
                     (View::Queue, Icon::List),
                 ] {
                     let width = ui.available_width();
                     let (rect, response) =
-                        ui.allocate_exact_size(vec2(width, 39.0), egui::Sense::click());
+                        ui.allocate_exact_size(vec2(width, 34.0), egui::Sense::click());
                     let selected = self.view == view;
                     response.widget_info(|| {
                         egui::WidgetInfo::labeled(egui::WidgetType::Button, true, view.title())
                     });
                     if selected || response.hovered() || response.has_focus() {
-                        ui.painter().rect_filled(rect, 8, p.selected());
+                        ui.painter().rect_filled(rect, 4, p.tile);
+                        if selected {
+                            let marker = egui::Rect::from_min_size(
+                                rect.left_center() - vec2(1., 8.),
+                                vec2(3., 16.),
+                            );
+                            ui.painter().rect_filled(marker, 2, p.accent);
+                        }
                     }
                     if response.has_focus() {
                         ui.painter().rect_stroke(
@@ -558,74 +749,24 @@ impl Juniper {
 
                 ui.with_layout(Layout::bottom_up(egui::Align::Min), |ui| {
                     if collapsed {
-                        if icon_button(
-                            ui,
-                            p,
-                            Icon::Settings,
-                            "Настройки",
-                            vec2(36., 34.),
-                            self.view == View::Settings,
-                        )
-                        .clicked()
-                        {
-                            self.navigate(View::Settings);
-                        }
-                        if icon_button(ui, p, Icon::Panel, "Развернуть меню", vec2(36., 34.), false)
-                            .clicked()
-                        {
-                            self.settings.collapsed = false;
-                            self.changed();
-                        }
-                    } else {
-                        ui.horizontal(|ui| {
-                            if icon_button(
-                                ui,
-                                p,
-                                Icon::Settings,
-                                "Настройки",
-                                vec2(36., 34.),
-                                self.view == View::Settings,
-                            )
-                            .clicked()
-                                || ui.button("Настройки").clicked()
-                            {
-                                self.navigate(View::Settings);
-                            }
-                            if icon_button(
-                                ui,
-                                p,
-                                Icon::Panel,
-                                "Свернуть меню",
-                                vec2(30., 34.),
-                                false,
-                            )
-                            .clicked()
-                            {
-                                self.settings.collapsed = true;
-                                self.changed();
-                            }
-                        });
-                        let (label, color) = if self.has_catalog() {
-                            ("Apple Music", p.accent)
-                        } else if matches!(self.connection, Connection::Connecting(_)) {
-                            ("Подключение…", p.dim)
-                        } else {
-                            ("Подключить Apple Music", p.dim)
-                        };
-                        if ui
-                            .link(RichText::new(label).color(color).size(12.0))
+                        if icon_button(ui, p, Icon::Settings, "Настройки", vec2(37., 34.), false)
                             .clicked()
                         {
                             self.navigate(View::Settings);
                         }
+                    } else if ui.button("Настройки").clicked() {
+                        self.navigate(View::Settings);
                     }
                 });
             });
     }
 
     fn heading(&mut self, ui: &mut Ui, p: Palette) {
-        if self.view == View::Collection && ui.link("‹ Назад").clicked() {
-            self.navigate(self.back);
+        if self.view == View::Collection {
+            return;
+        }
+        if self.view == View::ForYou {
+            ui.add_space(10.0);
         }
         let title = if self.view == View::Collection {
             self.collection
@@ -641,22 +782,26 @@ impl Juniper {
                 let width = (available - 174.0).max(76.0);
                 ui.add_sized(
                     [width, 45.0],
-                    egui::Label::new(RichText::new(title).size(34.0).strong()).truncate(),
+                    egui::Label::new(skin::heading(title, 34.0)).truncate(),
                 );
                 ui.with_layout(Layout::right_to_left(egui::Align::Center), |ui| {
                     self.storefront_picker(ui)
                 });
             } else {
-                ui.add(egui::Label::new(RichText::new(title).size(34.0).strong()).truncate());
+                ui.add(egui::Label::new(skin::heading(title, 34.0)).truncate());
             }
         });
         if self.view == View::Search {
-            let input = ui.add_sized(
-                [ui.available_width().min(580.0), 36.0],
+            let width = ui.available_width().min(580.0);
+            let input = skin::field(
+                ui,
+                p,
                 egui::TextEdit::singleline(&mut self.query)
                     .id_source("catalog-search")
-                    .hint_text("Песня, альбом или исполнитель")
+                    .hint_text(RichText::new("Песня, альбом или исполнитель").color(p.dim))
                     .char_limit(200),
+                width,
+                true,
             );
             if std::mem::take(&mut self.focus_search) {
                 input.request_focus();
@@ -664,6 +809,23 @@ impl Juniper {
             if input.changed() {
                 self.refresh();
             }
+        }
+        if self.view == View::Library {
+            ui.horizontal(|ui| {
+                let mut changed = false;
+                for (tab, label) in [
+                    (LibraryTab::Songs, "Песни"),
+                    (LibraryTab::Albums, "Альбомы"),
+                    (LibraryTab::Playlists, "Плейлисты"),
+                ] {
+                    changed |= ui
+                        .selectable_value(&mut self.library_tab, tab, label)
+                        .changed();
+                }
+                if changed {
+                    self.refresh();
+                }
+            });
         }
         if self.view == View::Favorites {
             ui.horizontal(|ui| {
@@ -678,8 +840,7 @@ impl Juniper {
             });
         }
         ui.add_space(11.0);
-        ui.separator();
-        ui.add_space(9.0);
+        ui.add_space(4.0);
         if let Some((message, _)) = self.notice {
             ui.label(RichText::new(message).color(p.accent));
         }
@@ -757,7 +918,7 @@ impl Juniper {
         }
 
         match self.page.clone() {
-            Some(Ok(page)) if page.empty() => {
+            Some(Ok(page)) if page.empty() && self.view != View::Collection => {
                 let text = if self.view == View::Search {
                     "По этому запросу ничего не найдено."
                 } else {
@@ -766,17 +927,68 @@ impl Juniper {
                 self.empty(ui, p, text);
             }
             Some(Ok(page)) => {
-                for group in &page.groups {
-                    if !group.tracks.is_empty() || !group.collections.is_empty() {
-                        ui.label(RichText::new(&group.title).size(21.0).strong());
-                        if !group.collections.is_empty() {
-                            self.cards(ui, p, &group.collections);
-                        }
-                        if !group.tracks.is_empty() {
-                            self.tracks(ui, p, &group.tracks, false);
-                        }
-                        ui.add_space(20.0);
+                if self.view == View::ForYou {
+                    self.home(ui, p, &page);
+                    return;
+                }
+                if self.view == View::Collection {
+                    if page
+                        .collection
+                        .as_ref()
+                        .is_some_and(|artist| artist.kind == "artists")
+                    {
+                        self.artist_page(ui, p, &page);
+                        return;
                     }
+                    self.collection_header(ui, p, &page);
+                }
+                if (self.view == View::Library && self.library_tab == LibraryTab::Songs)
+                    || self.view == View::Favorites
+                {
+                    if let Some(group) = page.groups.first() {
+                        self.library_table(ui, p, &group.tracks);
+                    }
+                    return;
+                }
+                for (index, group) in page.groups.iter().enumerate() {
+                    if self.view == View::Library
+                        && ((self.library_tab == LibraryTab::Albums && index != 0)
+                            || (self.library_tab == LibraryTab::Playlists && index != 1))
+                    {
+                        continue;
+                    }
+                    ui.push_id(("catalog-group", index), |ui| {
+                        if !group.tracks.is_empty() || !group.collections.is_empty() {
+                            if self.view != View::Collection || group.tracks.is_empty() {
+                                ui.label(skin::heading(&group.title, 19.));
+                            }
+                            if !group.collections.is_empty() {
+                                self.cards(ui, p, &group.collections);
+                            }
+                            if !group.tracks.is_empty() {
+                                self.tracks(ui, p, &group.tracks, false);
+                                if self.view == View::Collection
+                                    && let Some(item) = &page.collection
+                                    && item.kind.contains("albums")
+                                {
+                                    let total =
+                                        group.tracks.iter().map(|t| t.duration).sum::<u64>()
+                                            / 60_000;
+                                    ui.add_space(16.);
+                                    for text in [
+                                        item.release_date.clone(),
+                                        format!("{} треков · {total} мин", group.tracks.len()),
+                                        item.copyright.clone(),
+                                    ] {
+                                        if !text.is_empty() {
+                                            ui.label(RichText::new(text).size(12.).color(p.dim));
+                                        }
+                                    }
+                                }
+                            }
+                            ui.add_space(20.0);
+                        }
+                    });
                 }
             }
             Some(Err(error)) => {
@@ -812,10 +1024,19 @@ impl Juniper {
     fn cards(&mut self, ui: &mut Ui, p: Palette, list: &[Collection]) {
         let width = ui.available_width().max(60.0);
         let gap = 12.0;
-        let columns = (((width + gap) / if self.settings.compact { 140.0 } else { 164.0 }).floor()
-            as usize)
-            .max(2);
-        let size = ((width - gap * (columns - 1) as f32) / columns as f32).min(200.0);
+        let columns = if matches!(self.view, View::Collection | View::ForYou) {
+            if width >= 850. {
+                4
+            } else if width >= 590. {
+                3
+            } else {
+                2
+            }
+        } else {
+            (((width + gap) / if self.settings.compact { 140. } else { 164. }).floor() as usize)
+                .max(2)
+        };
+        let size = ((width - gap * (columns - 1) as f32) / columns as f32).min(246.);
         let height = size + 48.0;
         virtual_rows(ui, list.len().div_ceil(columns), height, |ui, row| {
             ui.horizontal(|ui| {
@@ -868,7 +1089,16 @@ impl Juniper {
     }
 
     fn tracks(&mut self, ui: &mut Ui, p: Palette, list: &[Track], queue: bool) {
-        let height = if self.settings.compact { 43.0 } else { 54.0 };
+        let album = self.view == View::Collection
+            && self
+                .collection
+                .as_ref()
+                .is_some_and(|item| item.kind.contains("albums"));
+        let height = if self.settings.compact || album {
+            39.0
+        } else {
+            53.0
+        };
         virtual_rows(ui, list.len(), height, |ui, index| {
             self.track_row(ui, p, &list[index], index, queue, height)
         });
@@ -899,7 +1129,7 @@ impl Juniper {
         } else {
             ui.painter().line_segment(
                 [rect.left_bottom(), rect.right_bottom()],
-                egui::Stroke::new(0.65, p.line),
+                egui::Stroke::new(0.65_f32, p.line),
             );
         }
         if response.has_focus() {
@@ -910,12 +1140,28 @@ impl Juniper {
                 egui::StrokeKind::Inside,
             );
         }
-        let art = height - 12.0;
+        let album_row = self.view == View::Collection
+            && self
+                .collection
+                .as_ref()
+                .is_some_and(|c| c.kind.contains("albums"));
+        let art = if album_row { 23.0 } else { height - 12.0 };
         let cover =
             egui::Rect::from_min_size(rect.left_center() + vec2(7.0, -art / 2.0), vec2(art, art));
-        self.cover(ui, cover, track.art.as_deref(), p);
+        if album_row {
+            name_at(
+                ui,
+                egui::pos2(cover.left(), rect.center().y - 8.0),
+                cover.width(),
+                &(index + 1).to_string(),
+                13.0,
+                p.dim,
+            );
+        } else {
+            self.cover(ui, cover, track.art.as_deref(), p);
+        }
         let start = cover.right() + 11.0;
-        let meta = rect.width() > 600.0;
+        let meta = !album_row && rect.width() > 600.0;
         let menu =
             egui::Rect::from_center_size(rect.right_center() - vec2(19.0, 0.0), vec2(32.0, 34.0));
         let more = ui
@@ -930,20 +1176,22 @@ impl Juniper {
         let title_width = (album_x - start - 10.0).max(20.0);
         name_at(
             ui,
-            egui::pos2(start, rect.center().y - 17.0),
+            egui::pos2(start, rect.center().y - if album_row { 8.0 } else { 17.0 }),
             title_width,
             &track.title,
             14.0,
             if current { p.accent } else { p.text },
         );
-        name_at(
-            ui,
-            egui::pos2(start, rect.center().y + 2.0),
-            title_width,
-            &track.artist,
-            12.0,
-            p.dim,
-        );
+        if !album_row {
+            name_at(
+                ui,
+                egui::pos2(start, rect.center().y + 2.0),
+                title_width,
+                &track.artist,
+                12.0,
+                p.dim,
+            );
+        }
         if meta {
             name_at(
                 ui,
@@ -999,23 +1247,194 @@ impl Juniper {
         }
     }
 
+    fn library_table(&mut self, ui: &mut Ui, p: Palette, list: &[Track]) {
+        let width = ui.available_width();
+        let wide = width >= 620.;
+        let fractions = if wide {
+            [0.39, 0.49, 0.65, 0.83, 1.0]
+        } else {
+            [0.54, 0.68, 1.0, 1.0, 1.0]
+        };
+        let labels = ["Название", "Время", "Артист", "Альбом", "Жанр"];
+        let (header, _) = ui.allocate_exact_size(vec2(width, 37.), egui::Sense::hover());
+        let columns = fractions.map(|fraction| header.left() + width * fraction);
+        let starts = [
+            header.left(),
+            columns[0],
+            columns[1],
+            columns[2],
+            columns[3],
+        ];
+        ui.painter().rect_filled(header, 4, p.rail);
+        for (index, label) in labels.iter().enumerate().take(if wide { 5 } else { 3 }) {
+            name_at(
+                ui,
+                egui::pos2(starts[index] + 9., header.top() + 10.),
+                columns[index] - starts[index] - 18.,
+                label,
+                13.,
+                p.text,
+            );
+            if index > 0 {
+                ui.painter().line_segment(
+                    [
+                        egui::pos2(starts[index], header.top()),
+                        egui::pos2(starts[index], header.bottom()),
+                    ],
+                    egui::Stroke::new(0.5_f32, p.line),
+                );
+            }
+        }
+        ui.spacing_mut().item_spacing.y = 2.;
+        let height = if self.settings.compact { 34. } else { 39. };
+        virtual_rows(ui, list.len(), height, |ui, index| {
+            let track = &list[index];
+            let (rect, row) = ui.allocate_exact_size(vec2(width, height), egui::Sense::click());
+            let current = self
+                .settings
+                .queue
+                .current
+                .as_ref()
+                .is_some_and(|playing| track.same_song(playing));
+            row.widget_info(|| {
+                egui::WidgetInfo::labeled(egui::WidgetType::Button, track.playable(), &track.title)
+            });
+            let fill = if current || row.hovered() || row.has_focus() {
+                p.selected()
+            } else if index % 2 == 0 {
+                skin::mix(p.base, p.tile, 0.30)
+            } else {
+                p.base
+            };
+            ui.painter().rect_filled(rect, 4, fill);
+            if row.has_focus() {
+                ui.painter().rect_stroke(
+                    rect,
+                    4,
+                    egui::Stroke::new(1.0_f32, p.accent),
+                    egui::StrokeKind::Inside,
+                );
+            }
+            let y = rect.center().y - 8.;
+            let menu = egui::Rect::from_center_size(
+                egui::pos2(columns[0] - 19., rect.center().y),
+                vec2(29., 30.),
+            );
+            let more = ui
+                .put(menu, egui::Button::new("···").frame(false))
+                .on_hover_text("Действия с треком");
+            let title = track.explicit.then(|| format!("{}  ᴱ", track.title));
+            name_at(
+                ui,
+                egui::pos2(starts[0] + 9., y),
+                columns[0] - starts[0] - 44.,
+                title.as_deref().unwrap_or(&track.title),
+                13.,
+                if current { p.accent } else { p.text },
+            );
+            if track.duration > 0 {
+                name_at(
+                    ui,
+                    egui::pos2(starts[1] + 9., y),
+                    columns[1] - starts[1] - 14.,
+                    &time_text(track.duration.saturating_add(500)),
+                    13.,
+                    p.dim,
+                );
+            }
+            let artist_rect = egui::Rect::from_min_max(
+                egui::pos2(starts[2] + 8., rect.top()),
+                egui::pos2(columns[2] - 4., rect.bottom()),
+            );
+            let artist = ui.interact(
+                artist_rect,
+                row.id.with("artist"),
+                if track.playable() {
+                    egui::Sense::click()
+                } else {
+                    egui::Sense::hover()
+                },
+            );
+            name_at(
+                ui,
+                egui::pos2(artist_rect.left(), y),
+                artist_rect.width(),
+                &track.artist,
+                13.,
+                if artist.hovered() && track.playable() {
+                    p.accent
+                } else {
+                    p.text
+                },
+            );
+            if artist.clicked() && self.has_catalog() {
+                self.open_artist_for(track);
+            }
+            if wide {
+                name_at(
+                    ui,
+                    egui::pos2(starts[3] + 9., y),
+                    columns[3] - starts[3] - 14.,
+                    &track.album,
+                    13.,
+                    p.dim,
+                );
+                name_at(
+                    ui,
+                    egui::pos2(starts[4] + 9., y),
+                    columns[4] - starts[4] - 14.,
+                    &track.genre,
+                    13.,
+                    p.dim,
+                );
+            }
+            if track.playable()
+                && (row.double_clicked()
+                    || (row.has_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter))))
+            {
+                self.play(track.clone());
+            } else if row.clicked() {
+                self.warm(track.clone());
+            }
+            row.context_menu(|ui| self.track_menu(ui, track, None));
+            let popup = more.id.with("library-song-actions");
+            if more.clicked() {
+                ui.memory_mut(|memory| memory.toggle_popup(popup));
+            }
+            egui::popup_below_widget(
+                ui,
+                popup,
+                &more,
+                egui::PopupCloseBehavior::CloseOnClickOutside,
+                |ui| {
+                    self.track_menu(ui, track, None);
+                },
+            );
+        });
+    }
+
     fn track_menu(&mut self, ui: &mut Ui, track: &Track, queue_index: Option<usize>) {
+        let width = ui.ctx().screen_rect().width().min(316.0) - 24.0;
+        ui.set_width(width);
         let local = self
             .settings
             .local_favorites
             .iter()
             .any(|candidate| candidate.same_song(track));
+        let playable = track.playable();
+        let can_play = playable && self.playable();
+        let title = format!("Воспроизвести «{}»", track.title);
         for (label, enabled, action) in [
             (
-                "Воспроизвести",
-                track.playable() && self.playable(),
+                title.as_str(),
+                can_play,
                 queue_index.map_or(TrackAction::Play, TrackAction::Jump),
             ),
-            ("Играть следующей", track.playable(), TrackAction::Next),
-            ("Добавить в очередь", track.playable(), TrackAction::Queue),
+            ("Воспроизвести далее", playable, TrackAction::Next),
+            ("Добавить в очередь", playable, TrackAction::Queue),
             (
-                "В избранное Apple Music",
-                track.playable() && self.has_catalog() && !self.favorite_pending,
+                "Добавить в Избранное",
+                playable && self.has_catalog() && !self.favorite_pending,
                 TrackAction::Favorite,
             ),
             (
@@ -1024,22 +1443,40 @@ impl Juniper {
                 } else {
                     "В локальное избранное"
                 },
-                track.playable(),
+                playable,
                 TrackAction::Local,
             ),
+            (
+                "Открыть артиста",
+                playable && self.has_catalog(),
+                TrackAction::Artist,
+            ),
+            ("Скопировать название", true, TrackAction::Copy),
         ] {
-            if ui.add_enabled(enabled, egui::Button::new(label)).clicked() {
-                self.track_action(track, action);
+            if matches!(
+                action,
+                TrackAction::Favorite | TrackAction::Artist | TrackAction::Copy
+            ) {
+                ui.separator();
+            }
+            if skin::menu_row(ui, label, enabled).clicked() {
+                if matches!(action, TrackAction::Copy) {
+                    ui.ctx()
+                        .copy_text(format!("{} — {}", track.artist, track.title));
+                } else {
+                    self.track_action(track, action);
+                }
                 ui.close_menu();
                 ui.memory_mut(|memory| memory.close_popup());
             }
         }
-        if let Some(index) = queue_index
-            && ui.button("Убрать из очереди").clicked()
-        {
-            self.track_action(track, TrackAction::Remove(index));
-            ui.close_menu();
-            ui.memory_mut(|memory| memory.close_popup());
+        if let Some(index) = queue_index {
+            ui.separator();
+            if skin::menu_row(ui, "Убрать из очереди", true).clicked() {
+                self.track_action(track, TrackAction::Remove(index));
+                ui.close_menu();
+                ui.memory_mut(|memory| memory.close_popup());
+            }
         }
     }
 
@@ -1062,6 +1499,591 @@ impl Juniper {
         self.tracks(ui, p, &upcoming, true);
     }
 
+    fn home(&mut self, ui: &mut Ui, p: Palette, page: &Page) {
+        let mut picks = Vec::new();
+        for group in page
+            .groups
+            .iter()
+            .filter(|group| group.title != "Недавно слушали")
+        {
+            if let Some(item) = group.collections.iter().find(|item| item.art.is_some())
+                && picks
+                    .iter()
+                    .all(|picked: &&Collection| picked.id != item.id)
+            {
+                picks.push(item);
+            }
+            if picks.len() == 3 {
+                break;
+            }
+        }
+        if !picks.is_empty() {
+            ui.label(skin::heading("Для вас", 17.));
+            ui.add_space(5.);
+            let gap = 18.;
+            let width = ((ui.available_width() - 2.0 * gap) / 3.0).max(100.);
+            let height = (width * 1.33).clamp(180., 478.);
+            ui.horizontal(|ui| {
+                ui.spacing_mut().item_spacing.x = gap;
+                for (index, item) in picks.into_iter().enumerate() {
+                    let (rect, response) =
+                        ui.allocate_exact_size(vec2(width, height), egui::Sense::click());
+                    response.widget_info(|| {
+                        egui::WidgetInfo::labeled(egui::WidgetType::Button, true, &item.name)
+                    });
+                    if index == 0
+                        && self.settings.animations
+                        && self.motion_allowed
+                        && response.hovered()
+                        && ui.ctx().input(|i| i.focused)
+                    {
+                        let phase = ui.ctx().input(|i| i.time) * 0.5;
+                        let intro = ui.ctx().animate_bool_with_time(
+                            response.id.with("cover-drift"),
+                            true,
+                            0.22,
+                        );
+                        let drift = (phase.sin() as f32) * 0.036 * intro;
+                        self.cover_painted(ui, rect, item.art.as_deref(), p, (11, drift));
+                        ui.ctx().request_repaint_after(Duration::from_millis(66));
+                    } else {
+                        if index == 0 && self.settings.animations && self.motion_allowed {
+                            ui.ctx().animate_bool_with_time(
+                                response.id.with("cover-drift"),
+                                false,
+                                0.0,
+                            );
+                        }
+                        self.cover_rounded(ui, rect, item.art.as_deref(), p, 11);
+                    }
+                    let mut fade = egui::Mesh::default();
+                    let top = rect.bottom() - 104.;
+                    let left = rect.left();
+                    let right = rect.right();
+                    let bottom = rect.bottom();
+                    fade.colored_vertex(egui::pos2(left, top), Color32::TRANSPARENT);
+                    fade.colored_vertex(egui::pos2(right, top), Color32::TRANSPARENT);
+                    fade.colored_vertex(egui::pos2(right, bottom), Color32::from_black_alpha(220));
+                    fade.colored_vertex(egui::pos2(left, bottom), Color32::from_black_alpha(220));
+                    fade.add_triangle(0, 1, 2);
+                    fade.add_triangle(0, 2, 3);
+                    ui.painter().add(egui::Shape::mesh(fade));
+                    let x = left + 14.;
+                    let title_width = width - 28.;
+                    let subtitle = if item.artist.is_empty() {
+                        "Apple Music"
+                    } else {
+                        &item.artist
+                    };
+                    name_at(
+                        ui,
+                        egui::pos2(x, bottom - 44.),
+                        title_width,
+                        &item.name,
+                        15.,
+                        Color32::WHITE,
+                    );
+                    name_at(
+                        ui,
+                        egui::pos2(x, bottom - 23.),
+                        title_width,
+                        subtitle,
+                        12.,
+                        Color32::from_gray(225),
+                    );
+                    if response.hovered() || response.has_focus() {
+                        ui.painter().rect_stroke(
+                            rect,
+                            9,
+                            egui::Stroke::new(1.0_f32, p.accent),
+                            egui::StrokeKind::Inside,
+                        );
+                    }
+                    if response.clicked() {
+                        self.open_collection(item.clone());
+                    }
+                    response.on_hover_text(&item.name);
+                }
+            });
+            ui.add_space(23.);
+        }
+        for group in &page.groups {
+            if !group.collections.is_empty() {
+                ui.label(skin::heading(&group.title, 17.));
+                self.cards(ui, p, &group.collections);
+                ui.add_space(18.);
+            }
+        }
+    }
+
+    fn collection_header(&mut self, ui: &mut Ui, p: Palette, page: &Page) {
+        let Some(item) = page.collection.clone().or_else(|| self.collection.clone()) else {
+            return;
+        };
+        let tracks = page
+            .groups
+            .iter()
+            .flat_map(|group| &group.tracks)
+            .filter(|track| track.playable())
+            .cloned()
+            .collect::<Vec<_>>();
+
+        let art_size = (ui.available_width() * 0.29).clamp(138., 270.);
+        ui.add_space(22.);
+        ui.horizontal(|ui| {
+            ui.spacing_mut().item_spacing.x = 31.;
+            let (rect, _) = ui.allocate_exact_size(vec2(art_size, art_size), egui::Sense::hover());
+            self.cover(ui, rect, item.art.as_deref(), p);
+            ui.allocate_ui_with_layout(
+                vec2(ui.available_width(), art_size),
+                Layout::top_down(egui::Align::Min),
+                |ui| {
+                    ui.add_space((art_size * 0.22).min(60.));
+                    ui.label(skin::heading(&item.name, 25.));
+                    if !item.artist.is_empty() {
+                        let label = RichText::new(&item.artist).size(24.).color(p.accent);
+                        if let Some(id) = &item.artist_id {
+                            if ui.link(label).clicked() {
+                                self.open_collection(Collection {
+                                    id: id.clone(),
+                                    kind: "artists".into(),
+                                    name: item.artist.clone(),
+                                    artist: String::new(),
+                                    store: item.store.clone(),
+                                    art: None,
+                                    genre: String::new(),
+                                    year: String::new(),
+                                    explicit: false,
+                                    artist_id: None,
+                                    release_date: String::new(),
+                                    copyright: String::new(),
+                                    wide_art: false,
+                                });
+                            }
+                        } else {
+                            ui.label(label);
+                        }
+                    }
+                    let meta = [
+                        item.genre.as_str(),
+                        item.year.as_str(),
+                        if item.explicit { "Explicit" } else { "" },
+                    ]
+                    .into_iter()
+                    .filter(|part| !part.is_empty())
+                    .collect::<Vec<_>>()
+                    .join(" · ");
+                    if !meta.is_empty() {
+                        ui.label(RichText::new(meta).size(13.).color(p.dim));
+                    }
+                    ui.add_space((rect.bottom() - ui.next_widget_position().y - 40.).max(10.));
+                    ui.horizontal(|ui| {
+                        let shuffle = skin::circle_button(
+                            ui,
+                            p,
+                            Icon::Shuffle,
+                            "Перемешать",
+                            35.,
+                            tracks.len() > 1 && self.playable(),
+                        );
+                        let play = skin::pill(
+                            ui,
+                            p,
+                            "Воспроизвести",
+                            Some(Icon::Play),
+                            !tracks.is_empty() && self.playable(),
+                        );
+                        if play.clicked() || shuffle.clicked() {
+                            self.play_collection(tracks.clone(), shuffle.clicked());
+                        }
+                        if skin::circle_button(
+                            ui,
+                            p,
+                            Icon::List,
+                            "Добавить в очередь",
+                            35.,
+                            !tracks.is_empty(),
+                        )
+                        .clicked()
+                        {
+                            self.settings.queue.upcoming.extend(tracks.iter().cloned());
+                            self.changed();
+                            self.notice("Треки добавлены в очередь.");
+                        }
+                    });
+                },
+            );
+        });
+        ui.add_space(25.);
+        ui.separator();
+        ui.add_space(7.);
+    }
+
+    fn play_collection(&mut self, tracks: Vec<Track>, shuffle: bool) {
+        self.settings.queue.upcoming = tracks;
+        self.settings.shuffle = shuffle;
+        if shuffle {
+            self.settings.queue.shuffle();
+        }
+        self.next(false);
+    }
+
+    fn artist_page(&mut self, ui: &mut Ui, p: Palette, page: &Page) {
+        let Some(item) = &page.collection else {
+            return;
+        };
+        let tracks_group = page.groups.iter().find(|group| !group.tracks.is_empty());
+        let tracks = tracks_group
+            .map(|group| group.tracks.as_slice())
+            .unwrap_or_default();
+        if item.wide_art {
+            let width = ui.available_width();
+            let height = (width * 0.38).clamp(200., 420.);
+            let (rect, _) = ui.allocate_exact_size(vec2(width, height), egui::Sense::hover());
+            self.cover_rounded(ui, rect, item.art.as_deref(), p, 0);
+            for (low, high) in [(0.68, 0.96), (0.83, 1.0)] {
+                draw_gradient(
+                    ui,
+                    egui::Rect::from_x_y_ranges(
+                        rect.x_range(),
+                        egui::Rangef::new(rect.top() + low * height, rect.top() + high * height),
+                    ),
+                    [
+                        Color32::TRANSPARENT,
+                        Color32::TRANSPARENT,
+                        Color32::from_black_alpha(145),
+                        Color32::from_black_alpha(145),
+                    ],
+                );
+            }
+        }
+        ui.vertical_centered(|ui| {
+            if !item.wide_art {
+                ui.add_space(56.);
+                let (rect, _) = ui.allocate_exact_size(vec2(176., 176.), egui::Sense::hover());
+                self.cover_rounded(ui, rect, item.art.as_deref(), p, 88);
+                ui.add_space(13.);
+            }
+            ui.label(skin::heading(&item.name, 42.));
+            ui.add_space(8.);
+            ui.horizontal(|ui| {
+                let controls = 186.;
+                ui.add_space(((ui.available_width() - controls) / 2.0).max(0.0));
+                let about = icon_button(ui, p, Icon::Info, "Об исполнителе", vec2(43., 42.), false);
+                let popup = about.id.with("artist-info");
+                if about.clicked() {
+                    ui.memory_mut(|m| m.toggle_popup(popup));
+                }
+                egui::popup_below_widget(
+                    ui,
+                    popup,
+                    &about,
+                    egui::PopupCloseBehavior::CloseOnClickOutside,
+                    |ui| {
+                        ui.label(skin::heading(&item.name, 19.));
+                        if !item.genre.is_empty() {
+                            ui.label(&item.genre);
+                        }
+                    },
+                );
+                let (rect, play) = ui.allocate_exact_size(vec2(74., 74.), egui::Sense::click());
+                play.widget_info(|| {
+                    egui::WidgetInfo::labeled(
+                        egui::WidgetType::Button,
+                        !tracks.is_empty(),
+                        "Играть популярные песни",
+                    )
+                });
+                ui.painter().circle_filled(
+                    rect.center(),
+                    37.,
+                    if play.hovered() {
+                        Color32::from_gray(233)
+                    } else {
+                        Color32::WHITE
+                    },
+                );
+                if play.has_focus() {
+                    ui.painter().circle_stroke(
+                        rect.center(),
+                        38.,
+                        egui::Stroke::new(2.0_f32, p.accent),
+                    );
+                }
+                Icon::Play.paint(ui, rect.center(), 45., Color32::from_gray(37));
+                if play.clicked() && !tracks.is_empty() && self.playable() {
+                    self.play_collection(tracks.to_vec(), false);
+                }
+                let queue = icon_button(
+                    ui,
+                    p,
+                    Icon::List,
+                    "Добавить популярные песни в очередь",
+                    vec2(43., 42.),
+                    false,
+                );
+                if queue.clicked() && !tracks.is_empty() {
+                    self.settings
+                        .queue
+                        .upcoming
+                        .extend(tracks.iter().filter(|track| track.playable()).cloned());
+                    self.changed();
+                    self.notice("Популярные песни добавлены в очередь.");
+                }
+            });
+        });
+        ui.add_space(26.);
+        let latest = page
+            .groups
+            .iter()
+            .find(|group| group.title == "Последний релиз")
+            .and_then(|group| group.collections.first());
+        if ui.available_width() > 650.
+            && let Some(release) = latest
+        {
+            let width = (ui.available_width() - 24.) * 0.5;
+            ui.horizontal_top(|ui| {
+                ui.allocate_ui_with_layout(
+                    vec2(width, 218.),
+                    Layout::top_down(egui::Align::Min),
+                    |ui| {
+                        ui.set_width(width);
+                        ui.label(skin::heading("Последний релиз", 17.));
+                        ui.add_space(7.);
+                        ui.horizontal(|ui| {
+                            let (rect, cover) =
+                                ui.allocate_exact_size(vec2(153., 153.), egui::Sense::click());
+                            self.cover(ui, rect, release.art.as_deref(), p);
+                            ui.vertical(|ui| {
+                                ui.label(
+                                    RichText::new(&release.release_date).size(12.).color(p.dim),
+                                );
+                                if ui.link(skin::heading(&release.name, 16.)).clicked() {
+                                    self.open_collection(release.clone());
+                                }
+                            });
+                            if cover.clicked() {
+                                self.open_collection(release.clone());
+                            }
+                        });
+                    },
+                );
+                ui.add_space(16.);
+                ui.vertical(|ui| {
+                    ui.label(skin::heading("Популярные песни", 17.));
+                    self.tracks(ui, p, &tracks[..tracks.len().min(3)], false);
+                });
+            });
+        } else if !tracks.is_empty() {
+            ui.label(skin::heading("Популярные песни", 17.));
+            if ui.available_width() > 670. {
+                let width = (ui.available_width() - 24.) * 0.5;
+                ui.horizontal_top(|ui| {
+                    ui.allocate_ui_with_layout(
+                        vec2(width, 180.),
+                        Layout::top_down(egui::Align::Min),
+                        |ui| {
+                            ui.set_width(width);
+                            self.tracks(ui, p, &tracks[..tracks.len().min(3)], false);
+                        },
+                    );
+                    ui.add_space(16.);
+                    ui.vertical(|ui| {
+                        self.tracks(
+                            ui,
+                            p,
+                            &tracks[tracks.len().min(3)..tracks.len().min(6)],
+                            false,
+                        )
+                    });
+                });
+            } else {
+                self.tracks(ui, p, &tracks[..tracks.len().min(6)], false);
+            }
+        }
+        ui.add_space(22.);
+        for group in &page.groups {
+            if !group.collections.is_empty()
+                && (group.title != "Последний релиз" || ui.available_width() <= 650.)
+            {
+                ui.label(skin::heading(&group.title, 17.));
+                self.cards(ui, p, &group.collections);
+                ui.add_space(22.);
+            }
+        }
+    }
+
+    fn refresh_lyrics(&mut self) {
+        self.lyrics_id += 1;
+        self.lyrics = None;
+        self.lyric_focus = None;
+        let track = self
+            .settings
+            .queue
+            .current
+            .clone()
+            .filter(|_| self.lyrics_open);
+        if let Some(track) = &track
+            && let Some((_, lyrics)) = self
+                .lyrics_cache
+                .get(&(track.id.clone(), track.store.clone()))
+                .filter(|(created, _)| created.elapsed() < Duration::from_secs(1800))
+        {
+            self.lyrics = Some(Ok(lyrics.clone()));
+            self.send(Command::Lyrics(self.lyrics_id, None));
+        } else {
+            self.send(Command::Lyrics(self.lyrics_id, track));
+        }
+    }
+
+    fn lyrics_panel(&mut self, ctx: &Context, p: Palette) {
+        if !self.lyrics_open {
+            return;
+        }
+        if ctx.screen_rect().width() < 900. {
+            let mut open = self.lyrics_open;
+            egui::Window::new("Текст песни")
+                .open(&mut open)
+                .default_width(336.)
+                .show(ctx, |ui| self.lyrics_content(ui, p));
+            if !open {
+                self.lyrics_open = false;
+                self.refresh_lyrics();
+            }
+        } else {
+            egui::SidePanel::right("lyrics")
+                .resizable(true)
+                .default_width(365.)
+                .width_range(285. ..=480.)
+                .frame(
+                    Frame::new()
+                        .fill(p.rail)
+                        .inner_margin(Margin::symmetric(21, 16)),
+                )
+                .show(ctx, |ui| self.lyrics_content(ui, p));
+        }
+    }
+
+    fn lyrics_content(&mut self, ui: &mut Ui, p: Palette) {
+        ui.add_space(46.);
+        if self.settings.queue.current.is_none() {
+            self.empty(ui, p, "Выберите песню, чтобы открыть текст.");
+            return;
+        }
+        let Some(result) = self.lyrics.clone() else {
+            ui.spinner();
+            return;
+        };
+        match result {
+            Ok(lyrics) => {
+                egui::ScrollArea::vertical()
+                    .id_salt(self.lyrics_id)
+                    .auto_shrink([false, true])
+                    .show(ui, |ui| match lyrics.as_ref() {
+                        Lyrics::Instrumental => {
+                            ui.label("Инструментальный трек");
+                        }
+                        Lyrics::Plain(text) => {
+                            ui.label(RichText::new(text).size(20.));
+                        }
+                        Lyrics::Timed(lines) => {
+                            let pos = self.position();
+                            let index = lines
+                                .partition_point(|line| line.time <= pos)
+                                .checked_sub(1);
+                            let moved = self.lyric_focus != index;
+                            self.lyric_focus = index;
+                            let seekable =
+                                matches!(self.state.status, Playback::Playing | Playback::Paused);
+                            ui.add_space(15.);
+                            for (i, line) in lines.iter().enumerate() {
+                                if line.text.is_empty() {
+                                    ui.add_space(12.);
+                                    continue;
+                                }
+                                let style = skin::heading(&line.text, 24.)
+                                    .color(if Some(i) == index { p.text } else { p.dim });
+                                let response = ui.add(
+                                    egui::Label::new(style).wrap().sense(egui::Sense::click()),
+                                );
+                                if moved
+                                    && Some(i) == index
+                                    && matches!(
+                                        self.state.status,
+                                        Playback::Playing | Playback::Paused
+                                    )
+                                {
+                                    response.scroll_to_me(Some(egui::Align::Center));
+                                }
+                                if seekable && response.clicked() {
+                                    self.send(Command::Seek {
+                                        position: line.time.min(self.duration()),
+                                        quality: self.settings.quality,
+                                    });
+                                }
+                                ui.add_space(18.);
+                            }
+                        }
+                    });
+                ui.label(RichText::new("Тексты · LRCLIB").size(11.).color(p.dim));
+            }
+            Err(error) => {
+                self.empty(ui, p, error.label());
+                if error == LyricsError::Network && ui.button("Повторить").clicked() {
+                    self.refresh_lyrics();
+                }
+            }
+        }
+    }
+
+    fn resize_grip(&self, ctx: &Context) {
+        if ctx.input(|input| input.viewport().maximized.unwrap_or(false)) {
+            return;
+        }
+        let rect = ctx.screen_rect();
+        for (direction, center, size, cursor) in [
+            (
+                egui::ResizeDirection::West,
+                rect.left_center(),
+                vec2(4., rect.height() - 22.),
+                egui::CursorIcon::ResizeHorizontal,
+            ),
+            (
+                egui::ResizeDirection::East,
+                rect.right_center() - vec2(4., 0.),
+                vec2(4., rect.height() - 22.),
+                egui::CursorIcon::ResizeHorizontal,
+            ),
+            (
+                egui::ResizeDirection::South,
+                rect.center_bottom() - vec2(0., 4.),
+                vec2(rect.width() - 22., 4.),
+                egui::CursorIcon::ResizeVertical,
+            ),
+            (
+                egui::ResizeDirection::SouthEast,
+                rect.right_bottom() - vec2(13., 13.),
+                vec2(13., 13.),
+                egui::CursorIcon::ResizeNwSe,
+            ),
+        ] {
+            let area = egui::Rect::from_center_size(center, size);
+            egui::Area::new(egui::Id::new((
+                "resize",
+                cursor as u8,
+                area.min.x.to_bits(),
+            )))
+            .fixed_pos(area.min)
+            .order(egui::Order::Foreground)
+            .show(ctx, |ui| {
+                let (_, response) = ui.allocate_exact_size(size, egui::Sense::drag());
+                if response.on_hover_cursor(cursor).drag_started() {
+                    ctx.send_viewport_cmd(egui::ViewportCommand::BeginResize(direction));
+                }
+            });
+        }
+    }
+
     fn connection_message(&self) -> &'static str {
         match &self.connection {
             Connection::Connecting(message) => message,
@@ -1070,7 +2092,9 @@ impl Juniper {
                 ..
             } => error.message(),
             Connection::Ready { .. } => "Аккаунт Apple Music подключён.",
-            Connection::SignedOut => "Войдите в Apple Music, чтобы слушать музыку с подпиской.",
+            Connection::SignedOut { .. } => {
+                "Войдите в Apple Music, чтобы слушать музыку с подпиской."
+            }
             Connection::Fault(error) => error.message(),
             Connection::ProtectionFailed => {
                 "Windows не смогла включить EFS для папки сессии. Выберите доступную папку на локальном диске NTFS."
@@ -1093,6 +2117,12 @@ impl Juniper {
             ui.label(format!("Регион аккаунта · {name}"));
         }
         let connecting = matches!(self.connection, Connection::Connecting(_));
+        let embedded_auth = match self.connection {
+            Connection::Ready { embedded_auth, .. } | Connection::SignedOut { embedded_auth } => {
+                embedded_auth
+            }
+            _ => false,
+        };
         ui.horizontal_wrapped(|ui| {
             if ui
                 .add_enabled(!connecting, egui::Button::new("Переподключить ядро"))
@@ -1101,19 +2131,27 @@ impl Juniper {
                 self.reconnect();
             }
             if ui
-                .add_enabled(
-                    matches!(
-                        self.connection,
-                        Connection::SignedOut | Connection::Ready { .. }
-                    ),
-                    egui::Button::new("Войти в Apple Music"),
-                )
+                .add_enabled(embedded_auth, egui::Button::new("Войти в Apple Music"))
                 .clicked()
             {
-                self.connection = Connection::Connecting("Вход в окно подключения…");
+                self.login.start();
+                self.state = State::default();
                 self.send(Command::Authenticate);
             }
         });
+        if !embedded_auth
+            && matches!(
+                self.connection,
+                Connection::Ready { .. } | Connection::SignedOut { .. }
+            )
+        {
+            ui.label(
+                RichText::new(
+                    "Для входа внутри Juniper соберите amcore-juniper.exe из папки core-auth.",
+                )
+                .color(p.dim),
+            );
+        }
         ui.add_space(10.0);
         ui.collapsing("Пути Native Core", |ui| {
             let paths = &mut self.settings.core;
@@ -1133,6 +2171,10 @@ impl Juniper {
             }
         });
         section(ui, "Звук");
+        ui.horizontal(|ui| {
+            ui.label("Громкость");
+            self.volume(ui, p, 140.);
+        });
         let supports_aac = !matches!(self.connection, Connection::Ready { aac: false, .. });
         let last = self.settings.quality;
         ui.horizontal_wrapped(|ui| {
@@ -1202,6 +2244,12 @@ impl Juniper {
         changed |= ui
             .checkbox(&mut self.settings.mini, "Открыть отдельный мини-плеер")
             .changed();
+        changed |= ui
+            .checkbox(&mut self.settings.animations, "Анимации интерфейса")
+            .changed();
+        changed |= ui
+            .checkbox(&mut self.settings.glass, "Полупрозрачные панели")
+            .changed();
         if changed {
             self.changed();
             ui.ctx().set_theme(skin::theme(self.settings.appearance));
@@ -1233,51 +2281,271 @@ impl Juniper {
     }
 
     fn transport(&mut self, ctx: &Context, p: Palette) {
-        egui::TopBottomPanel::bottom("transport")
+        egui::TopBottomPanel::top("transport")
             .resizable(false)
             .frame(
                 Frame::new()
                     .fill(p.rail)
-                    .inner_margin(Margin::symmetric(18, 9)),
+                    .inner_margin(Margin::symmetric(5, 6))
+                    .stroke(egui::Stroke::new(1.0_f32, p.line)),
             )
             .show(ctx, |ui| {
+                ui.spacing_mut().item_spacing.x = 3.0;
                 let width = ui.available_width();
                 ui.horizontal(|ui| {
-                    self.track_summary(ui, p, (width * 0.30).clamp(146.0, 330.0));
-                    ui.allocate_ui_with_layout(
-                        vec2((width * 0.4).max(184.0), 73.0),
-                        Layout::top_down(egui::Align::Center),
-                        |ui| {
-                            ui.set_width((width * 0.4).max(184.0));
-                            self.transport_controls(ui, p);
-                            self.timeline(ui, p);
-                        },
+                    if width >= 940. {
+                        ui.add_space(46.);
+                    }
+                    self.transport_controls(ui, p, width < 600.);
+                    if width >= 950. {
+                        ui.add_space((width * 0.07).min(78.));
+                    }
+                    let room = (width * 0.37).clamp(178., 412.);
+                    let (card, _) = ui.allocate_exact_size(vec2(room, 52.), egui::Sense::hover());
+                    ui.painter().rect_filled(card, 5, p.tile);
+                    let cover = egui::Rect::from_min_size(card.min, vec2(52., 52.));
+                    let track = self.settings.queue.current.clone();
+                    self.cover(
+                        ui,
+                        cover,
+                        track.as_ref().and_then(|item| item.art.as_deref()),
+                        p,
                     );
-                    ui.with_layout(Layout::right_to_left(egui::Align::Center), |ui| {
-                        let mini = self.settings.mini;
-                        if icon_button(ui, p, Icon::Mini, "Мини-плеер", vec2(31.0, 32.0), mini)
-                            .clicked()
-                        {
-                            self.settings.mini = !mini;
-                            self.changed();
-                        }
-                        if width > 845.0
-                            && icon_button(
-                                ui,
-                                p,
-                                Icon::List,
-                                "Открыть очередь",
-                                vec2(31.0, 32.0),
-                                self.view == View::Queue,
-                            )
-                            .clicked()
-                        {
-                            self.navigate(View::Queue);
-                        }
-                        self.volume(ui, p, if width > 870.0 { 83.0 } else { 51.0 });
+                    let x = cover.right() + 8.0;
+                    let span = (card.right() - x - 8.0).max(10.0);
+                    let title = track.as_ref().map_or("Выберите трек", |t| &t.title);
+                    let artist = match self.state.status {
+                        Playback::Buffering => "Буферизация…",
+                        Playback::Error => "Ошибка воспроизведения",
+                        _ => track.as_ref().map_or("", |t| t.artist.as_str()),
+                    };
+                    let info = ui.interact(
+                        egui::Rect::from_min_max(
+                            card.min,
+                            egui::pos2(card.right(), card.bottom() - 11.),
+                        ),
+                        ui.id().with("now-playing-header"),
+                        egui::Sense::click(),
+                    );
+                    if info.clicked() && track.is_some() {
+                        self.navigate(View::Now);
+                    }
+                    let center = x + span * 0.5;
+                    let playing_album = track.as_ref().and_then(|track| {
+                        (!track.album.is_empty()
+                            && !artist.is_empty()
+                            && self.state.status != Playback::Buffering
+                            && self.state.status != Playback::Error)
+                            .then(|| format!("{artist} — {}", track.album))
                     });
+                    name_centered(
+                        ui,
+                        egui::pos2(center, card.top() + 5.),
+                        (span - 62.).max(12.),
+                        title,
+                        13.,
+                        p.text,
+                    );
+                    name_centered(
+                        ui,
+                        egui::pos2(center, card.top() + 23.),
+                        (span - 34.).max(12.),
+                        playing_album.as_deref().unwrap_or(artist),
+                        12.,
+                        p.dim,
+                    );
+                    if let Some(track) = &track {
+                        let button = egui::Rect::from_min_size(
+                            egui::pos2(card.right() - 24., card.top() + 2.),
+                            vec2(22., 18.),
+                        );
+                        let response = ui
+                            .put(button, egui::Button::new(" ").frame(false))
+                            .on_hover_text("В избранное Apple Music");
+                        Icon::Star.paint(ui, response.rect.center(), 14., p.dim);
+                        if response.clicked() && self.has_catalog() && !self.favorite_pending {
+                            self.track_action(track, TrackAction::Favorite);
+                        }
+                    }
+                    if let Some(format) = self
+                        .state
+                        .format
+                        .clone()
+                        .filter(|value| value.quality().is_some())
+                    {
+                        let rect = egui::Rect::from_min_size(
+                            egui::pos2(x + 1., card.top() + 2.),
+                            vec2(28., 23.),
+                        );
+                        let button = ui
+                            .put(rect, egui::Button::new(" ").frame(false))
+                            .on_hover_text("Детали качества");
+                        Icon::Lossless.paint(ui, button.rect.center(), 18., p.dim);
+                        let id = button.id.with("quality");
+                        if button.clicked() {
+                            ui.memory_mut(|memory| memory.toggle_popup(id));
+                        }
+                        egui::popup_below_widget(
+                            ui,
+                            id,
+                            &button,
+                            egui::PopupCloseBehavior::CloseOnClickOutside,
+                            |ui| {
+                                ui.set_width(246.);
+                                ui.vertical_centered(|ui| {
+                                    ui.add_space(5.);
+                                    let (rect, _) = ui
+                                        .allocate_exact_size(vec2(48., 42.), egui::Sense::hover());
+                                    Icon::Lossless.paint(ui, rect.center(), 43., p.dim);
+                                    ui.label(skin::heading(
+                                        format.quality().unwrap_or("Аудио"),
+                                        17.,
+                                    ));
+                                    ui.label(format!(
+                                        "{:.1} кГц, {}",
+                                        format.sample_rate as f32 / 1000.,
+                                        format.codec.to_uppercase()
+                                    ));
+                                    ui.label(
+                                        RichText::new(format!(
+                                            "{} бит, выход {:.1} кГц",
+                                            format.bits,
+                                            self.state.output_rate.unwrap_or_default() / 1000.0
+                                        ))
+                                        .color(p.dim),
+                                    );
+                                    ui.add_space(5.);
+                                    if skin::pill(ui, p, "Настройки качества звука", None, true)
+                                        .clicked()
+                                    {
+                                        self.navigate(View::Settings);
+                                        ui.memory_mut(|memory| memory.close_popup());
+                                    }
+                                });
+                            },
+                        );
+                    }
+                    self.header_progress(ui, p, card, x);
+                    if width >= 700. {
+                        let volume =
+                            icon_button(ui, p, Icon::Volume, "Громкость", vec2(33., 33.), false);
+                        let popup = volume.id.with("volume-popup");
+                        if volume.clicked() {
+                            ui.memory_mut(|memory| memory.toggle_popup(popup));
+                        }
+                        egui::popup_below_widget(
+                            ui,
+                            popup,
+                            &volume,
+                            egui::PopupCloseBehavior::CloseOnClickOutside,
+                            |ui| {
+                                ui.horizontal(|ui| self.volume(ui, p, 118.));
+                            },
+                        );
+                    }
+                    if icon_button(
+                        ui,
+                        p,
+                        Icon::Lyrics,
+                        "Текст песни",
+                        vec2(32., 33.),
+                        self.lyrics_open,
+                    )
+                    .clicked()
+                    {
+                        self.lyrics_open = !self.lyrics_open;
+                        self.refresh_lyrics();
+                    }
+                    if icon_button(ui, p, Icon::List, "Очередь", vec2(31., 32.), false).clicked()
+                    {
+                        self.navigate(View::Queue);
+                    }
+                    if width >= 760.
+                        && icon_button(ui, p, Icon::Mini, "Мини-плеер", vec2(31., 32.), false)
+                            .clicked()
+                    {
+                        self.settings.mini = !self.settings.mini;
+                        self.changed();
+                    }
+                    let drag_width = (ui.available_width() - 100.).max(1.);
+                    let (_, drag) = ui
+                        .allocate_exact_size(vec2(drag_width, 49.), egui::Sense::click_and_drag());
+                    if drag.drag_started() {
+                        ctx.send_viewport_cmd(egui::ViewportCommand::StartDrag);
+                    }
+                    let max = ctx.input(|i| i.viewport().maximized.unwrap_or(false));
+                    if drag.double_clicked() {
+                        ctx.send_viewport_cmd(egui::ViewportCommand::Maximized(!max));
+                    }
+                    for (icon, label, command) in [
+                        (
+                            Icon::Minimize,
+                            "Свернуть",
+                            egui::ViewportCommand::Minimized(true),
+                        ),
+                        (
+                            Icon::Maximize,
+                            "Развернуть",
+                            egui::ViewportCommand::Maximized(!max),
+                        ),
+                        (Icon::Close, "Закрыть", egui::ViewportCommand::Close),
+                    ] {
+                        if icon_button(ui, p, icon, label, vec2(30., 33.), false).clicked() {
+                            ctx.send_viewport_cmd(command);
+                        }
+                    }
                 });
             });
+    }
+
+    fn header_progress(&mut self, ui: &mut Ui, p: Palette, card: egui::Rect, x: f32) {
+        let duration = self.duration();
+        let rect =
+            egui::Rect::from_min_max(egui::pos2(x, card.bottom() - 12.), card.right_bottom());
+        let response = ui.interact(
+            rect,
+            ui.id().with("header-seek"),
+            egui::Sense::click_and_drag(),
+        );
+        let position = self.seek.unwrap_or(self.position() as f64);
+        let fraction = if duration > 0 {
+            (position / duration as f64).clamp(0., 1.) as f32
+        } else {
+            0.0
+        };
+        let bar = egui::Rect::from_min_max(egui::pos2(x, card.bottom() - 3.), card.right_bottom());
+        ui.painter().rect_filled(bar, 0, p.line);
+        ui.painter().rect_filled(
+            egui::Rect::from_min_size(bar.min, vec2(bar.width() * fraction, 3.)),
+            0,
+            p.text,
+        );
+        if duration > 0 && matches!(self.state.status, Playback::Playing | Playback::Paused) {
+            let pointer = response
+                .interact_pointer_pos()
+                .or_else(|| ui.input(|i| i.pointer.latest_pos()));
+            if let Some(pointer) = pointer {
+                let fraction = ((pointer.x - rect.left()) / rect.width()).clamp(0., 1.);
+                let time = (f64::from(fraction) * duration as f64).round();
+                if response.dragged() {
+                    self.seek = Some(time);
+                }
+                if response.drag_stopped() || response.clicked() {
+                    self.seek = None;
+                    self.state.position = time as u64;
+                    self.synced = Instant::now();
+                    self.send(Command::Seek {
+                        position: time as u64,
+                        quality: self.settings.quality,
+                    });
+                }
+            }
+        }
+        response.on_hover_text(format!(
+            "{} / {}",
+            time_text(position as u64),
+            time_text(duration)
+        ));
     }
 
     fn track_summary(&mut self, ui: &mut Ui, p: Palette, width: f32) {
@@ -1363,18 +2631,19 @@ impl Juniper {
         response.on_hover_text("Открыть экран текущего трека");
     }
 
-    fn transport_controls(&mut self, ui: &mut Ui, p: Palette) {
+    fn transport_controls(&mut self, ui: &mut Ui, p: Palette, compact: bool) {
         ui.horizontal(|ui| {
             let shuffle = self.settings.shuffle;
-            if icon_button(
-                ui,
-                p,
-                Icon::Shuffle,
-                "Перемешать очередь",
-                vec2(27.0, 31.0),
-                shuffle,
-            )
-            .clicked()
+            if !compact
+                && icon_button(
+                    ui,
+                    p,
+                    Icon::Shuffle,
+                    "Перемешать очередь",
+                    vec2(27.0, 31.0),
+                    shuffle,
+                )
+                .clicked()
             {
                 self.settings.shuffle = !shuffle;
                 if !shuffle {
@@ -1400,7 +2669,7 @@ impl Juniper {
                 } else {
                     (Icon::Play, "Воспроизвести")
                 };
-            if icon_button(ui, p, icon, label, vec2(41.0, 39.0), true).clicked() {
+            if icon_button(ui, p, icon, label, vec2(41.0, 39.0), false).clicked() {
                 self.toggle();
             }
             if icon_button(ui, p, Icon::Next, "Следующий трек", vec2(29.0, 31.0), false).clicked()
@@ -1413,19 +2682,20 @@ impl Juniper {
                 Repeat::All => "Повтор очереди",
                 Repeat::One => "Повтор трека",
             };
-            if icon_button(
-                ui,
-                p,
-                if repeat == Repeat::One {
-                    Icon::RepeatOne
-                } else {
-                    Icon::Repeat
-                },
-                label,
-                vec2(27.0, 31.0),
-                repeat != Repeat::Off,
-            )
-            .clicked()
+            if !compact
+                && icon_button(
+                    ui,
+                    p,
+                    if repeat == Repeat::One {
+                        Icon::RepeatOne
+                    } else {
+                        Icon::Repeat
+                    },
+                    label,
+                    vec2(27.0, 31.0),
+                    repeat != Repeat::Off,
+                )
+                .clicked()
             {
                 self.settings.repeat = repeat.toggle();
                 self.changed();
@@ -1590,7 +2860,7 @@ impl Juniper {
                         });
                     });
                     ui.vertical_centered(|ui| {
-                        self.transport_controls(ui, p);
+                        self.transport_controls(ui, p, false);
                         self.timeline(ui, p);
                     });
                 };
@@ -1617,7 +2887,9 @@ impl eframe::App for Juniper {
                 ctx.request_repaint_after(until.saturating_sub(since.elapsed()));
             }
         }
-        if self.state.status == Playback::Playing {
+        if self.state.status == Playback::Playing
+            && !ctx.input(|i| i.viewport().minimized.unwrap_or(false))
+        {
             ctx.request_repaint_after(Duration::from_millis(35));
         }
         if let Some(when) = self.dirty {
@@ -1667,19 +2939,45 @@ impl eframe::App for Juniper {
             .flatten();
         let accent = cover_accent.unwrap_or(self.settings.accent);
         let colors = Palette::new(dark, accent);
-        if self.appearance != Some((dark, accent)) {
-            skin::install(ctx, colors, dark);
-            self.appearance = Some((dark, accent));
+        let animations = self.settings.animations && self.motion_allowed;
+        let styling = (dark, accent, animations, self.settings.glass);
+        if self.appearance != Some(styling) {
+            skin::install(ctx, colors, dark, animations, self.settings.glass);
+            self.appearance = Some(styling);
         }
-        self.transport(ctx, colors);
         self.rail(ctx, colors);
+        self.transport(ctx, colors);
+        self.lyrics_panel(ctx, colors);
         egui::CentralPanel::default()
             .frame(
                 Frame::new()
                     .fill(colors.base)
-                    .inner_margin(Margin::symmetric(22, 15)),
+                    .inner_margin(Margin::symmetric(38, 23)),
             )
             .show(ctx, |ui| {
+                if self.view == View::Collection
+                    && self
+                        .collection
+                        .as_ref()
+                        .is_some_and(|item| item.kind.starts_with("artist"))
+                {
+                    let art = self
+                        .page
+                        .as_ref()
+                        .and_then(|page| page.as_ref().ok())
+                        .and_then(|page| page.collection.as_ref())
+                        .and_then(|item| item.art.as_ref());
+                    let artist_accent = art.and_then(|template| {
+                        self.covers.iter().find_map(|(key, cover)| {
+                            if &key.template == template {
+                                cover.accent
+                            } else {
+                                None
+                            }
+                        })
+                    });
+                    paint_artist_background(ui, colors, artist_accent);
+                }
                 self.heading(ui, colors);
                 let scroll_key = if self.view == View::Search {
                     "search".into()
@@ -1691,7 +2989,11 @@ impl eframe::App for Juniper {
                     .auto_shrink([false, false])
                     .show(ui, |ui| self.content(ui, colors));
             });
+        self.resize_grip(ctx);
         self.quality_info(ctx, colors);
+        if let Some(command) = self.login.show(ctx, colors) {
+            self.send(command);
+        }
         self.mini(ctx, colors);
     }
 
@@ -1706,6 +3008,23 @@ fn section(ui: &mut Ui, title: &str) {
     ui.separator();
     ui.add_space(9.0);
     ui.label(RichText::new(title).size(21.0).strong());
+}
+
+fn name_centered(ui: &Ui, point: egui::Pos2, width: f32, text: &str, size: f32, color: Color32) {
+    let mut job = egui::text::LayoutJob::simple(
+        text.to_owned(),
+        egui::FontId::proportional(size),
+        color,
+        width,
+    );
+    job.wrap.max_rows = 1;
+    job.break_on_newline = false;
+    let galley = ui.fonts(|fonts| fonts.layout_job(job));
+    ui.painter().galley(
+        egui::pos2(point.x - galley.size().x * 0.5, point.y),
+        galley,
+        color,
+    );
 }
 
 fn name_at(ui: &Ui, pos: egui::Pos2, width: f32, text: &str, size: f32, color: Color32) {
@@ -1748,4 +3067,36 @@ fn virtual_rows(ui: &mut Ui, count: usize, height: f32, mut draw: impl FnMut(&mu
 fn time_text(ms: u64) -> String {
     let seconds = ms / 1000;
     format!("{}:{:02}", seconds / 60, seconds % 60)
+}
+
+fn paint_artist_background(ui: &Ui, p: Palette, artwork: Option<[u8; 3]>) {
+    let c = |a, b, c| Color32::from_rgb(a, b, c);
+    let palette = if ui.ctx().theme() == egui::Theme::Dark {
+        [c(53, 52, 67), c(81, 64, 72), c(86, 64, 66), c(108, 87, 99)]
+    } else {
+        [c(227, 221, 230), c(232, 216, 216), p.base, c(229, 219, 222)]
+    };
+    let palette = artwork.map_or(palette, |[r, g, b]| {
+        let tone = c(r, g, b);
+        [0.50, 0.34, 0.60, 0.45].map(|weight| skin::mix(p.base, tone, weight))
+    });
+    draw_gradient(ui, ui.max_rect().expand(42.), palette);
+}
+
+fn draw_gradient(ui: &Ui, rect: egui::Rect, colors: [Color32; 4]) {
+    let mut mesh = egui::Mesh::default();
+    for (point, color) in [
+        rect.left_top(),
+        rect.right_top(),
+        rect.left_bottom(),
+        rect.right_bottom(),
+    ]
+    .into_iter()
+    .zip(colors)
+    {
+        mesh.colored_vertex(point, color);
+    }
+    mesh.add_triangle(0, 1, 2);
+    mesh.add_triangle(1, 3, 2);
+    ui.painter().add(egui::Shape::mesh(mesh));
 }

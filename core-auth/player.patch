@@ -1,0 +1,46 @@
+--- a/player/player.go
++++ b/player/player.go
+@@ -220,9 +220,41 @@
+ 			return
+ 		}
+ 	}
++	p.prepareLocked(context.WithoutCancel(j.ctx), resolver, j.nextID, quality)
++}
++
++// Prepare buffers one idle track in memory without opening an output device.
++func (p *Player) Prepare(ctx context.Context, id, quality string) error {
++	if !catalogID.MatchString(id) || !SupportsQuality(quality) {
++		return errors.New("unsupported")
++	}
++	resolver := p.config.Resolver
++	if resolver == nil {
++		tokens, err := catalog.LoadTokens(p.config.Native.Profile)
++		if err != nil {
++			return err
++		}
++		resolver = catalog.New(tokens)
++	}
++	p.op.Lock()
++	defer p.op.Unlock()
++	p.mu.Lock()
++	defer p.mu.Unlock()
++	if p.closed || p.state.Status != "idle" && p.state.Status != "ended" {
++		return nil
++	}
++	if a := p.ahead; a != nil && a.id == id && a.quality == quality &&
++		a.account == accountOf(resolver) && time.Until(a.until) > 15*time.Second {
++		return nil
++	}
++	p.prepareLocked(ctx, resolver, id, quality)
++	return nil
++}
++
++func (p *Player) prepareLocked(parent context.Context, resolver Resolver, id, quality string) {
+ 	p.clearAheadLocked()
+-	ctx, cancel := context.WithTimeout(context.WithoutCancel(j.ctx), 10*time.Second)
+-	a := &preparedTrack{id: j.nextID, quality: quality, account: account, until: time.Now().Add(45 * time.Second), cancel: cancel, ready: make(chan struct{})}
++	ctx, cancel := context.WithTimeout(parent, 10*time.Second)
++	a := &preparedTrack{id: id, quality: quality, account: accountOf(resolver), until: time.Now().Add(45 * time.Second), cancel: cancel, ready: make(chan struct{})}
+ 	p.ahead = a
+ 	go func() {
+ 		defer close(a.ready)

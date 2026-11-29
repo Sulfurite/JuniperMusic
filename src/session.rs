@@ -60,3 +60,23 @@ fn encrypt_tree(_: &Path) -> io::Result<()> {
         "Windows EFS required",
     ))
 }
+
+#[cfg(all(test, windows))]
+mod tests {
+    use super::*;
+    use std::os::windows::fs::MetadataExt;
+
+    #[tokio::test]
+    #[ignore = "requires Windows Pro and an EFS-enabled NTFS volume"]
+    async fn newly_created_session_files_inherit_encryption() {
+        let temp = tempfile::tempdir().unwrap();
+        let session = temp.path().join("profile");
+        protect(&session).await.unwrap();
+        let file = session.join("test-session");
+        std::fs::write(&file, b"test").unwrap();
+        assert_ne!(
+            std::fs::metadata(file).unwrap().file_attributes() & 0x4000,
+            0
+        );
+    }
+}

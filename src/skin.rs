@@ -1,6 +1,7 @@
 use crate::model::Theme;
 use eframe::egui::{
-    self, Color32, FontFamily, FontId, Pos2, Rect, Response, Stroke, StrokeKind, Ui, Vec2, vec2,
+    self, Color32, FontFamily, FontId, Margin, Pos2, Rect, Response, Stroke, StrokeKind, Ui, Vec2,
+    vec2,
 };
 
 #[derive(Clone, Copy)]
@@ -20,21 +21,21 @@ impl Palette {
         let c = |[r, g, b]: [u8; 3]| Color32::from_rgb(r, g, b);
         let (base, rail, tile, line, text, dim) = if dark {
             (
-                [21, 24, 23],
-                [26, 30, 28],
-                [34, 40, 37],
-                [49, 57, 52],
-                [237, 241, 235],
-                [165, 178, 166],
+                [27, 27, 27],
+                [31, 31, 31],
+                [42, 42, 42],
+                [55, 55, 55],
+                [236, 236, 236],
+                [163, 163, 163],
             )
         } else {
             (
-                [249, 250, 247],
-                [239, 243, 237],
-                [230, 236, 228],
-                [213, 222, 212],
-                [31, 41, 33],
-                [79, 98, 84],
+                [249, 249, 250],
+                [240, 240, 242],
+                [231, 231, 234],
+                [216, 216, 220],
+                [27, 27, 31],
+                [89, 89, 97],
             )
         };
         let raw = c(accent);
@@ -90,10 +91,28 @@ pub fn install_fonts(context: &egui::Context) {
         .entry(FontFamily::Proportional)
         .or_default()
         .insert(0, "Inter".into());
+    fonts.font_data.insert(
+        "Inter Semibold".into(),
+        egui::FontData::from_static(include_bytes!("../assets/Inter-Semibold.ttf")).into(),
+    );
+    fonts.families.insert(
+        FontFamily::Name("Inter Semibold".into()),
+        vec!["Inter Semibold".into(), "Inter".into()],
+    );
     context.set_fonts(fonts);
 }
 
-pub fn install(context: &egui::Context, colors: Palette, dark: bool) {
+pub fn heading(text: impl Into<String>, size: f32) -> egui::RichText {
+    egui::RichText::new(text).font(FontId::new(size, FontFamily::Name("Inter Semibold".into())))
+}
+
+pub fn install(
+    context: &egui::Context,
+    colors: Palette,
+    dark: bool,
+    animations: bool,
+    glass: bool,
+) {
     let mut style = (*context.style()).clone();
     style
         .text_styles
@@ -105,14 +124,21 @@ pub fn install(context: &egui::Context, colors: Palette, dark: bool) {
         .text_styles
         .insert(egui::TextStyle::Heading, FontId::proportional(25.0));
     style.spacing.item_spacing = vec2(8.0, 7.0);
-    style.spacing.interact_size = vec2(40.0, 29.0);
+    style.spacing.interact_size = vec2(40.0, 30.0);
+    style.spacing.button_padding = vec2(10., 5.);
+    style.animation_time = if animations { 0.14 } else { 0.0 };
     style.visuals = if dark {
         egui::Visuals::dark()
     } else {
         egui::Visuals::light()
     };
     style.visuals.panel_fill = colors.base;
-    style.visuals.window_fill = colors.rail;
+    style.visuals.window_fill = if glass {
+        Color32::from_rgba_unmultiplied(colors.tile.r(), colors.tile.g(), colors.tile.b(), 236)
+    } else {
+        colors.rail
+    };
+    style.visuals.window_stroke = Stroke::new(1.0_f32, colors.line);
     style.visuals.extreme_bg_color = colors.tile;
     style.visuals.override_text_color = Some(colors.text);
     style.visuals.widgets.inactive.weak_bg_fill = colors.tile;
@@ -121,12 +147,15 @@ pub fn install(context: &egui::Context, colors: Palette, dark: bool) {
     style.visuals.widgets.hovered.bg_fill = colors.selected();
     style.visuals.widgets.active.weak_bg_fill = colors.selected();
     style.visuals.widgets.active.bg_fill = colors.selected();
+    style.visuals.widgets.inactive.corner_radius = 6.into();
+    style.visuals.widgets.hovered.corner_radius = 6.into();
+    style.visuals.widgets.active.corner_radius = 6.into();
     style.visuals.selection.bg_fill = colors.selected();
     style.visuals.selection.stroke = Stroke::new(1.3_f32, colors.accent);
     context.set_style(style);
 }
 
-fn mix(a: Color32, b: Color32, amount: f32) -> Color32 {
+pub fn mix(a: Color32, b: Color32, amount: f32) -> Color32 {
     let component =
         |a: u8, b: u8| (f32::from(a) + (f32::from(b) - f32::from(a)) * amount).round() as u8;
     Color32::from_rgb(
@@ -158,8 +187,16 @@ fn contrast(a: Color32, b: Color32) -> f32 {
 pub enum Icon {
     Note,
     Browse,
+    Home,
+    Back,
+    Close,
+    Minimize,
+    Maximize,
     Search,
-    Spark,
+    Lyrics,
+    Lossless,
+    Info,
+    Star,
     Library,
     Heart,
     List,
@@ -174,7 +211,6 @@ pub enum Icon {
     RepeatOne,
     Volume,
     Mini,
-    Expand,
 }
 
 pub fn icon_button(
@@ -189,31 +225,32 @@ pub fn icon_button(
     response.widget_info(|| {
         egui::WidgetInfo::labeled(egui::WidgetType::Button, ui.is_enabled(), label)
     });
-    let background = if active {
-        colors.accent
-    } else if response.hovered() || response.has_focus() {
-        colors.selected()
-    } else {
-        Color32::TRANSPARENT
-    };
-    ui.painter()
-        .rect_filled(response.rect, if active { 18 } else { 8 }, background);
+    let hovered = response.hovered() || response.has_focus();
+    let rect = pressed_rect(ui, &response);
+    if hovered {
+        ui.painter().rect_filled(rect, 6, colors.tile);
+    }
     if response.has_focus() {
         ui.painter().rect_stroke(
             response.rect.shrink(1.0),
-            8,
-            Stroke::new(1.4_f32, colors.accent),
+            6,
+            Stroke::new(1.3_f32, colors.accent),
             StrokeKind::Inside,
         );
     }
-    let foreground = if active {
-        colors.on_accent
-    } else if ui.is_enabled() {
-        colors.text
-    } else {
+    let foreground = if !ui.is_enabled() {
         colors.dim
+    } else if active {
+        colors.accent
+    } else {
+        colors.text
     };
-    icon.paint(ui, response.rect.center(), 19.0, foreground);
+    icon.paint(
+        ui,
+        rect.center(),
+        20.0 * rect.width() / response.rect.width(),
+        foreground,
+    );
     response.on_hover_text(label)
 }
 
@@ -278,16 +315,51 @@ impl Icon {
                 painter.circle_stroke(at(-2.0, -2.0), size * 0.26, stroke);
                 line(&[(2.5, 2.5), (8.0, 8.0)]);
             }
-            Self::Spark => line(&[
-                (0., -10.),
-                (2.7, -2.7),
-                (10., 0.),
-                (2.7, 2.7),
-                (0., 10.),
-                (-2.7, 2.7),
-                (-10., 0.),
-                (-2.7, -2.7),
-                (0., -10.),
+            Self::Lossless => {
+                for offset in [-5., 0., 5.] {
+                    let points = (0..21)
+                        .map(|index| {
+                            let x = index as f32 / 20.0;
+                            at(
+                                (x - 0.5) * 12. + offset,
+                                (x * std::f32::consts::TAU).sin() * 4.0,
+                            )
+                        })
+                        .collect();
+                    painter.add(egui::Shape::line(points, stroke));
+                }
+            }
+            Self::Lyrics => {
+                line(&[
+                    (-8., -7.),
+                    (8., -7.),
+                    (8., 4.),
+                    (1., 4.),
+                    (-4., 8.),
+                    (-4., 4.),
+                    (-8., 4.),
+                    (-8., -7.),
+                ]);
+                line(&[(-4., -2.), (4., -2.)]);
+                line(&[(-4., 1.), (1., 1.)]);
+            }
+            Self::Info => {
+                painter.circle_stroke(center, size * 0.38, stroke);
+                painter.circle_filled(at(0., -3.5), 1.1, color);
+                line(&[(0., 0.), (0., 5.)]);
+            }
+            Self::Star => line(&[
+                (0., -9.),
+                (2.7, -3.),
+                (9., -2.),
+                (4.4, 2.7),
+                (6., 9.),
+                (0., 5.8),
+                (-6., 9.),
+                (-4.4, 2.7),
+                (-9., -2.),
+                (-2.7, -3.),
+                (0., -9.),
             ]),
             Self::Library => {
                 outline(-8., -8., 16., 16., 2);
@@ -355,11 +427,192 @@ impl Icon {
                 line(&[(4., -4.), (6., 0.), (4., 4.)]);
                 line(&[(7., -7.), (10., 0.), (7., 7.)]);
             }
-            Self::Expand => {
-                line(&[(1., -8.), (8., -8.), (8., -1.)]);
-                line(&[(-1., 8.), (-8., 8.), (-8., 1.)]);
-                line(&[(-8., 8.), (8., -8.)]);
+            Self::Home => {
+                line(&[(-9., -1.), (0., -9.), (9., -1.)]);
+                line(&[(-7., -2.), (-7., 8.), (7., 8.), (7., -2.)]);
+                line(&[(-2., 8.), (-2., 2.), (2., 2.), (2., 8.)]);
             }
+            Self::Back => line(&[(3., -7.), (-4., 0.), (3., 7.)]),
+            Self::Close => {
+                line(&[(-5., -5.), (5., 5.)]);
+                line(&[(-5., 5.), (5., -5.)]);
+            }
+            Self::Minimize => line(&[(-5., 0.), (5., 0.)]),
+            Self::Maximize => outline(-5., -5., 10., 10., 1),
         }
     }
+}
+
+pub fn field(
+    ui: &mut Ui,
+    p: Palette,
+    editor: egui::TextEdit<'_>,
+    width: f32,
+    search: bool,
+) -> Response {
+    let left = if search { 37 } else { 12 };
+    let (rect, _) = ui.allocate_exact_size(vec2(width, 41.0), egui::Sense::hover());
+    ui.painter().rect_filled(rect, 9, p.tile);
+    let reply = ui.put(
+        rect,
+        editor
+            .frame(false)
+            .margin(Margin {
+                left,
+                right: 12,
+                top: 11,
+                bottom: 10,
+            })
+            .min_size(rect.size()),
+    );
+    let rim = if reply.has_focus() {
+        p.accent
+    } else if reply.hovered() {
+        p.dim
+    } else {
+        p.line
+    };
+    ui.painter()
+        .rect_stroke(rect, 9, Stroke::new(1.0_f32, rim), StrokeKind::Inside);
+    if search {
+        Icon::Search.paint(ui, rect.left_center() + vec2(19., 0.), 17., p.dim);
+    }
+    reply
+}
+
+pub fn pill(ui: &mut Ui, p: Palette, label: &str, icon: Option<Icon>, enabled: bool) -> Response {
+    let label = ui.painter().layout_no_wrap(
+        label.into(),
+        FontId::new(14.0, FontFamily::Name("Inter Semibold".into())),
+        p.text,
+    );
+    let action = ui.add_enabled(
+        enabled,
+        egui::Button::new(" ").frame(false).min_size(vec2(
+            label.size().x + if icon.is_some() { 48. } else { 30. },
+            35.,
+        )),
+    );
+    action
+        .widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, enabled, label.text()));
+    let rect = pressed_rect(ui, &action);
+    let fill = if action.hovered() && enabled {
+        p.selected()
+    } else {
+        p.tile
+    };
+    ui.painter().rect_filled(rect, 18, fill);
+    if action.has_focus() {
+        ui.painter()
+            .rect_stroke(rect, 18, Stroke::new(1.3_f32, p.accent), StrokeKind::Inside);
+    }
+    let color = if enabled { p.text } else { p.dim };
+    if let Some(icon) = icon {
+        icon.paint(ui, rect.left_center() + vec2(17., 0.), 16., color);
+    }
+    let pos = if icon.is_some() {
+        rect.left_center() + vec2(33., -label.size().y * 0.5)
+    } else {
+        rect.center() - label.size() * 0.5
+    };
+    ui.painter()
+        .galley_with_override_text_color(pos, label, color);
+    action
+}
+
+pub fn circle_button(
+    ui: &mut Ui,
+    p: Palette,
+    icon: Icon,
+    title: &str,
+    size: f32,
+    enabled: bool,
+) -> Response {
+    let action = ui.add_enabled(
+        enabled,
+        egui::Button::new(" ")
+            .frame(false)
+            .min_size(vec2(size, size)),
+    );
+    action.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, enabled, title));
+    let rect = pressed_rect(ui, &action);
+    let radius = rect.width() * 0.5;
+    ui.painter().circle_filled(
+        rect.center(),
+        radius,
+        if action.hovered() && enabled {
+            p.selected()
+        } else {
+            p.tile
+        },
+    );
+    if action.has_focus() {
+        ui.painter()
+            .circle_stroke(rect.center(), radius - 1., Stroke::new(1.3_f32, p.accent));
+    }
+    icon.paint(ui, rect.center(), 18., if enabled { p.text } else { p.dim });
+    action.on_hover_text(title)
+}
+
+fn pressed_rect(ui: &Ui, reply: &Response) -> Rect {
+    if ui.style().animation_time <= 0.0 {
+        return reply.rect;
+    }
+    let t = ui.ctx().animate_bool_with_time(
+        reply.id.with("press"),
+        reply.is_pointer_button_down_on(),
+        0.12,
+    );
+    Rect::from_center_size(reply.rect.center(), reply.rect.size() * (1.0 - t * 0.03))
+}
+
+#[cfg(windows)]
+pub fn system_allows_animations() -> bool {
+    #[link(name = "user32")]
+    unsafe extern "system" {
+        fn SystemParametersInfoW(action: u32, parameter: u32, value: *mut i32, flags: u32) -> i32;
+    }
+    let mut enabled = 1;
+    // SPI_GETCLIENTAREAANIMATION writes one BOOL into the provided pointer.
+    unsafe { SystemParametersInfoW(0x1042, 0, &mut enabled, 0) == 0 || enabled != 0 }
+}
+
+#[cfg(not(windows))]
+pub fn system_allows_animations() -> bool {
+    true
+}
+
+pub fn menu_row(ui: &mut Ui, text: &str, enabled: bool) -> Response {
+    let colors = ui.visuals();
+    let normal = colors.widgets.inactive.fg_stroke.color;
+    let inactive = colors.weak_text_color();
+    let selected = colors.selection.bg_fill;
+    let (rect, response) = ui.allocate_exact_size(
+        vec2(ui.available_width(), 30.),
+        if enabled {
+            egui::Sense::click()
+        } else {
+            egui::Sense::hover()
+        },
+    );
+    response.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, enabled, text));
+    if response.hovered() && enabled || response.has_focus() {
+        ui.painter().rect_filled(rect, 5, selected);
+    }
+    let color = if enabled { normal } else { inactive };
+    let mut label = egui::text::LayoutJob::simple(
+        text.into(),
+        FontId::proportional(14.),
+        color,
+        rect.width() - 20.0,
+    );
+    label.wrap.max_rows = 1;
+    label.break_on_newline = false;
+    let label = ui.fonts(|fonts| fonts.layout_job(label));
+    ui.painter().galley(
+        rect.left_center() + vec2(10., -label.size().y * 0.5),
+        label,
+        color,
+    );
+    response
 }

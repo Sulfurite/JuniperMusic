@@ -1,6 +1,15 @@
 use crate::catalog::{artwork_url, http_client, limited_body};
 use eframe::egui::ColorImage;
-use std::io::Cursor;
+use sha2::{Digest, Sha256};
+use std::{
+    fs,
+    io::{Cursor, Read, Write},
+    path::{Path, PathBuf},
+    sync::Mutex,
+    time::{Duration, SystemTime},
+};
+const MAX_IMAGE_BYTES: usize = 5 * 1024 * 1024;
+static DISK: Mutex<()> = Mutex::new(());
 
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub struct Key {
@@ -15,15 +24,98 @@ pub struct Art {
 
 pub async fn fetch(client: &reqwest::Client, key: &Key) -> Option<Art> {
     let url = artwork_url(&key.template, key.pixels)?;
-    let response = client.get(url).send().await.ok()?.error_for_status().ok()?;
-    let bytes = limited_body(response, 5 * 1024 * 1024).await.ok()?;
+    let path = crate::model::app_data()
+        .join("artwork")
+        .join(format!("{:x}.img", Sha256::digest(url.as_str().as_bytes())));
     let pixels = key.pixels;
-    tokio::task::spawn_blocking(move || decode(bytes, pixels))
-        .await
-        .ok()?
+    let cached_path = path.clone();
+    if let Some(art) = tokio::task::spawn_blocking(move || {
+        let file = fs::File::open(&cached_path).ok()?;
+        let mut bytes = Vec::new();
+        (&file)
+            .take((MAX_IMAGE_BYTES + 1) as u64)
+            .read_to_end(&mut bytes)
+            .ok()?;
+        if bytes.len() > MAX_IMAGE_BYTES {
+            return None;
+        }
+        let art = decode(&bytes, pixels)?;
+        if file
+            .metadata()
+            .and_then(|meta| meta.modified())
+            .is_ok_and(|time| {
+                time.elapsed()
+                    .is_ok_and(|age| age > Duration::from_secs(3600))
+            })
+            && let Ok(handle) = fs::OpenOptions::new().write(true).open(&cached_path)
+        {
+            let _ = handle.set_times(fs::FileTimes::new().set_modified(SystemTime::now()));
+        }
+        Some(art)
+    })
+    .await
+    .ok()?
+    {
+        return Some(art);
+    }
+    let response = client.get(url).send().await.ok()?.error_for_status().ok()?;
+    let bytes = limited_body(response, MAX_IMAGE_BYTES).await.ok()?;
+    tokio::task::spawn_blocking(move || {
+        let art = decode(&bytes, pixels)?;
+        let _ = write_image(&path, &bytes);
+        Some(art)
+    })
+    .await
+    .ok()?
 }
 
-fn decode(bytes: Vec<u8>, pixels: u32) -> Option<Art> {
+fn write_image(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
+    let _disk = DISK.lock().unwrap();
+    let directory = path.parent().ok_or(std::io::ErrorKind::NotFound)?;
+    fs::create_dir_all(directory)?;
+    let mut tmp = tempfile::NamedTempFile::new_in(directory)?;
+    tmp.write_all(bytes)?;
+    tmp.persist(path)?;
+
+    let mut files = fs::read_dir(directory)?
+        .filter_map(Result::ok)
+        .filter_map(|entry| {
+            let path = entry.path();
+            let name = path.file_stem()?.to_str()?;
+            if path.extension()?.to_str()? != "img"
+                || name.len() != 64
+                || !name.bytes().all(|c| c.is_ascii_hexdigit())
+            {
+                return None;
+            }
+            let meta = entry.metadata().ok()?;
+            (meta.is_file()).then(|| {
+                (
+                    path,
+                    meta.len(),
+                    meta.modified().unwrap_or(SystemTime::UNIX_EPOCH),
+                )
+            })
+        })
+        .collect::<Vec<(PathBuf, u64, SystemTime)>>();
+    let mut size = files.iter().map(|(_, size, _)| size).sum::<u64>();
+    if files.len() > 512 || size > 96 * 1024 * 1024 {
+        files.sort_unstable_by_key(|(_, _, time)| *time);
+        let mut count = files.len();
+        for (file, bytes, _) in files {
+            if count <= 512 && size <= 96 * 1024 * 1024 {
+                break;
+            }
+            if fs::remove_file(file).is_ok() {
+                count -= 1;
+                size -= bytes;
+            }
+        }
+    }
+    Ok(())
+}
+
+fn decode(bytes: &[u8], pixels: u32) -> Option<Art> {
     let mut reader = image::ImageReader::new(Cursor::new(bytes))
         .with_guessed_format()
         .ok()?;

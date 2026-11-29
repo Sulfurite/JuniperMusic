@@ -1,6 +1,6 @@
 use crate::model::{APP_NAME, CorePaths, app_data, exe_dir};
-use serde::{Deserialize, de::DeserializeOwned};
-use serde_json::{Value, json};
+use serde::{Deserialize, Serialize, de::DeserializeOwned};
+use serde_json::Value;
 use std::{
     collections::HashMap,
     path::{Path, PathBuf},
@@ -18,6 +18,7 @@ use tokio::{
     task::JoinHandle,
     time::timeout,
 };
+use zeroize::Zeroizing;
 
 const RPC_TIMEOUT: Duration = Duration::from_secs(5);
 
@@ -82,6 +83,39 @@ pub struct Hello {
     pub protocol: u32,
     pub version: String,
     pub formats: Vec<String>,
+    #[serde(default, rename = "embeddedAuth")]
+    pub embedded_auth: bool,
+    #[serde(default, rename = "prepareTrack")]
+    pub prepare_track: bool,
+}
+
+#[derive(Serialize)]
+#[serde(untagged)]
+pub enum AuthFields<'a> {
+    Credentials {
+        username: &'a str,
+        password: &'a str,
+    },
+    Code {
+        code: &'a str,
+    },
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum AuthStage {
+    Idle,
+    Credentials,
+    Code,
+    Working,
+    SigningIn,
+    Verifying,
+    Session,
+}
+
+#[derive(Deserialize)]
+pub struct AuthStatus {
+    pub stage: AuthStage,
 }
 
 #[derive(Deserialize)]
@@ -152,13 +186,23 @@ impl Transport {
         }
     }
 
-    async fn exchange(&self, method: &str, params: Option<Value>, deadline: Duration) -> Reply {
-        let id = self.next_id.fetch_add(1, Ordering::Relaxed);
-        let mut body = json!({ "id": id, "method": method });
-        if let Some(params) = params {
-            body["params"] = params;
+    async fn exchange<T: Serialize>(
+        &self,
+        method: &str,
+        params: Option<&T>,
+        deadline: Duration,
+    ) -> Reply {
+        #[derive(Serialize)]
+        struct Request<'a, T> {
+            id: u64,
+            method: &'a str,
+            #[serde(skip_serializing_if = "Option::is_none")]
+            params: Option<&'a T>,
         }
-        let mut bytes = serde_json::to_vec(&body).map_err(|_| CoreError::Protocol)?;
+        let id = self.next_id.fetch_add(1, Ordering::Relaxed);
+        let mut bytes = Zeroizing::new(Vec::with_capacity(8192));
+        serde_json::to_writer(&mut *bytes, &Request { id, method, params })
+            .map_err(|_| CoreError::Protocol)?;
         bytes.push(b'\n');
         if bytes.len() >= 64 * 1024 {
             return Err(CoreError::Protocol);
@@ -177,7 +221,9 @@ impl Transport {
             writer.write_all(&bytes).await?;
             writer.flush().await
         };
-        let result = match timeout(RPC_TIMEOUT, send).await {
+        let sent = timeout(RPC_TIMEOUT, send).await;
+        drop(bytes);
+        let result = match sent {
             Ok(Ok(())) => match timeout(deadline, receiver).await {
                 Ok(reply) => reply.unwrap_or(Err(CoreError::Pipe)),
                 Err(_) => Err(CoreError::Timeout),
@@ -202,13 +248,23 @@ impl Rpc {
         method: &str,
         params: Option<Value>,
     ) -> Result<T, CoreError> {
-        let value = self.0.exchange(method, params, RPC_TIMEOUT).await?;
+        let value = self
+            .0
+            .exchange(method, params.as_ref(), RPC_TIMEOUT)
+            .await?;
         serde_json::from_value(value).map_err(|_| CoreError::Protocol)
     }
 
     pub async fn slow(&self, method: &str) -> Result<(), CoreError> {
         self.0
-            .exchange(method, None, Duration::from_secs(360))
+            .exchange::<Value>(method, None, Duration::from_secs(495))
+            .await
+            .map(drop)
+    }
+
+    pub async fn auth_submit(&self, fields: AuthFields<'_>) -> Result<(), CoreError> {
+        self.0
+            .exchange("authSubmit", Some(&fields), RPC_TIMEOUT)
             .await
             .map(drop)
     }
@@ -234,13 +290,10 @@ impl ResolvedPaths {
         let bundled = base.join("native-core").join("amcore.exe");
         let adjacent = base.join("amcore.exe");
         let installed = app_data().join("native-core/amcore.exe");
-        let previous = std::env::var_os("USERPROFILE")
-            .map(PathBuf::from)
-            .unwrap_or_default()
-            .join("Documents/Codex/2026-11-30/new-chat/work/amcore-0.2.0-check/apple-music-native-core/amcore.exe");
         let exe = if settings.exe.trim().is_empty() {
-            [bundled, adjacent, previous, installed.clone()]
+            [bundled, adjacent, installed.clone()]
                 .into_iter()
+                .flat_map(|path| [path.with_file_name("amcore-juniper.exe"), path])
                 .find(|path| path.is_file())
                 .unwrap_or(installed)
         } else {
@@ -353,7 +406,10 @@ impl Core {
     }
 
     pub async fn shutdown(mut self) {
-        let close = self.rpc.0.exchange("close", None, Duration::from_secs(2));
+        let close = self
+            .rpc
+            .0
+            .exchange::<Value>("close", None, Duration::from_secs(2));
         let _ = timeout(Duration::from_secs(3), close).await;
         self.rpc.0.writer.lock().await.take();
         if timeout(Duration::from_secs(2), self.child.wait())
@@ -364,5 +420,37 @@ impl Core {
         }
         self.reader.abort();
         self.rpc.0.disconnect();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn replies_match_request_ids_and_pipe_failure_drains_pending_calls() {
+        let transport = Transport {
+            pending: Mutex::default(),
+            writer: AsyncMutex::new(None),
+            next_id: AtomicU64::new(1),
+        };
+        let (first, mut a) = oneshot::channel();
+        let (second, mut b) = oneshot::channel();
+        transport
+            .pending
+            .lock()
+            .unwrap()
+            .calls
+            .extend([(1, first), (2, second)]);
+        transport.dispatch(Response {
+            id: 2,
+            ok: true,
+            result: Some(Value::from(42)),
+            error: None,
+        });
+        assert_eq!(b.try_recv().unwrap().unwrap(), Value::from(42));
+        assert!(a.try_recv().is_err());
+        transport.disconnect();
+        assert_eq!(a.try_recv().unwrap(), Err(CoreError::Pipe));
     }
 }

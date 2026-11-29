@@ -12,6 +12,12 @@ pub struct Track {
     pub artist: String,
     pub album: String,
     pub duration: u64,
+    #[serde(default)]
+    pub year: String,
+    #[serde(default)]
+    pub genre: String,
+    #[serde(default)]
+    pub explicit: bool,
     pub art: Option<String>,
 }
 
@@ -210,9 +216,13 @@ pub struct CorePaths {
 #[derive(Serialize, Deserialize)]
 #[serde(default)]
 pub struct Settings {
+    #[serde(default)]
+    layout_version: u8,
     pub appearance: Theme,
     pub accent: [u8; 3],
     pub cover_accent: bool,
+    pub animations: bool,
+    pub glass: bool,
     pub compact: bool,
     pub collapsed: bool,
     pub mini: bool,
@@ -231,11 +241,14 @@ pub struct Settings {
 impl Default for Settings {
     fn default() -> Self {
         Self {
-            appearance: Theme::default(),
-            accent: [178, 218, 119],
+            layout_version: 1,
+            appearance: Theme::Dark,
+            accent: [23, 156, 255],
             cover_accent: false,
+            animations: true,
+            glass: true,
             compact: false,
-            collapsed: false,
+            collapsed: true,
             mini: false,
             window: [1192.0, 764.0],
             region: String::new(),
@@ -280,6 +293,13 @@ impl Settings {
             .ok()
             .and_then(|contents| serde_json::from_slice(&contents).ok())
             .unwrap_or_default();
+        if settings.layout_version == 0 {
+            settings.layout_version = 1;
+            settings.collapsed = true;
+            if settings.accent == [178, 218, 119] {
+                settings.accent = [23, 156, 255];
+            }
+        }
         settings.window[0] = settings.window[0].clamp(650.0, 3000.0);
         settings.window[1] = settings.window[1].clamp(500.0, 2000.0);
         settings.volume = settings.volume.clamp(0.0, 100.0);

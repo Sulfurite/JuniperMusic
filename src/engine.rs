@@ -1,7 +1,8 @@
 use crate::{
     art::{self, Art, Key},
     catalog::{self, ApiError, Catalog, Page, Storefront, ViewQuery},
-    core::{Core, CoreError, Doctor, Hello, ResolvedPaths},
+    core::{AuthFields, AuthStage, AuthStatus, Core, CoreError, Doctor, Hello, ResolvedPaths},
+    lyrics::{self, Lyrics, LyricsError},
     model::{CorePaths, Playback, Quality, State, Track, app_data},
     release, session,
 };
@@ -17,14 +18,18 @@ use tokio::{
     task::JoinHandle,
     time::Instant,
 };
+use zeroize::Zeroizing;
 
 #[derive(Clone)]
 pub enum Connection {
     Connecting(&'static str),
-    SignedOut,
+    SignedOut {
+        embedded_auth: bool,
+    },
     Ready {
         store: Option<String>,
         aac: bool,
+        embedded_auth: bool,
         catalog_error: Option<ApiError>,
     },
     Fault(CoreError),
@@ -33,25 +38,36 @@ pub enum Connection {
 
 pub enum Event {
     Connection(Connection),
-    Page(u64, Result<Page, ApiError>),
+    Page(u64, Result<Arc<Page>, ApiError>),
     Storefronts(Result<Vec<Storefront>, ApiError>),
     Playback(u64, State),
     PlayFailed(u64, &'static str),
     Artwork(Key, Option<Art>),
     Favorite(Result<bool, ApiError>),
+    Lyrics(u64, Result<Arc<Lyrics>, LyricsError>),
     Notice(&'static str),
+    AuthStage(AuthStage),
+    AuthFinished(Result<(), &'static str>),
 }
 
 pub enum Command {
     Connect(CorePaths, f32),
     Authenticate,
+    AuthCredentials {
+        username: Zeroizing<String>,
+        password: Zeroizing<String>,
+    },
+    AuthCode(Zeroizing<String>),
+    AuthCancel,
     Page(u64, Option<ViewQuery>),
     Storefronts,
     Play {
         generation: u64,
         track: Track,
+        next: Option<Track>,
         quality: Quality,
     },
+    Warm(Track, Quality),
     Toggle,
     Seek {
         position: u64,
@@ -59,6 +75,7 @@ pub enum Command {
     },
     Volume(f32),
     Favorite(Track, String),
+    Lyrics(u64, Option<Track>),
 }
 
 #[derive(Clone)]
@@ -111,6 +128,10 @@ impl Engine {
                         resolve: None,
                         stores: None,
                         favorite: None,
+                        lyrics: None,
+                        auth: None,
+                        auth_stage: AuthStage::Idle,
+                        auth_cancelled: false,
                     };
                     tokio::select! {
                         biased;
@@ -155,6 +176,7 @@ struct Resolved {
     generation: u64,
     quality: Quality,
     result: Result<Track, ApiError>,
+    next_id: Option<String>,
 }
 
 struct Actor {
@@ -169,11 +191,16 @@ struct Actor {
     resolve: Option<JoinHandle<()>>,
     stores: Option<JoinHandle<()>>,
     favorite: Option<JoinHandle<()>>,
+    lyrics: Option<JoinHandle<()>>,
+    auth: Option<JoinHandle<()>>,
+    auth_stage: AuthStage,
+    auth_cancelled: bool,
 }
 
 impl Actor {
     async fn run(&mut self, mut inbox: mpsc::UnboundedReceiver<Command>) {
         let (resolved, mut ready) = mpsc::unbounded_channel();
+        let (auth_result, mut auth_ready) = mpsc::unbounded_channel();
         let mut poll = tokio::time::interval(Duration::from_millis(200));
         poll.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
         let mut last_poll = Instant::now();
@@ -182,10 +209,12 @@ impl Actor {
                 biased;
                 command = inbox.recv() => {
                     let Some(command) = command else { break };
-                    self.command(command, &resolved).await;
+                    self.command(command, &resolved, &auth_result).await;
                 }
+                Some(result) = auth_ready.recv() => self.finish_auth(result).await,
                 Some(play) = ready.recv() => self.start_play(play).await,
                 _ = poll.tick() => {
+                    if self.auth.is_some() { self.poll_auth().await; }
                     if self.active.is_some() || last_poll.elapsed() >= Duration::from_secs(1) {
                         self.poll().await;
                         last_poll = Instant::now();
@@ -195,7 +224,12 @@ impl Actor {
         }
     }
 
-    async fn command(&mut self, command: Command, resolved: &mpsc::UnboundedSender<Resolved>) {
+    async fn command(
+        &mut self,
+        command: Command,
+        resolved: &mpsc::UnboundedSender<Resolved>,
+        auth_result: &mpsc::UnboundedSender<Result<(), CoreError>>,
+    ) {
         match command {
             Command::Connect(paths, volume) => {
                 self.report(Connection::Connecting("Проверяем Native Core…"));
@@ -205,7 +239,21 @@ impl Actor {
                     self.report(fault);
                 }
             }
-            Command::Authenticate => self.authenticate().await,
+            Command::Authenticate => self.authenticate(auth_result),
+            Command::AuthCredentials { username, password } => {
+                self.submit_auth(AuthFields::Credentials {
+                    username: &username,
+                    password: &password,
+                })
+                .await;
+            }
+            Command::AuthCode(code) => self.submit_auth(AuthFields::Code { code: &code }).await,
+            Command::AuthCancel => {
+                if self.auth.is_some() {
+                    self.auth_cancelled = true;
+                    let _ = self.notify_control("authCancel", None).await;
+                }
+            }
             Command::Page(id, query) => {
                 abort(&mut self.page);
                 let Some(query) = query else { return };
@@ -218,7 +266,20 @@ impl Actor {
                     if matches!(query, ViewQuery::Search(_)) {
                         tokio::time::sleep(Duration::from_millis(275)).await;
                     }
-                    events.send(Event::Page(id, catalog.page(query).await));
+                    if query == ViewQuery::LibrarySongs {
+                        let cached = catalog.cached_library_songs().await;
+                        let warm = cached.is_some();
+                        if let Some(cached) = cached {
+                            events.send(Event::Page(id, Ok(cached)));
+                        }
+                        match catalog.library_songs().await {
+                            Ok(fresh) => events.send(Event::Page(id, Ok(fresh))),
+                            Err(error) if warm => events.send(Event::Notice(error.message())),
+                            Err(error) => events.send(Event::Page(id, Err(error))),
+                        }
+                    } else {
+                        events.send(Event::Page(id, catalog.page(query).await));
+                    }
                 }));
             }
             Command::Storefronts => {
@@ -233,6 +294,7 @@ impl Actor {
             Command::Play {
                 generation,
                 track,
+                next,
                 quality,
             } => {
                 abort(&mut self.resolve);
@@ -248,6 +310,15 @@ impl Actor {
                     );
                 } else if track.playable() {
                     let catalog = self.catalog.clone();
+                    let next_id = next
+                        .filter(|next| {
+                            next.playable()
+                                && !next.same_song(&track)
+                                && catalog.as_ref().is_some_and(|cat| {
+                                    next.store.is_empty() || next.store == cat.store
+                                })
+                        })
+                        .map(|next| next.id);
                     if let Some(catalog) =
                         catalog.filter(|c| !track.store.is_empty() && track.store != c.store)
                     {
@@ -262,6 +333,7 @@ impl Actor {
                                 generation,
                                 quality,
                                 result,
+                                next_id,
                             });
                         }));
                     } else {
@@ -269,11 +341,30 @@ impl Actor {
                             generation,
                             quality,
                             result: Ok(track),
+                            next_id,
                         })
                         .await;
                     }
                 } else {
                     self.failed(generation, ApiError::Region.message());
+                }
+            }
+            Command::Warm(track, quality) => {
+                let supported = self.hello.as_ref().is_some_and(|hello| hello.prepare_track);
+                if supported
+                    && self.supports(quality)
+                    && track.playable()
+                    && matches!(self.state.status, Playback::Idle | Playback::Ended)
+                    && self.catalog.as_ref().is_some_and(|catalog| {
+                        track.store.is_empty() || track.store == catalog.store
+                    })
+                {
+                    let _ = self
+                        .control::<Value>(
+                            "prepareTrack",
+                            Some(json!({ "trackId": track.id, "quality": quality.wire() })),
+                        )
+                        .await;
                 }
             }
             Command::Toggle => {
@@ -319,6 +410,15 @@ impl Actor {
                     if let Err(error) = result {
                         self.handle_control_error(error).await;
                     }
+                }
+            }
+            Command::Lyrics(id, track) => {
+                abort(&mut self.lyrics);
+                if let Some(track) = track {
+                    let events = self.events.clone();
+                    self.lyrics = Some(tokio::spawn(async move {
+                        events.send(Event::Lyrics(id, lyrics::fetch(&track).await.map(Arc::new)));
+                    }));
                 }
             }
             Command::Favorite(track, playlist) => {
@@ -393,7 +493,9 @@ impl Actor {
         if doctor.session_present {
             self.open_catalog().await;
         } else {
-            self.report(Connection::SignedOut);
+            self.report(Connection::SignedOut {
+                embedded_auth: self.embedded_auth(),
+            });
         }
         Ok(())
     }
@@ -403,7 +505,9 @@ impl Actor {
         let tokens = match core.rpc.call("session", None).await {
             Ok(tokens) => Ok(tokens),
             Err(CoreError::SignIn) => {
-                self.report(Connection::SignedOut);
+                self.report(Connection::SignedOut {
+                    embedded_auth: self.embedded_auth(),
+                });
                 return;
             }
             Err(error) if error.connection_lost() => {
@@ -430,33 +534,93 @@ impl Actor {
         self.report(Connection::Ready {
             store,
             aac: self.supports(Quality::Aac),
+            embedded_auth: self.embedded_auth(),
             catalog_error,
         });
     }
 
-    async fn authenticate(&mut self) {
+    fn embedded_auth(&self) -> bool {
+        self.hello.as_ref().is_some_and(|hello| hello.embedded_auth)
+    }
+
+    fn authenticate(&mut self, result: &mpsc::UnboundedSender<Result<(), CoreError>>) {
+        if self.auth.is_some() || !self.embedded_auth() {
+            self.events.send(Event::AuthFinished(Err(
+                "Для встроенного входа требуется amcore-juniper.exe.",
+            )));
+            return;
+        }
         let Some(core) = &self.core else { return };
-        self.report(Connection::Connecting("Вход в окне Native Core…"));
-        match core.rpc.slow("auth").await {
-            Ok(()) => {
-                if session::protect(&core.paths.session).await.is_err() {
-                    self.disconnect().await;
-                    self.report(Connection::ProtectionFailed);
-                    return;
-                }
-                self.catalog = None;
-                self.open_catalog().await;
-            }
-            Err(error) if error.connection_lost() => self.handle_control_error(error).await,
-            Err(error) => {
-                self.events.send(Event::Notice(error.message()));
-                if self.catalog.is_some() {
-                    self.open_catalog().await;
-                } else {
-                    self.report(Connection::SignedOut);
-                }
+        self.active = None;
+        self.state = State::default();
+        self.auth_stage = AuthStage::Idle;
+        self.auth_cancelled = false;
+        let rpc = core.rpc.clone();
+        let result = result.clone();
+        self.auth = Some(tokio::spawn(async move {
+            let _ = result.send(rpc.slow("authEmbedded").await);
+        }));
+    }
+
+    async fn poll_auth(&mut self) {
+        if let Ok(status) = self.control::<AuthStatus>("authStatus", None).await
+            && status.stage != self.auth_stage
+        {
+            self.auth_stage = status.stage;
+            if self.auth_cancelled && status.stage != AuthStage::Idle {
+                let _ = self.notify_control("authCancel", None).await;
+            } else if status.stage != AuthStage::Idle {
+                self.events.send(Event::AuthStage(status.stage));
             }
         }
+    }
+
+    async fn submit_auth(&mut self, fields: AuthFields<'_>) {
+        if self.auth.is_none() || self.auth_cancelled {
+            return;
+        }
+        let Some(core) = &self.core else { return };
+        if let Err(error) = core.rpc.auth_submit(fields).await {
+            if error.connection_lost() {
+                self.handle_control_error(error).await;
+            } else {
+                self.events.send(Event::AuthStage(self.auth_stage));
+                self.events
+                    .send(Event::Notice("Проверьте данные и повторите отправку."));
+            }
+        }
+    }
+
+    async fn finish_auth(&mut self, result: Result<(), CoreError>) {
+        if self.auth.take().is_none() {
+            return;
+        }
+        let Some(core) = &self.core else { return };
+        if session::protect(&core.paths.session).await.is_err() {
+            self.disconnect().await;
+            self.report(Connection::ProtectionFailed);
+            self.events.send(Event::AuthFinished(Err(
+                "Не удалось зашифровать папку сессии.",
+            )));
+            return;
+        }
+        if let Err(error) = result
+            && error.connection_lost()
+        {
+            self.handle_control_error(error).await;
+            self.events.send(Event::AuthFinished(Err(error.message())));
+            return;
+        }
+        if self.auth_cancelled {
+            self.events.send(Event::AuthFinished(Ok(())));
+        } else {
+            self.events.send(Event::AuthFinished(
+                result.map_err(|_| "Apple Music отклонил вход. Проверьте пароль и код."),
+            ));
+        }
+        self.catalog = None;
+        self.report(Connection::Connecting("Проверяем аккаунт…"));
+        self.open_catalog().await;
     }
 
     fn supports(&self, quality: Quality) -> bool {
@@ -481,15 +645,12 @@ impl Actor {
                 return;
             }
         };
-        match self
-            .control::<State>(
-                "play",
-                Some(json!({
-                    "trackId": track.id, "position": 0, "quality": play.quality.wire(),
-                })),
-            )
-            .await
-        {
+        let mut params =
+            json!({ "trackId": track.id, "position": 0, "quality": play.quality.wire() });
+        if let Some(next) = play.next_id {
+            params["nextTrackId"] = json!(next);
+        }
+        match self.control::<State>("play", Some(params)).await {
             Ok(state) => {
                 self.active = Some(Active {
                     generation: play.generation,
@@ -540,6 +701,16 @@ impl Actor {
                         .unwrap_or(CoreError::Unavailable)
                         .message();
                     self.events.send(Event::Notice(message));
+                }
+                if active.quality == Quality::HiRes
+                    && self.state.format != state.format
+                    && state
+                        .format
+                        .as_ref()
+                        .is_some_and(|format| format.quality() == Some("Lossless"))
+                {
+                    self.events
+                        .send(Event::Notice("Для этой песни доступен Lossless до 48 кГц."));
                 }
                 if state != self.state {
                     self.publish(state);
@@ -604,6 +775,8 @@ impl Actor {
         abort(&mut self.resolve);
         abort(&mut self.stores);
         abort(&mut self.favorite);
+        abort(&mut self.lyrics);
+        abort(&mut self.auth);
         self.catalog = None;
         self.hello = None;
         self.active = None;
