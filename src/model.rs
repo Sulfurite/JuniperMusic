@@ -1,0 +1,350 @@
+use rand::seq::SliceRandom;
+use serde::{Deserialize, Serialize};
+use std::path::{Path, PathBuf};
+
+pub const APP_NAME: &str = "Juniper Music";
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Track {
+    pub id: String,
+    pub store: String,
+    pub title: String,
+    pub artist: String,
+    pub album: String,
+    pub duration: u64,
+    pub art: Option<String>,
+}
+
+impl Track {
+    pub fn playable(&self) -> bool {
+        !self.id.is_empty() && self.id.bytes().all(|byte| byte.is_ascii_digit())
+    }
+
+    pub fn same_song(&self, other: &Self) -> bool {
+        self.id == other.id && self.store == other.store
+    }
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Quality {
+    #[default]
+    Lossless,
+    HiRes,
+    Aac,
+}
+
+impl Quality {
+    pub const ALL: [Self; 3] = [Self::Lossless, Self::HiRes, Self::Aac];
+
+    pub fn wire(self) -> &'static str {
+        match self {
+            Self::Lossless => "lossless",
+            Self::HiRes => "hires",
+            Self::Aac => "aac",
+        }
+    }
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Lossless => "Lossless",
+            Self::HiRes => "Hi-Res Lossless",
+            Self::Aac => "AAC",
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Repeat {
+    #[default]
+    Off,
+    All,
+    One,
+}
+
+impl Repeat {
+    pub fn toggle(self) -> Self {
+        match self {
+            Self::Off => Self::All,
+            Self::All => Self::One,
+            Self::One => Self::Off,
+        }
+    }
+}
+
+#[derive(Default, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Queue {
+    pub current: Option<Track>,
+    pub upcoming: Vec<Track>,
+    history: Vec<Track>,
+}
+
+impl Queue {
+    fn remember(&mut self, track: Track) {
+        self.history.push(track);
+        if self.history.len() > 512 {
+            self.history.remove(0);
+        }
+    }
+
+    pub fn start(&mut self, track: Track) -> Track {
+        if let Some(last) = self.current.replace(track.clone())
+            && !last.same_song(&track)
+        {
+            self.remember(last);
+        }
+        track
+    }
+
+    pub fn next(&mut self, ended: bool, repeat: Repeat, shuffle: bool) -> Option<Track> {
+        if ended && repeat == Repeat::One {
+            return self.current.clone();
+        }
+        if self.upcoming.is_empty() && repeat == Repeat::All {
+            self.upcoming = std::mem::take(&mut self.history);
+            self.upcoming.extend(self.current.take());
+            if shuffle {
+                self.shuffle();
+            }
+        }
+        self.jump(0)
+    }
+
+    pub fn jump(&mut self, index: usize) -> Option<Track> {
+        if index >= self.upcoming.len() {
+            return None;
+        }
+        let track = self.upcoming.remove(index);
+        Some(self.start(track))
+    }
+
+    pub fn previous(&mut self) -> Option<Track> {
+        let Some(previous) = self.history.pop() else {
+            return self.current.clone();
+        };
+        if let Some(current) = self.current.replace(previous.clone()) {
+            self.upcoming.insert(0, current);
+        }
+        Some(previous)
+    }
+
+    pub fn shuffle(&mut self) {
+        self.upcoming.shuffle(&mut rand::rng());
+    }
+}
+
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Playback {
+    #[default]
+    Idle,
+    Buffering,
+    Playing,
+    Paused,
+    Ended,
+    Error,
+}
+
+#[derive(Debug, Default, Clone, PartialEq, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct AudioFormat {
+    pub codec: String,
+    pub sample_rate: u32,
+    pub bits: u8,
+    pub channels: u8,
+}
+
+impl AudioFormat {
+    pub fn quality(&self) -> Option<&'static str> {
+        match self.codec.as_str() {
+            "alac" if self.sample_rate > 48_000 => Some("Hi-Res Lossless"),
+            "alac" => Some("Lossless"),
+            "aac" => Some("AAC"),
+            _ => None,
+        }
+    }
+}
+
+#[derive(Debug, Default, Clone, PartialEq, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct State {
+    pub status: Playback,
+    pub track_id: String,
+    pub position: u64,
+    pub duration: u64,
+    pub format: Option<AudioFormat>,
+    pub output_rate: Option<f64>,
+    pub error: Option<String>,
+}
+
+#[derive(Default)]
+pub struct EndGate(Option<u64>);
+
+impl EndGate {
+    pub fn consume(&mut self, generation: u64, status: Playback) -> bool {
+        if status == Playback::Ended && self.0 != Some(generation) {
+            self.0 = Some(generation);
+            return true;
+        }
+        false
+    }
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Theme {
+    #[default]
+    System,
+    Light,
+    Dark,
+}
+
+#[derive(Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct CorePaths {
+    pub exe: String,
+    pub data: String,
+    pub runtime: String,
+    pub session: String,
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(default)]
+pub struct Settings {
+    pub appearance: Theme,
+    pub accent: [u8; 3],
+    pub cover_accent: bool,
+    pub compact: bool,
+    pub collapsed: bool,
+    pub mini: bool,
+    pub window: [f32; 2],
+    pub region: String,
+    pub volume: f32,
+    pub quality: Quality,
+    pub repeat: Repeat,
+    pub shuffle: bool,
+    pub core: CorePaths,
+    pub queue: Queue,
+    pub local_favorites: Vec<Track>,
+    pub favorites_playlist: String,
+}
+
+impl Default for Settings {
+    fn default() -> Self {
+        Self {
+            appearance: Theme::default(),
+            accent: [178, 218, 119],
+            cover_accent: false,
+            compact: false,
+            collapsed: false,
+            mini: false,
+            window: [1192.0, 764.0],
+            region: String::new(),
+            volume: 25.0,
+            quality: Quality::default(),
+            repeat: Repeat::default(),
+            shuffle: false,
+            core: CorePaths::default(),
+            queue: Queue::default(),
+            local_favorites: vec![],
+            favorites_playlist: String::new(),
+        }
+    }
+}
+
+pub fn app_data() -> PathBuf {
+    std::env::var_os("LOCALAPPDATA")
+        .map(PathBuf::from)
+        .unwrap_or_else(std::env::temp_dir)
+        .join("JuniperMusic")
+}
+
+pub fn exe_dir() -> PathBuf {
+    std::env::current_exe()
+        .ok()
+        .and_then(|path| path.parent().map(Path::to_owned))
+        .unwrap_or_else(|| PathBuf::from("."))
+}
+
+pub fn settings_path() -> PathBuf {
+    let portable = exe_dir().join("juniper-settings.json");
+    if portable.is_file() {
+        portable
+    } else {
+        app_data().join("settings.json")
+    }
+}
+
+impl Settings {
+    pub fn load(path: &Path) -> Self {
+        let mut settings: Self = std::fs::read(path)
+            .ok()
+            .and_then(|contents| serde_json::from_slice(&contents).ok())
+            .unwrap_or_default();
+        settings.window[0] = settings.window[0].clamp(650.0, 3000.0);
+        settings.window[1] = settings.window[1].clamp(500.0, 2000.0);
+        settings.volume = settings.volume.clamp(0.0, 100.0);
+        settings
+    }
+
+    pub fn save(&self, path: &Path) -> Result<(), Box<dyn std::error::Error>> {
+        let directory = path.parent().ok_or("недоступная папка настроек")?;
+        std::fs::create_dir_all(directory)?;
+        let mut file = tempfile::NamedTempFile::new_in(directory)?;
+        serde_json::to_writer_pretty(file.as_file_mut(), self)?;
+        file.as_file().sync_all()?;
+        file.persist(path)?;
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn track(id: &str) -> Track {
+        Track {
+            id: id.into(),
+            ..Track::default()
+        }
+    }
+
+    #[test]
+    fn buffering_is_ignored_and_end_is_consumed_once_per_play() {
+        let mut gate = EndGate::default();
+        assert!(!gate.consume(1, Playback::Buffering));
+        assert!(gate.consume(1, Playback::Ended));
+        assert!(!gate.consume(1, Playback::Ended));
+        assert!(gate.consume(2, Playback::Ended));
+    }
+
+    #[test]
+    fn queue_preserves_explicit_order_and_repeat_one() {
+        let mut queue = Queue::default();
+        queue.start(track("1"));
+        queue.upcoming.push(track("3"));
+        queue.upcoming.insert(0, track("2"));
+        assert_eq!(queue.next(true, Repeat::One, false).unwrap().id, "1");
+        assert_eq!(queue.next(false, Repeat::One, false).unwrap().id, "2");
+        assert_eq!(queue.next(true, Repeat::Off, false).unwrap().id, "3");
+        assert_eq!(queue.next(true, Repeat::All, false).unwrap().id, "1");
+        assert_eq!(queue.next(true, Repeat::All, false).unwrap().id, "2");
+        assert_eq!(queue.previous().unwrap().id, "1");
+        assert_eq!(queue.next(false, Repeat::Off, false).unwrap().id, "2");
+    }
+
+    #[test]
+    fn persisted_queue_has_no_playback_state() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("settings.json");
+        let mut settings = Settings::default();
+        settings.queue.start(track("42"));
+        settings.queue.upcoming.push(track("73"));
+        settings.save(&path).unwrap();
+        settings.region = "jp".into();
+        settings.save(&path).unwrap();
+        let restored = Settings::load(&path);
+        assert_eq!(restored.queue.current.unwrap().id, "42");
+        assert_eq!(restored.queue.upcoming[0].id, "73");
+        assert_eq!(restored.region, "jp");
+    }
+}

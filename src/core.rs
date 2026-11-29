@@ -1,0 +1,368 @@
+use crate::model::{APP_NAME, CorePaths, app_data, exe_dir};
+use serde::{Deserialize, de::DeserializeOwned};
+use serde_json::{Value, json};
+use std::{
+    collections::HashMap,
+    path::{Path, PathBuf},
+    process::Stdio,
+    sync::{
+        Arc, Mutex,
+        atomic::{AtomicU64, Ordering},
+    },
+    time::Duration,
+};
+use tokio::{
+    io::{AsyncBufReadExt, AsyncWriteExt, BufReader},
+    process::{Child, ChildStdin, Command},
+    sync::{Mutex as AsyncMutex, oneshot},
+    task::JoinHandle,
+    time::timeout,
+};
+
+const RPC_TIMEOUT: Duration = Duration::from_secs(5);
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum CoreError {
+    Missing,
+    Download,
+    Integrity,
+    Incompatible,
+    Pipe,
+    Timeout,
+    Protocol,
+    SignIn,
+    Setup,
+    Unsupported,
+    Busy,
+    Unavailable,
+}
+
+impl CoreError {
+    pub fn from_code(code: &str) -> Self {
+        match code {
+            "signIn" => Self::SignIn,
+            "setup" => Self::Setup,
+            "unsupported" => Self::Unsupported,
+            "busy" => Self::Busy,
+            "invalid" => Self::Protocol,
+            _ => Self::Unavailable,
+        }
+    }
+
+    pub fn message(self) -> &'static str {
+        match self {
+            Self::Missing => "Укажите путь к amcore.exe версии 0.2.0 в настройках.",
+            Self::Download => {
+                "Не удалось загрузить Native Core с GitHub. Проверьте сеть или укажите путь к установленному ядру."
+            }
+            Self::Integrity => "Контрольная сумма Native Core не совпала. Установка остановлена.",
+            Self::Incompatible => "Требуется Native Core 0.2.0 с протоколом 1.",
+            Self::Pipe => "Связь с ядром прервана. Подключите ядро заново.",
+            Self::Timeout => "Ядро не ответило вовремя. Подключите ядро заново.",
+            Self::Protocol => "Ядро вернуло неожиданный ответ.",
+            Self::SignIn => "Подключите Apple Music через вход в окне Native Core.",
+            Self::Setup => "Проверьте папку runtime и содержимое нативного комплекта.",
+            Self::Unsupported => {
+                "Выбранное качество или этот трек недоступны. Выберите другой вариант качества в настройках."
+            }
+            Self::Busy => "Ядро занято. Дождитесь завершения операции.",
+            Self::Unavailable => {
+                "Ядро не смогло воспроизвести трек. Проверьте соединение, подписку и доступность выбранного качества."
+            }
+        }
+    }
+
+    pub fn connection_lost(self) -> bool {
+        matches!(self, Self::Pipe | Self::Timeout | Self::Protocol)
+    }
+}
+
+#[derive(Deserialize)]
+pub struct Hello {
+    pub protocol: u32,
+    pub version: String,
+    pub formats: Vec<String>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Doctor {
+    pub helper_present: bool,
+    pub session_present: bool,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Tokens {
+    pub developer_token: String,
+    pub media_user_token: String,
+}
+
+#[derive(Deserialize)]
+struct Response {
+    id: u64,
+    ok: bool,
+    result: Option<Value>,
+    error: Option<Fault>,
+}
+
+#[derive(Deserialize)]
+struct Fault {
+    code: String,
+}
+
+type Reply = Result<Value, CoreError>;
+
+#[derive(Default)]
+struct Pending {
+    closed: bool,
+    calls: HashMap<u64, oneshot::Sender<Reply>>,
+}
+
+struct Transport {
+    pending: Mutex<Pending>,
+    writer: AsyncMutex<Option<ChildStdin>>,
+    next_id: AtomicU64,
+}
+
+impl Transport {
+    fn closed(&self) -> bool {
+        self.pending.lock().unwrap().closed
+    }
+
+    fn disconnect(&self) {
+        let mut pending = self.pending.lock().unwrap();
+        pending.closed = true;
+        for (_, reply) in pending.calls.drain() {
+            let _ = reply.send(Err(CoreError::Pipe));
+        }
+    }
+
+    fn dispatch(&self, response: Response) {
+        let sender = self.pending.lock().unwrap().calls.remove(&response.id);
+        if let Some(sender) = sender {
+            let reply = if response.ok {
+                Ok(response.result.unwrap_or(Value::Null))
+            } else {
+                Err(response.error.map_or(CoreError::Unavailable, |fault| {
+                    CoreError::from_code(&fault.code)
+                }))
+            };
+            let _ = sender.send(reply);
+        }
+    }
+
+    async fn exchange(&self, method: &str, params: Option<Value>, deadline: Duration) -> Reply {
+        let id = self.next_id.fetch_add(1, Ordering::Relaxed);
+        let mut body = json!({ "id": id, "method": method });
+        if let Some(params) = params {
+            body["params"] = params;
+        }
+        let mut bytes = serde_json::to_vec(&body).map_err(|_| CoreError::Protocol)?;
+        bytes.push(b'\n');
+        if bytes.len() >= 64 * 1024 {
+            return Err(CoreError::Protocol);
+        }
+        let (reply, receiver) = oneshot::channel();
+        {
+            let mut pending = self.pending.lock().unwrap();
+            if pending.closed {
+                return Err(CoreError::Pipe);
+            }
+            pending.calls.insert(id, reply);
+        }
+        let send = async {
+            let mut guard = self.writer.lock().await;
+            let writer = guard.as_mut().ok_or(std::io::ErrorKind::BrokenPipe)?;
+            writer.write_all(&bytes).await?;
+            writer.flush().await
+        };
+        let result = match timeout(RPC_TIMEOUT, send).await {
+            Ok(Ok(())) => match timeout(deadline, receiver).await {
+                Ok(reply) => reply.unwrap_or(Err(CoreError::Pipe)),
+                Err(_) => Err(CoreError::Timeout),
+            },
+            Ok(Err(_)) => Err(CoreError::Pipe),
+            Err(_) => Err(CoreError::Timeout),
+        };
+        self.pending.lock().unwrap().calls.remove(&id);
+        if matches!(result, Err(CoreError::Pipe)) {
+            self.disconnect();
+        }
+        result
+    }
+}
+
+#[derive(Clone)]
+pub struct Rpc(Arc<Transport>);
+
+impl Rpc {
+    pub async fn call<T: DeserializeOwned>(
+        &self,
+        method: &str,
+        params: Option<Value>,
+    ) -> Result<T, CoreError> {
+        let value = self.0.exchange(method, params, RPC_TIMEOUT).await?;
+        serde_json::from_value(value).map_err(|_| CoreError::Protocol)
+    }
+
+    pub async fn slow(&self, method: &str) -> Result<(), CoreError> {
+        self.0
+            .exchange(method, None, Duration::from_secs(360))
+            .await
+            .map(drop)
+    }
+}
+
+pub struct Core {
+    child: Child,
+    reader: JoinHandle<()>,
+    pub rpc: Rpc,
+    pub paths: ResolvedPaths,
+}
+
+pub struct ResolvedPaths {
+    pub exe: PathBuf,
+    pub data: PathBuf,
+    pub runtime: PathBuf,
+    pub session: PathBuf,
+}
+
+impl ResolvedPaths {
+    pub fn discover(settings: &CorePaths) -> Self {
+        let base = exe_dir();
+        let bundled = base.join("native-core").join("amcore.exe");
+        let adjacent = base.join("amcore.exe");
+        let installed = app_data().join("native-core/amcore.exe");
+        let previous = std::env::var_os("USERPROFILE")
+            .map(PathBuf::from)
+            .unwrap_or_default()
+            .join("Documents/Codex/2026-11-30/new-chat/work/amcore-0.2.0-check/apple-music-native-core/amcore.exe");
+        let exe = if settings.exe.trim().is_empty() {
+            [bundled, adjacent, previous, installed.clone()]
+                .into_iter()
+                .find(|path| path.is_file())
+                .unwrap_or(installed)
+        } else {
+            base.join(settings.exe.trim())
+        };
+        let installed_data = exe.parent().unwrap_or(&base).join("check-data");
+        let data = if settings.data.trim().is_empty() {
+            if installed_data.join("session").is_dir() {
+                installed_data
+            } else {
+                app_data().join("core")
+            }
+        } else {
+            base.join(settings.data.trim())
+        };
+        let resolve = |setting: &str, default: &str| {
+            if setting.trim().is_empty() {
+                data.join(default)
+            } else {
+                base.join(setting.trim())
+            }
+        };
+        let runtime = resolve(&settings.runtime, "runtime");
+        let session = resolve(&settings.session, "session");
+        Self {
+            exe,
+            data,
+            runtime,
+            session,
+        }
+    }
+
+    pub fn runtime_ready(&self) -> bool {
+        // These files are required by the Windows runtime manifest.
+        [
+            "libdrm_client.dll",
+            "libhybris-core.dll",
+            "libgcc_s_seh-1.dll",
+            "libstdc++-6.dll",
+            "libwinpthread-1.dll",
+            "hybris-linker/q.so",
+        ]
+        .into_iter()
+        .all(|name| self.runtime.join(name).is_file())
+            && [
+                "libandroidappmusic.so",
+                "libCoreFP.so",
+                "libstoreservicescore.so",
+            ]
+            .into_iter()
+            .all(|name| {
+                self.runtime
+                    .join("rootfs/system/lib64")
+                    .join(name)
+                    .is_file()
+            })
+    }
+}
+
+impl Core {
+    pub fn open(settings: &CorePaths) -> Result<Self, CoreError> {
+        let paths = ResolvedPaths::discover(settings);
+        if !paths.exe.is_file() {
+            return Err(CoreError::Missing);
+        }
+        let mut cmd = Command::new(&paths.exe);
+        cmd.current_dir(paths.exe.parent().unwrap_or(Path::new(".")))
+            .arg("--data-dir")
+            .arg(&paths.data)
+            .arg("--runtime")
+            .arg(&paths.runtime)
+            .arg("--session")
+            .arg(&paths.session)
+            .args(["--app-name", APP_NAME, "--language", "en", "serve"])
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null())
+            .kill_on_drop(true);
+        #[cfg(windows)]
+        cmd.creation_flags(0x0800_0000); // CREATE_NO_WINDOW
+        let mut child = cmd.spawn().map_err(|_| CoreError::Pipe)?;
+        let writer = child.stdin.take().ok_or(CoreError::Pipe)?;
+        let stdout = child.stdout.take().ok_or(CoreError::Pipe)?;
+        let rpc = Rpc(Arc::new(Transport {
+            pending: Mutex::default(),
+            writer: AsyncMutex::new(Some(writer)),
+            next_id: AtomicU64::new(1),
+        }));
+        let transport = rpc.0.clone();
+        let reader = tokio::spawn(async move {
+            let mut lines = BufReader::new(stdout).lines();
+            while let Ok(Some(line)) = lines.next_line().await {
+                match serde_json::from_str(&line) {
+                    Ok(response) => transport.dispatch(response),
+                    Err(_) => break,
+                }
+            }
+            transport.disconnect();
+        });
+        Ok(Self {
+            child,
+            reader,
+            rpc,
+            paths,
+        })
+    }
+
+    pub fn disconnected(&mut self) -> bool {
+        self.rpc.0.closed() || !matches!(self.child.try_wait(), Ok(None))
+    }
+
+    pub async fn shutdown(mut self) {
+        let close = self.rpc.0.exchange("close", None, Duration::from_secs(2));
+        let _ = timeout(Duration::from_secs(3), close).await;
+        self.rpc.0.writer.lock().await.take();
+        if timeout(Duration::from_secs(2), self.child.wait())
+            .await
+            .is_err()
+        {
+            let _ = self.child.kill().await;
+        }
+        self.reader.abort();
+        self.rpc.0.disconnect();
+    }
+}
