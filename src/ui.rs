@@ -100,6 +100,7 @@ pub struct Juniper {
     covers: HashMap<Key, Cover>,
     appearance: Option<(bool, [u8; 3], bool, bool)>,
     motion_allowed: bool,
+    feature_started: Instant,
     login: Login,
     lyrics_open: bool,
     lyrics_id: u64,
@@ -147,6 +148,7 @@ impl Juniper {
             covers: HashMap::new(),
             appearance: None,
             motion_allowed: skin::system_allows_animations(),
+            feature_started: Instant::now(),
             login: Login::default(),
             lyrics_open: false,
             lyrics_id: 0,
@@ -209,6 +211,9 @@ impl Juniper {
                             .find(|track| track.playable())
                     {
                         self.warm(track.clone());
+                    }
+                    if self.view == View::ForYou && result.is_ok() {
+                        self.feature_started = Instant::now();
                     }
                     self.page = Some(result);
                 }
@@ -586,11 +591,12 @@ impl Juniper {
             return;
         }
         let texture = template.and_then(|template| {
-            let physical = (rect.width() * ui.ctx().pixels_per_point()).ceil() as u32;
-            let pixels = [64, 128, 256, 384, 512, 768]
+            let physical =
+                (rect.width().max(rect.height()) * ui.ctx().pixels_per_point()).ceil() as u32;
+            let pixels = [64, 128, 256, 384, 512, 768, 1024, 1536]
                 .into_iter()
                 .find(|size| *size >= physical)
-                .unwrap_or(768);
+                .unwrap_or(1536);
             let key = Key {
                 template: template.to_owned(),
                 pixels,
@@ -640,12 +646,18 @@ impl Juniper {
             } else {
                 1.0 - (1.0 - t).powi(3)
             };
-            let ratio = (rect.width() / rect.height()).min(1.0);
-            let crop = (1.0 - ratio) * 0.5;
-            let uv = egui::Rect::from_min_max(
-                egui::pos2((crop + drift).clamp(0., 1.), 0.),
-                egui::pos2((1. - crop + drift).clamp(0., 1.), 1.),
-            );
+            let ratio = rect.width() / rect.height();
+            let (cx, cy) = if ratio <= 1.0 {
+                (0.5 + drift, 0.5)
+            } else {
+                (0.5 + drift, 0.40)
+            };
+            let scale = 1.0 - (drift.abs() * 0.80).clamp(0.0, 0.1);
+            let w = ratio.min(1.0) * scale;
+            let h = (1.0 / ratio).min(1.0) * scale;
+            let left = (cx - w * 0.5).clamp(0., 1. - w);
+            let top = (cy - h * 0.5).clamp(0., 1. - h);
+            let uv = egui::Rect::from_min_max(egui::pos2(left, top), egui::pos2(left + w, top + h));
             egui::Image::new((texture, rect.size()))
                 .uv(uv)
                 .corner_radius(radius)
@@ -1023,9 +1035,11 @@ impl Juniper {
 
     fn cards(&mut self, ui: &mut Ui, p: Palette, list: &[Collection]) {
         let width = ui.available_width().max(60.0);
-        let gap = 12.0;
+        let gap = if self.view == View::ForYou { 20. } else { 12. };
         let columns = if matches!(self.view, View::Collection | View::ForYou) {
-            if width >= 850. {
+            if self.view == View::ForYou && width >= 1050. {
+                5
+            } else if width >= 850. {
                 4
             } else if width >= 590. {
                 3
@@ -1500,6 +1514,13 @@ impl Juniper {
     }
 
     fn home(&mut self, ui: &mut Ui, p: Palette, page: &Page) {
+        let count = if ui.available_width() >= 1040. {
+            4
+        } else if ui.available_width() >= 540. {
+            3
+        } else {
+            2
+        };
         let mut picks = Vec::new();
         for group in page
             .groups
@@ -1513,15 +1534,16 @@ impl Juniper {
             {
                 picks.push(item);
             }
-            if picks.len() == 3 {
+            if picks.len() == count {
                 break;
             }
         }
         if !picks.is_empty() {
             ui.label(skin::heading("Для вас", 17.));
             ui.add_space(5.);
-            let gap = 18.;
-            let width = ((ui.available_width() - 2.0 * gap) / 3.0).max(100.);
+            let gap = 20.;
+            let width =
+                ((ui.available_width() - (count - 1) as f32 * gap) / count as f32).max(100.);
             let height = (width * 1.33).clamp(180., 478.);
             ui.horizontal(|ui| {
                 ui.spacing_mut().item_spacing.x = gap;
@@ -1534,7 +1556,9 @@ impl Juniper {
                     if index == 0
                         && self.settings.animations
                         && self.motion_allowed
-                        && response.hovered()
+                        && ui.is_rect_visible(rect)
+                        && (response.hovered()
+                            || self.feature_started.elapsed() < Duration::from_secs(11))
                         && ui.ctx().input(|i| i.focused)
                     {
                         let phase = ui.ctx().input(|i| i.time) * 0.5;
@@ -1556,18 +1580,9 @@ impl Juniper {
                         }
                         self.cover_rounded(ui, rect, item.art.as_deref(), p, 11);
                     }
-                    let mut fade = egui::Mesh::default();
-                    let top = rect.bottom() - 104.;
+                    rounded_footer(ui, rect, 11., 106.);
                     let left = rect.left();
-                    let right = rect.right();
                     let bottom = rect.bottom();
-                    fade.colored_vertex(egui::pos2(left, top), Color32::TRANSPARENT);
-                    fade.colored_vertex(egui::pos2(right, top), Color32::TRANSPARENT);
-                    fade.colored_vertex(egui::pos2(right, bottom), Color32::from_black_alpha(220));
-                    fade.colored_vertex(egui::pos2(left, bottom), Color32::from_black_alpha(220));
-                    fade.add_triangle(0, 1, 2);
-                    fade.add_triangle(0, 2, 3);
-                    ui.painter().add(egui::Shape::mesh(fade));
                     let x = left + 14.;
                     let title_width = width - 28.;
                     let subtitle = if item.artist.is_empty() {
@@ -1736,101 +1751,111 @@ impl Juniper {
         let tracks = tracks_group
             .map(|group| group.tracks.as_slice())
             .unwrap_or_default();
-        if item.wide_art {
+        if let Some(template) = item.art.as_deref() {
             let width = ui.available_width();
-            let height = (width * 0.38).clamp(200., 420.);
-            let (rect, _) = ui.allocate_exact_size(vec2(width, height), egui::Sense::hover());
-            self.cover_rounded(ui, rect, item.art.as_deref(), p, 0);
-            for (low, high) in [(0.68, 0.96), (0.83, 1.0)] {
-                draw_gradient(
-                    ui,
-                    egui::Rect::from_x_y_ranges(
-                        rect.x_range(),
-                        egui::Rangef::new(rect.top() + low * height, rect.top() + high * height),
-                    ),
-                    [
-                        Color32::TRANSPARENT,
-                        Color32::TRANSPARENT,
-                        Color32::from_black_alpha(145),
-                        Color32::from_black_alpha(145),
-                    ],
-                );
-            }
-        }
-        ui.vertical_centered(|ui| {
-            if !item.wide_art {
-                ui.add_space(56.);
-                let (rect, _) = ui.allocate_exact_size(vec2(176., 176.), egui::Sense::hover());
-                self.cover_rounded(ui, rect, item.art.as_deref(), p, 88);
-                ui.add_space(13.);
-            }
-            ui.label(skin::heading(&item.name, 42.));
-            ui.add_space(8.);
-            ui.horizontal(|ui| {
-                let controls = 186.;
-                ui.add_space(((ui.available_width() - controls) / 2.0).max(0.0));
-                let about = icon_button(ui, p, Icon::Info, "Об исполнителе", vec2(43., 42.), false);
-                let popup = about.id.with("artist-info");
-                if about.clicked() {
-                    ui.memory_mut(|m| m.toggle_popup(popup));
-                }
-                egui::popup_below_widget(
-                    ui,
-                    popup,
-                    &about,
-                    egui::PopupCloseBehavior::CloseOnClickOutside,
-                    |ui| {
-                        ui.label(skin::heading(&item.name, 19.));
-                        if !item.genre.is_empty() {
-                            ui.label(&item.genre);
-                        }
-                    },
-                );
-                let (rect, play) = ui.allocate_exact_size(vec2(74., 74.), egui::Sense::click());
-                play.widget_info(|| {
-                    egui::WidgetInfo::labeled(
-                        egui::WidgetType::Button,
-                        !tracks.is_empty(),
-                        "Играть популярные песни",
-                    )
-                });
-                ui.painter().circle_filled(
-                    rect.center(),
-                    37.,
-                    if play.hovered() {
-                        Color32::from_gray(233)
-                    } else {
-                        Color32::WHITE
-                    },
-                );
-                if play.has_focus() {
-                    ui.painter().circle_stroke(
-                        rect.center(),
-                        38.,
-                        egui::Stroke::new(2.0_f32, p.accent),
-                    );
-                }
-                Icon::Play.paint(ui, rect.center(), 45., Color32::from_gray(37));
-                if play.clicked() && !tracks.is_empty() && self.playable() {
-                    self.play_collection(tracks.to_vec(), false);
-                }
-                let queue = icon_button(
-                    ui,
-                    p,
-                    Icon::List,
-                    "Добавить популярные песни в очередь",
-                    vec2(43., 42.),
-                    false,
-                );
-                if queue.clicked() && !tracks.is_empty() {
-                    self.settings
-                        .queue
-                        .upcoming
-                        .extend(tracks.iter().filter(|track| track.playable()).cloned());
-                    self.changed();
-                    self.notice("Популярные песни добавлены в очередь.");
+            let height = (width * 0.39).clamp(180., 430.);
+            let (space, _) = ui.allocate_exact_size(vec2(width, height), egui::Sense::hover());
+            let original_clip = ui.clip_rect();
+            let full =
+                egui::Rect::from_min_max(space.min - vec2(40., 23.), space.max + vec2(40., 82.));
+            ui.set_clip_rect(original_clip.expand2(vec2(40., 23.)));
+            self.cover_painted(ui, full, Some(template), p, (0, 0.0));
+            let tint = self.covers.iter().find_map(|(key, cover)| {
+                if key.template == template {
+                    cover.accent
+                } else {
+                    None
                 }
             });
+            let tone = tint.map_or(p.rail, |[r, g, b]| {
+                skin::mix(p.base, Color32::from_rgb(r, g, b), 0.58)
+            });
+            let fade = egui::Rect::from_min_max(
+                egui::pos2(full.left(), full.top() + full.height() * 0.42),
+                full.max,
+            );
+            draw_gradient(
+                ui,
+                fade,
+                [Color32::TRANSPARENT, Color32::TRANSPARENT, tone, tone],
+            );
+            ui.set_clip_rect(original_clip);
+        } else {
+            ui.add_space(70.);
+        }
+        ui.vertical_centered(|ui| {
+            ui.label(skin::heading(&item.name, 42.));
+            ui.add_space(8.);
+            ui.allocate_ui_with_layout(
+                vec2(ui.available_width(), 74.0),
+                Layout::left_to_right(egui::Align::Center),
+                |ui| {
+                    let controls = 186.;
+                    ui.add_space(((ui.available_width() - controls) / 2.0).max(0.0));
+                    let about = skin::circle_button(ui, p, Icon::Info, "Об исполнителе", 43., true);
+                    let popup = about.id.with("artist-info");
+                    if about.clicked() {
+                        ui.memory_mut(|m| m.toggle_popup(popup));
+                    }
+                    egui::popup_below_widget(
+                        ui,
+                        popup,
+                        &about,
+                        egui::PopupCloseBehavior::CloseOnClickOutside,
+                        |ui| {
+                            ui.set_width(245.0);
+                            ui.add(egui::Label::new(skin::heading(&item.name, 19.)).truncate());
+                            if !item.genre.is_empty() {
+                                ui.label(&item.genre);
+                            }
+                        },
+                    );
+                    let (rect, play) = ui.allocate_exact_size(vec2(74., 74.), egui::Sense::click());
+                    play.widget_info(|| {
+                        egui::WidgetInfo::labeled(
+                            egui::WidgetType::Button,
+                            !tracks.is_empty(),
+                            "Играть популярные песни",
+                        )
+                    });
+                    ui.painter().circle_filled(
+                        rect.center(),
+                        37.,
+                        if play.hovered() {
+                            Color32::from_gray(233)
+                        } else {
+                            Color32::WHITE
+                        },
+                    );
+                    if play.has_focus() {
+                        ui.painter().circle_stroke(
+                            rect.center(),
+                            38.,
+                            egui::Stroke::new(2.0_f32, p.accent),
+                        );
+                    }
+                    Icon::Play.paint(ui, rect.center(), 45., Color32::from_gray(37));
+                    if play.clicked() && !tracks.is_empty() && self.playable() {
+                        self.play_collection(tracks.to_vec(), false);
+                    }
+                    let queue = skin::circle_button(
+                        ui,
+                        p,
+                        Icon::List,
+                        "Добавить популярные песни в очередь",
+                        43.,
+                        !tracks.is_empty(),
+                    );
+                    if queue.clicked() && !tracks.is_empty() {
+                        self.settings
+                            .queue
+                            .upcoming
+                            .extend(tracks.iter().filter(|track| track.playable()).cloned());
+                        self.changed();
+                        self.notice("Популярные песни добавлены в очередь.");
+                    }
+                },
+            );
         });
         ui.add_space(26.);
         let latest = page
@@ -1841,7 +1866,8 @@ impl Juniper {
         if ui.available_width() > 650.
             && let Some(release) = latest
         {
-            let width = (ui.available_width() - 24.) * 0.5;
+            let split_songs = ui.available_width() >= 920.;
+            let width = (ui.available_width() - 24.) / if split_songs { 3.0 } else { 2.0 };
             ui.horizontal_top(|ui| {
                 ui.allocate_ui_with_layout(
                     vec2(width, 218.),
@@ -1869,10 +1895,27 @@ impl Juniper {
                     },
                 );
                 ui.add_space(16.);
-                ui.vertical(|ui| {
-                    ui.label(skin::heading("Популярные песни", 17.));
-                    self.tracks(ui, p, &tracks[..tracks.len().min(3)], false);
-                });
+                ui.allocate_ui_with_layout(
+                    vec2(width, 218.),
+                    Layout::top_down(egui::Align::Min),
+                    |ui| {
+                        ui.set_width(width);
+                        ui.label(skin::heading("Популярные песни", 17.));
+                        self.tracks(ui, p, &tracks[..tracks.len().min(3)], false);
+                    },
+                );
+                if split_songs {
+                    ui.add_space(12.);
+                    ui.vertical(|ui| {
+                        ui.add_space(24.);
+                        self.tracks(
+                            ui,
+                            p,
+                            &tracks[tracks.len().min(3)..tracks.len().min(6)],
+                            false,
+                        );
+                    });
+                }
             });
         } else if !tracks.is_empty() {
             ui.label(skin::heading("Популярные песни", 17.));
@@ -3081,6 +3124,27 @@ fn paint_artist_background(ui: &Ui, p: Palette, artwork: Option<[u8; 3]>) {
         [0.50, 0.34, 0.60, 0.45].map(|weight| skin::mix(p.base, tone, weight))
     });
     draw_gradient(ui, ui.max_rect().expand(42.), palette);
+}
+
+fn rounded_footer(ui: &Ui, rect: egui::Rect, radius: f32, height: f32) {
+    let top = rect.bottom() - height;
+    let mut mesh = egui::Mesh::default();
+    let mut y_values = vec![top, rect.bottom() - radius];
+    y_values.extend((1..=8).map(|step| rect.bottom() - radius + radius * step as f32 / 8.0));
+    for (index, y) in y_values.into_iter().enumerate() {
+        let d = (y - rect.bottom() + radius).max(0.0).min(radius);
+        let inset = radius - (radius * radius - d * d).max(0.0).sqrt();
+        let opacity = ((y - top) / height * 205.0) as u8;
+        let color = Color32::from_black_alpha(opacity);
+        mesh.colored_vertex(egui::pos2(rect.left() + inset, y), color);
+        mesh.colored_vertex(egui::pos2(rect.right() - inset, y), color);
+        if index > 0 {
+            let vertex = (index * 2) as u32;
+            mesh.add_triangle(vertex - 2, vertex - 1, vertex);
+            mesh.add_triangle(vertex - 1, vertex + 1, vertex);
+        }
+    }
+    ui.painter().add(egui::Shape::mesh(mesh));
 }
 
 fn draw_gradient(ui: &Ui, rect: egui::Rect, colors: [Color32; 4]) {

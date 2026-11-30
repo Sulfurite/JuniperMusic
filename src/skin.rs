@@ -248,7 +248,7 @@ pub fn icon_button(
     icon.paint(
         ui,
         rect.center(),
-        20.0 * rect.width() / response.rect.width(),
+        23.0 * rect.width() / response.rect.width(),
         foreground,
     );
     response.on_hover_text(label)
@@ -281,7 +281,7 @@ impl Icon {
             );
         };
         match self {
-            Self::Play => poly(&[(-4.5, -7.0), (7.0, 0.0), (-4.5, 7.0)]),
+            Self::Play => poly(&[(-6.0, -8.5), (9.0, 0.0), (-6.0, 8.5)]),
             Self::Pause => {
                 for x in [-5.0, 1.7] {
                     painter.rect_filled(
@@ -292,12 +292,12 @@ impl Icon {
                 }
             }
             Self::Previous => {
-                poly(&[(4.0, -6.0), (-5.0, 0.0), (4.0, 6.0)]);
-                line(&[(-6.8, -6.0), (-6.8, 6.0)]);
+                poly(&[(0., -7.5), (-10., 0.), (0., 7.5)]);
+                poly(&[(9., -7.5), (-1., 0.), (9., 7.5)]);
             }
             Self::Next => {
-                poly(&[(-4.0, -6.0), (5.0, 0.0), (-4.0, 6.0)]);
-                line(&[(6.8, -6.0), (6.8, 6.0)]);
+                poly(&[(-9., -7.5), (1., 0.), (-9., 7.5)]);
+                poly(&[(0., -7.5), (10., 0.), (0., 7.5)]);
             }
             Self::Note => {
                 line(&[(-1.0, 5.0), (-1.0, -7.0), (7.0, -9.0), (7.0, 2.0)]);

@@ -1,6 +1,28 @@
 --- a/player/player.go
 +++ b/player/player.go
-@@ -220,9 +220,41 @@
+@@ -67,6 +67,13 @@
+ 	duration    int64
+ 	input       *stream.Prepared
+ }
++type keyStartup struct {
++	done   chan struct{}
++	cancel context.CancelFunc
++	keys   Keys
++	err    error
++}
++
+ type Player struct {
+ 	op          sync.Mutex
+ 	playRequest uint64 // protected by op
+@@ -77,6 +84,7 @@
+ 	ahead       *preparedTrack
+ 	radio       *stream.PreparedRadio
+ 	keys        Keys
++	keyStartup  *keyStartup
+ 	closed      bool
+ }
+ 
+@@ -220,9 +228,47 @@
  			return
  		}
  	}
@@ -9,7 +31,7 @@
 +
 +// Prepare buffers one idle track in memory without opening an output device.
 +func (p *Player) Prepare(ctx context.Context, id, quality string) error {
-+	if !catalogID.MatchString(id) || !SupportsQuality(quality) {
++	if id != "" && (!catalogID.MatchString(id) || !SupportsQuality(quality)) {
 +		return errors.New("unsupported")
 +	}
 +	resolver := p.config.Resolver
@@ -25,6 +47,12 @@
 +	p.mu.Lock()
 +	defer p.mu.Unlock()
 +	if p.closed || p.state.Status != "idle" && p.state.Status != "ended" {
++		return nil
++	}
++	if p.keys == nil && p.keyStartup == nil {
++		p.beginKeysLocked()
++	}
++	if id == "" {
 +		return nil
 +	}
 +	if a := p.ahead; a != nil && a.id == id && a.quality == quality &&
@@ -44,3 +72,110 @@
  	p.ahead = a
  	go func() {
  		defer close(a.ready)
+@@ -473,42 +519,79 @@
+ 	p.closed = closed
+ 	p.state = State{Status: "idle", Volume: p.state.Volume}
+ 	keys := p.keys
++	startup := p.keyStartup
+ 	p.keys = nil
+-	p.mu.Unlock()
++	p.keyStartup = nil
++	p.mu.Unlock()
++	if startup != nil {
++		startup.cancel()
++		<-startup.done
++	}
+ 	if keys != nil {
+ 		keys.Close()
+ 	}
+ }
+ 
+ func (p *Player) openKeys(ctx context.Context) (Keys, error) {
+-	p.mu.Lock()
+-	keys := p.keys
+-	p.mu.Unlock()
+-	var err error
+-	if keys == nil && ctx.Err() == nil {
++	if err := ctx.Err(); err != nil {
++		return nil, err
++	}
++	p.mu.Lock()
++	if p.closed {
++		p.mu.Unlock()
++		return nil, errors.New("closed")
++	}
++	if keys := p.keys; keys != nil {
++		p.mu.Unlock()
++		return keys, nil
++	}
++	startup := p.keyStartup
++	if startup == nil {
++		startup = p.beginKeysLocked()
++	}
++	p.mu.Unlock()
++	select {
++	case <-startup.done:
++		return startup.keys, startup.err
++	case <-ctx.Done():
++		return nil, ctx.Err()
++	}
++}
++
++func (p *Player) beginKeysLocked() *keyStartup {
++	ctx, cancel := context.WithCancel(context.Background())
++	startup := &keyStartup{done: make(chan struct{}), cancel: cancel}
++	p.keyStartup = startup
++	go func() {
++		defer close(startup.done)
++		var keys Keys
++		var err error
+ 		if p.config.OpenKeys != nil {
+ 			keys, err = p.config.OpenKeys()
+ 		} else {
+-			initCtx, cancel := context.WithCancel(context.Background())
+-			started := make(chan struct{})
+-			go func() {
+-				select {
+-				case <-ctx.Done():
+-					cancel()
+-				case <-started:
+-				}
+-			}()
+-			keys, err = native.StartContext(initCtx, p.config.Native)
+-			close(started)
+-			if err != nil {
+-				cancel()
+-			}
++			timeout := time.AfterFunc(20*time.Second, cancel)
++			keys, err = native.StartContext(ctx, p.config.Native)
++			timeout.Stop()
++		}
++		p.mu.Lock()
++		if p.keyStartup == startup && !p.closed {
++			p.keyStartup = nil
++			if err == nil && ctx.Err() == nil {
++				startup.keys = keys
++				p.keys = keys
++				p.mu.Unlock()
++				return
++			}
++		}
++		p.mu.Unlock()
++		cancel()
++		if keys != nil {
++			keys.Close()
+ 		}
+ 		if err == nil {
+-			p.mu.Lock()
+-			p.keys = keys
+-			p.mu.Unlock()
+-		}
+-	}
+-	return keys, err
+-}
++			err = context.Canceled
++		}
++		startup.err = err
++	}()
++	return startup
++}

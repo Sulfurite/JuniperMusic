@@ -120,15 +120,15 @@ fn decode(bytes: &[u8], pixels: u32) -> Option<Art> {
         .with_guessed_format()
         .ok()?;
     let mut limits = image::Limits::default();
-    limits.max_image_width = Some(1024);
-    limits.max_image_height = Some(1024);
-    limits.max_alloc = Some(16 * 1024 * 1024);
+    limits.max_image_width = Some(1536);
+    limits.max_image_height = Some(1536);
+    limits.max_alloc = Some(30 * 1024 * 1024);
     reader.limits(limits);
     let image = reader.decode().ok()?.thumbnail(pixels, pixels).into_rgba8();
-    let mut sum = [0_u32; 3];
+    let mut sum = [0_u64; 3];
     let mut weight = 0;
     for pixel in image.pixels().step_by(17) {
-        let [r, g, b, a] = pixel.0.map(u32::from);
+        let [r, g, b, a] = pixel.0.map(u64::from);
         let maximum = r.max(g).max(b);
         let saturation = maximum - r.min(g).min(b);
         if a > 128 && saturation > 24 && maximum > 38 {

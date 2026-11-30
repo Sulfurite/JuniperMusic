@@ -851,7 +851,7 @@ fn artwork_template(raw: &str) -> Option<String> {
 }
 
 pub fn artwork_url(raw: &str, size: u32) -> Option<Url> {
-    let size = size.clamp(32, 768).to_string();
+    let size = size.clamp(32, 1536).to_string();
     let url = Url::parse(
         &raw.replace("{w}", &size)
             .replace("{h}", &size)

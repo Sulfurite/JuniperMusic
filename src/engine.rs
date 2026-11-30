@@ -516,6 +516,9 @@ impl Actor {
             }
             Err(_) => Err(ApiError::NoSession),
         };
+        if tokens.is_ok() && self.hello.as_ref().is_some_and(|hello| hello.prepare_track) {
+            let _ = core.rpc.call::<Value>("prepareTrack", None).await;
+        }
         let result = match tokens {
             Ok(tokens) => match catalog::http_client() {
                 Ok(client) => Catalog::open(client, tokens).await,
