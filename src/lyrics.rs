@@ -13,7 +13,7 @@ pub enum Lyrics {
 }
 
 #[derive(Default)]
-#[cfg_attr(not(feature = "dioxus-ui"), allow(dead_code))]
+#[cfg_attr(not(feature = "dioxus-app"), allow(dead_code))]
 pub struct Line {
     pub time: u64,
     pub end: Option<u64>,
@@ -24,7 +24,7 @@ pub struct Line {
     pub translated: Option<String>,
 }
 
-#[cfg_attr(not(feature = "dioxus-ui"), allow(dead_code))]
+#[cfg_attr(not(feature = "dioxus-app"), allow(dead_code))]
 pub struct Word {
     pub time: u64,
     pub end: Option<u64>,

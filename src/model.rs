@@ -171,7 +171,7 @@ impl Queue {
         });
     }
 
-    #[cfg(feature = "dioxus-ui")]
+    #[cfg(feature = "dioxus-app")]
     pub fn play_count(&self, track: &Track) -> Option<u32> {
         track.playable().then(|| self.play_counts.as_ref()
             .and_then(|stores| stores.get(&track.store))
@@ -267,7 +267,7 @@ pub enum Palette {
     SharkBlue,
 }
 
-#[cfg(feature = "dioxus-ui")]
+#[cfg(feature = "dioxus-app")]
 impl Palette {
     pub const CHOICES: [(Self, &'static str, &'static str); 6] = [
         (Self::Default, "Оригинальная", "default"),
@@ -291,7 +291,7 @@ pub enum LyricsStyle {
     Spicy,
 }
 
-#[cfg(feature = "dioxus-ui")]
+#[cfg(feature = "dioxus-app")]
 impl LyricsStyle {
     pub fn key(self) -> &'static str {
         match self { Self::Plain => "plain", Self::Beautiful => "beautiful", Self::Spicy => "spicy" }

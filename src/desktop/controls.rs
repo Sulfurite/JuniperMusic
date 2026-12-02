@@ -2,14 +2,14 @@ use super::{
     Ui,
     media::Cover,
     player::{CollectionAction, Player, TrackAction, View, supports_collection_play},
-    request_close, time_text, with_window_later,
+    request_close, shell, time_text,
 };
 use crate::{
     catalog::Collection,
     engine::Command,
     model::{Playback, Repeat},
 };
-use dioxus::{desktop as native, prelude::*};
+use dioxus::prelude::*;
 
 #[component]
 pub(super) fn Glyph(name: &'static str) -> Element {
@@ -184,7 +184,7 @@ pub(super) fn Transport() -> Element {
     let ui = use_context::<Ui>();
     let _ = ui.structure.read();
     let player = ui.player.peek();
-    let window = native::use_window();
+    let window = shell::use_window();
     let collapsed = player.settings.collapsed;
     let mini = player.settings.mini;
     let sidebar_label = if collapsed {
@@ -233,15 +233,15 @@ pub(super) fn Transport() -> Element {
                 }
                 IconButton {
                     icon: "mini", label: mini_label,
-                    action: move |_| with_window_later(mini_window.clone(), move |window| toggle_mini(ui, window))
+                    action: move |_| shell::later(mini_window.clone(), move |window| toggle_mini(ui, window))
                 }
                 if mini && player.settings.extensions.wave_mini {
                     IconButton { icon: "expand", active: player.mini_expanded,
                         label: expansion_label,
-                        action: move |_| with_window_later(expansion_window.clone(), move |window| {
+                        action: move |_| shell::later(expansion_window.clone(), move |window| {
                             let expanded = !ui.player.peek().mini_expanded;
                             ui.update(|p| p.mini_expanded = expanded);
-                            window.set_inner_size(native::LogicalSize::new(520.0, if expanded { 390.0 } else { 92.0 }));
+                            window.set_size([520.0, if expanded { 390.0 } else { 92.0 }]);
                         })
                     }
                 }
@@ -254,15 +254,12 @@ pub(super) fn Transport() -> Element {
 
 #[component]
 fn WindowButtons(mini: bool) -> Element {
-    use native::tao::event::{Event as WindowLoopEvent, WindowEvent};
-
     let ui = use_context::<Ui>();
-    let window = native::use_window();
-    let window_id = window.id();
+    let window = shell::use_window();
     let mut maximized = use_signal(|| window.is_maximized());
     let resized = window.clone();
-    native::use_wry_event_handler(move |event, _| {
-        if matches!(event, WindowLoopEvent::WindowEvent { window_id: id, event: WindowEvent::Resized(_), .. } if *id == window_id) {
+    shell::use_window_events(move |event| {
+        if event == shell::WindowEvent::Resized {
             let value = resized.is_maximized();
             if *maximized.peek() != value { maximized.set(value); }
         }
@@ -274,13 +271,13 @@ fn WindowButtons(mini: bool) -> Element {
         div { class: "window-actions",
             WindowDrag { class: "window-drag" }
             IconButton { class: "window-button", icon: "window-minimize", label: "Свернуть окно",
-                action: move |_| with_window_later(minimize.clone(), |window| window.set_minimized(true)) }
+                action: move |_| shell::later(minimize.clone(), |window| window.minimize()) }
             if !mini {
                 IconButton { class: "window-button", icon, label,
-                    action: move |_| with_window_later(maximize.clone(), |window| window.toggle_maximized()) }
+                    action: move |_| shell::later(maximize.clone(), |window| window.toggle_maximized()) }
             }
             IconButton { class: "window-button window-close", icon: "close", label: "Закрыть окно",
-                action: move |_| with_window_later(window.clone(), move |window| request_close(ui, window)) }
+                action: move |_| shell::later(window.clone(), move |window| request_close(ui, window)) }
         }
     }
 }
@@ -296,19 +293,19 @@ fn WindowButtons(mini: bool) -> Element {
 pub(super) fn WindowDrag(class: &'static str) -> Element {
     use dioxus::html::{input_data::MouseButton, point_interaction::PointerInteraction};
     let ui = use_context::<Ui>();
-    let window = native::use_window();
+    let window = shell::use_window();
     let maximize = window.clone();
     rsx! {
         div { class, title: "Перетащить окно",
             onmousedown: move |event| {
                 if event.trigger_button() == Some(MouseButton::Primary) {
                     event.prevent_default();
-                    with_window_later(window.clone(), |window| window.drag());
+                    shell::later(window.clone(), |window| window.drag());
                 }
             },
             ondoubleclick: move |_| {
                 if !ui.player.peek().settings.mini {
-                    with_window_later(maximize.clone(), |window| window.toggle_maximized());
+                    shell::later(maximize.clone(), |window| window.toggle_maximized());
                 }
             },
         }
@@ -355,7 +352,7 @@ fn NowPlaying() -> Element {
     let ui = use_context::<Ui>();
     let _ = ui.playback.read();
     let player = ui.player.peek();
-    let window = native::use_window();
+    let window = shell::use_window();
     let mini = player.settings.mini;
     let track = player.settings.queue.current.clone();
     let title = track
@@ -402,7 +399,7 @@ fn NowPlaying() -> Element {
                 div { class: "now-heading",
                     if title_action {
                         button { class: "now-title", title: "{title}", onclick: move |_| {
-                            if mini { with_window_later(album_window.clone(), move |window| toggle_mini(ui, window)); }
+                            if mini { shell::later(album_window.clone(), move |window| toggle_mini(ui, window)); }
                             ui.update(Player::open_current_album);
                         }, "{title}" }
                     } else { strong { class: "now-title", "{title}" } }
@@ -416,7 +413,7 @@ fn NowPlaying() -> Element {
                 div { class: "now-subtitle",
                     if let Some(artist_track) = artist_action {
                         button { class: "artist-link", title: "Открыть артиста — {artist}", onclick: move |_| {
-                            if mini { with_window_later(window.clone(), move |window| toggle_mini(ui, window)); }
+                            if mini { shell::later(window.clone(), move |window| toggle_mini(ui, window)); }
                             ui.update(|player| player.open_artist_for(&artist_track));
                         }, "{artist}" }
                     } else if !artist.is_empty() {
@@ -594,14 +591,14 @@ pub(super) fn TrackMenu(
                         if matches!(action, TrackAction::Favorite | TrackAction::Remove(_)) { hr {} }
                         button { disabled: !enabled,
                             onclick: {
-                                let window = native::window();
+                                let window = shell::window();
                                 move |_| {
                                     if matches!(action, TrackAction::Play) && let Some((tracks, index)) = &library {
                                         ui.transport(|p| p.play_library_from(tracks, *index));
                                         return;
                                     }
                                     if matches!(action, TrackAction::Artist | TrackAction::Album) && ui.player.peek().settings.mini {
-                                        with_window_later(window.clone(), move |window| toggle_mini(ui, window));
+                                        shell::later(window.clone(), move |window| toggle_mini(ui, window));
                                     }
                                     if matches!(action, TrackAction::Play | TrackAction::Jump(_)) {
                                         ui.transport(|p| p.track_action(&track, action));
@@ -619,7 +616,7 @@ pub(super) fn TrackMenu(
     }
 }
 
-fn toggle_mini(ui: Ui, window: &native::DesktopContext) {
+fn toggle_mini(ui: Ui, window: &shell::Window) {
     let enable = !ui.player.peek().settings.mini;
     if enable { super::save_window(ui, window); }
     ui.settings(|settings| settings.mini = enable);
@@ -627,12 +624,11 @@ fn toggle_mini(ui: Ui, window: &native::DesktopContext) {
     window.set_always_on_top(enable && ui.player.peek().settings.mini_on_top);
     if enable {
         window.set_maximized(false);
-        window.set_min_inner_size(Some(native::LogicalSize::new(470.0, 92.0)));
-        window.set_inner_size(native::LogicalSize::new(520.0, 92.0));
+        window.set_min_size(super::MINI_MIN_SIZE);
+        window.set_size([520.0, 92.0]);
     } else {
-        let [width, height] = ui.player.peek().settings.window;
-        window.set_min_inner_size(Some(native::LogicalSize::new(650.0, 500.0)));
-        window.set_inner_size(native::LogicalSize::new(width, height));
+        window.set_min_size(super::FULL_MIN_SIZE);
+        window.set_size(ui.player.peek().settings.window);
     }
 }
 
@@ -647,12 +643,10 @@ pub(super) fn shortcut(event: KeyboardEvent, ui: Ui) {
         && !alt
         && let Key::Character(character) = &key
     {
-        let window = native::window();
+        let window = shell::window();
         match character.to_ascii_lowercase().as_str() {
-            "m" => with_window_later(window, move |window| toggle_mini(ui, window)),
-            "f" => with_window_later(window, |window| {
-                window.set_fullscreen(window.fullscreen().is_none())
-            }),
+            "m" => shell::later(window, move |window| toggle_mini(ui, window)),
+            "f" => shell::later(window, |window| window.toggle_fullscreen()),
             _ => return,
         }
         event.prevent_default();
