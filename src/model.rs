@@ -393,6 +393,8 @@ pub struct Settings {
     pub lyrics_offset_ms: i32,
     pub discord_enabled: bool,
     pub discord_id: String,
+    /// YouTube Data API key for finding music videos; empty searches in the browser.
+    pub youtube_key: String,
     pub window: [f32; 2],
     pub region: String,
     pub volume: f32,
@@ -432,6 +434,7 @@ impl Default for Settings {
             lyrics_offset_ms: 0,
             discord_enabled: false,
             discord_id: String::new(),
+            youtube_key: String::new(),
             window: [1192.0, 764.0],
             region: String::new(),
             volume: 25.0,

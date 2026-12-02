@@ -141,7 +141,7 @@ pub(in crate::desktop) fn launch(app: fn() -> Element, settings: &crate::model::
             matches!(url, "about:blank" | "http://dioxus.localhost/" | "dioxus://index.html/")
         })
         .with_custom_head(format!(
-            r#"<meta name="color-scheme" content="dark light"><meta name="referrer" content="no-referrer"><meta http-equiv="Content-Security-Policy" content="frame-src https://*.apple.com"><style>{}
+            r#"<meta name="color-scheme" content="dark light"><meta name="referrer" content="no-referrer"><meta http-equiv="Content-Security-Policy" content="frame-src 'none'"><style>{}
 {}</style><script>{}
 {}</script>"#,
             include_str!("../style.css"), include_str!("../spicy-lyrics.css"),

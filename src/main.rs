@@ -20,6 +20,8 @@ mod yandex;
 mod skin;
 #[cfg(feature = "legacy-ui")]
 mod ui;
+#[cfg(feature = "dioxus-app")]
+mod youtube;
 
 #[cfg(feature = "legacy-ui")]
 use eframe::egui;
@@ -51,6 +53,11 @@ fn run_legacy() -> eframe::Result {
 
 #[cfg(feature = "dioxus-app")]
 fn main() {
+    #[cfg(feature = "youtube-video")]
+    if let Some((id, title)) = youtube::player::requested() {
+        youtube::player::run(&id, &title);
+        return;
+    }
     #[cfg(feature = "legacy-ui")]
     if std::env::args_os().any(|arg| arg == "--legacy-ui") {
         run_legacy().expect("start legacy interface");

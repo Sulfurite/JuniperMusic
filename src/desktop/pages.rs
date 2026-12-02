@@ -10,7 +10,7 @@ use super::{
     time_text,
 };
 use crate::{
-    catalog::{ArtistSection, Collection, Page, public_music_url, video_preview_url},
+    catalog::{ArtistSection, Collection, Page, public_music_url},
     engine::Connection,
     lyrics::Lyrics,
     model::{LyricsStyle, Playback, Track},
@@ -358,7 +358,7 @@ fn PageBody(page: VisiblePage, view: View, tab: LibraryTab) -> Element {
                 p { class: "subtle", "{item.name}" }
                 if page.empty() { p { class: "empty", "В каталоге Apple Music не удалось найти исполнителя этой песни." } }
             } else if let Some(item) = data.filter(|item| item.kind == "music-videos").cloned() {
-                MusicVideo { item }
+                super::video::MusicVideo { item }
             } else if let Some(item) = data.cloned() {
                 CollectionHeader { item, tracks: collection_tracks.cloned().collect::<Vec<_>>() }
             }
@@ -551,94 +551,6 @@ fn AlbumShelf(title: String, items: Vec<Collection>, artist: Option<Collection>)
             } else {
                 CardStrip { label: title,
                     for item in items { Card { key: "{item.id}", item, release_year: show_year } }
-                }
-            }
-        }
-    }
-}
-
-#[component]
-fn MusicVideo(item: Collection) -> Element {
-    let ui = use_context::<Ui>();
-    let preview = item.preview_url.as_deref().and_then(video_preview_url);
-    let public_url = item.url.as_deref().and_then(public_music_url);
-    let embed = public_url.as_deref().and_then(|url| {
-        let mut url = reqwest::Url::parse(url).ok()?;
-        url.set_host(Some("embed.music.apple.com")).ok()?;
-        url.set_fragment(None);
-        url.set_query(Some("theme=dark"));
-        Some(url.to_string())
-    });
-    let mut full = use_signal(|| false);
-    let opened = full() && embed.is_some();
-    let action_icon = if opened { "back" } else { "play" };
-    let action_label = match (opened, preview.is_some()) {
-        (false, _) => "Смотреть полный клип",
-        (true, true) => "К превью",
-        (true, false) => "К обложке",
-    };
-    rsx! {
-        section { class: "music-video",
-            div { class: "video-stage",
-                if opened {
-                    // Apple owns authentication and protected playback in its own origin.
-                    // The frame receives neither the catalog tokens nor the native session.
-                    iframe {
-                        src: embed.clone(), title: "Плеер Apple Music — {item.name}",
-                        "sandbox": "allow-scripts allow-same-origin allow-popups allow-popups-to-escape-sandbox allow-forms allow-storage-access-by-user-activation",
-                        allow: "autoplay; encrypted-media; fullscreen; picture-in-picture",
-                        allowfullscreen: true, referrerpolicy: "no-referrer",
-                    }
-                } else if let Some(preview) = preview.as_deref() {
-                    video { key: "{preview}", controls: true, preload: "none", src: "{preview}",
-                        poster: item.art.as_deref().and_then(|art| crate::catalog::artwork_url(art, 1280)).map(String::from),
-                        "aria-label": "Превью клипа — {item.name}",
-                        onplay: move |_| ui.transport(|p| {
-                            if p.playback_running() { p.toggle(); }
-                        }),
-                        onkeydown: move |event| event.stop_propagation(),
-                    }
-                    div { class: "video-feedback video-buffering", role: "status", hidden: true,
-                        Loading { label: "Загружаем видео…", inline: true }
-                    }
-                    div { class: "video-feedback video-error", role: "status", hidden: true,
-                        p { "Не удалось загрузить превью." }
-                        button { class: "button", "data-retry-video": "", "Повторить" }
-                    }
-                } else {
-                    Cover { art: item.art.clone(), pixels: 1280, eager: true }
-                }
-            }
-            div { class: "video-details",
-                div { class: "video-copy",
-                    h1 { "{item.name}" }
-                    p { class: "subtle", "{item.artist}" }
-                }
-                div { class: "action-row",
-                    if embed.is_some() {
-                        button { class: "button primary", onclick: move |_| {
-                            if !opened {
-                                ui.transport(|p| { if p.playback_running() { p.toggle(); } });
-                            }
-                            full.set(!opened);
-                        },
-                            Glyph { name: action_icon }
-                            "{action_label}"
-                        }
-                    }
-                    if let Some(url) = public_url {
-                        button { class: "button", onclick: move |_| {
-                            #[cfg(windows)]
-                            if std::process::Command::new("explorer.exe").arg(&url).spawn().is_err() {
-                                ui.update(|p| p.notice("Не удалось открыть Apple Music."));
-                            }
-                        }, "Открыть в Apple Music" }
-                    }
-                }
-                p { class: "video-source subtle",
-                    if opened { "Для полного видео войдите в Apple Music в окне плеера." }
-                    else if preview.is_some() { "Превью" }
-                    else { "Превью недоступно" }
                 }
             }
         }

@@ -2,30 +2,6 @@ document.addEventListener("error", event => {
     if (event.target.matches?.(".cover img, .cover > video")) event.target.hidden = true;
 }, true);
 
-const previewSelector = ".video-stage > video";
-for (const name of ["waiting", "seeking", "seeked", "playing", "pause", "ended", "error"]) {
-    document.addEventListener(name, ({target}) => {
-        if (!target.matches?.(previewSelector)) return;
-        const stage = target.parentElement;
-        const pending = name === "waiting" || name === "seeking";
-        stage.querySelector(".video-buffering").hidden = !pending || target.paused || Boolean(target.error);
-        if (name === "error") stage.querySelector(".video-error").hidden = false;
-    }, true);
-}
-
-document.addEventListener("click", event => {
-    const retry = event.target.closest("[data-retry-video]");
-    if (!retry) return;
-    const stage = retry.closest(".video-stage");
-    const video = stage.querySelector("video");
-    stage.querySelector(".video-error").hidden = true;
-    video.load();
-    video.focus();
-    video.play().catch(() => {
-        if (video.isConnected && video.error) stage.querySelector(".video-error").hidden = false;
-    });
-});
-
 document.addEventListener("playing", event => {
     if (event.target.matches?.(".cover > video")) event.target.dataset.ready = "true";
 }, true);

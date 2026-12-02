@@ -438,6 +438,21 @@ fn Connections() -> Element {
             }
         }
         if let Some(error) = player.stores_error { p { class: "subtle", "{error.message()}" } }
+        h3 { "YouTube" }
+        SettingRow { label: "Ключ YouTube Data API",
+            input { r#type: "password", autocomplete: "off", spellcheck: "false", "aria-label": "Ключ YouTube Data API",
+                placeholder: "Не задан", value: "{player.settings.youtube_key}",
+                onkeydown: move |event| event.stop_propagation(),
+                oninput: move |event| ui.settings(|s| s.youtube_key = event.value().trim().to_owned()),
+            }
+        }
+        p { class: "subtle",
+            if player.settings.youtube_key.is_empty() {
+                "Без ключа клипы ищутся на YouTube в браузере. С ключом приложение само находит официальный клип."
+            } else {
+                "Ключ хранится в настройках на этом компьютере и отправляется только в YouTube Data API."
+            }
+        }
         h3 { "Discord" }
         Switch { label: "Показывать трек в Discord", checked: player.settings.discord_enabled, change: move |checked| ui.settings(|s| s.discord_enabled = checked) }
         if player.settings.discord_enabled {
