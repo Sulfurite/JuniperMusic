@@ -15,9 +15,12 @@ rand = "0.9"
 reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
+tao = { version = "0.34", optional = true }
 sha2 = "0.10"
 tempfile = "3"
 time = { version = "0.3", features = ["parsing"] }
+webbrowser = { version = "1", optional = true }
+wry = { version = "0.53.5", default-features = false, features = ["os-webview", "protocol"], optional = true }
 tokio = { version = "1", features = ["rt-multi-thread", "macros", "process", "io-util", "sync", "time", "net"] }
 zip = { version = "4", default-features = false, features = ["deflate"] }
 zeroize = "1"
@@ -25,13 +28,13 @@ zeroize = "1"
 [features]
 default = ["legacy-ui"]
 # Shared Dioxus interface code; enabled by one of the two renderers below.
-dioxus-app = ["dep:dioxus", "dep:arboard"]
+dioxus-app = ["dep:dioxus", "dep:arboard", "dep:webbrowser"]
 # Dioxus Desktop: the main UI in Edge WebView2.
 dioxus-ui = ["dioxus-app", "dioxus/desktop"]
 # Dioxus Native: the main UI rendered by Blitz (Stylo + Taffy + Vello/wgpu), no browser engine.
 blitz-ui = ["dioxus-app", "dioxus/native"]
 # Official YouTube IFrame Player in an isolated, on-demand WebView window.
-youtube-video = []
+youtube-video = ["dioxus-app", "dep:tao", "dep:wry"]
 legacy-ui = ["dep:eframe", "dep:egui", "dep:windows"]
 
 [build-dependencies]

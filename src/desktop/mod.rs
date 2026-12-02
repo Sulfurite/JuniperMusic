@@ -5,6 +5,7 @@ mod pages;
 mod player;
 mod preferences;
 mod shell;
+mod video;
 mod themes;
 
 use crate::{

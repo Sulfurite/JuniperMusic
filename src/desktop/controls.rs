@@ -743,6 +743,8 @@ pub(super) fn TrackMenu(
     if let Some(index) = queue_index {
         options.push((TrackAction::Remove(index), "Убрать из очереди", true));
     }
+    let clip = (!track.artist.trim().is_empty() && !track.title.trim().is_empty())
+        .then(|| (track.artist.clone(), track.title.clone()));
     rsx! {
         for (action, label, enabled) in options {
             {
@@ -772,6 +774,14 @@ pub(super) fn TrackMenu(
                             "{label}"
                         }
                     }
+                }
+            }
+        }
+        if let Some((artist, title)) = clip {
+            div { class: "menu-row",
+                hr {}
+                button { onclick: move |_| super::video::watch_clip(ui, artist.clone(), title.clone()),
+                    "Смотреть клип на YouTube"
                 }
             }
         }

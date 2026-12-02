@@ -479,16 +479,15 @@ time { font-variant-numeric: tabular-nums; }
     position: relative; aspect-ratio: 16 / 9; max-height: 66dvh;
     overflow: hidden; isolation: isolate; border-radius: 13px; background: #090a0d; color: #fff;
 }
-.video-stage > :is(video, iframe, .cover) { display: block; width: 100%; height: 100%; border: 0; border-radius: 0; }
-.video-stage video { object-fit: contain; color-scheme: dark; }
+.video-stage > .cover { display: block; width: 100%; height: 100%; border: 0; border-radius: 0; }
 .video-stage .cover img { object-fit: contain; }
-.video-stage video:focus-visible { outline: 2px solid var(--accent); outline-offset: -3px; }
-.video-feedback:not([hidden]) {
-    position: absolute; inset: 0; display: grid; place-content: center; justify-items: center; gap: 10px;
-    background: #090a0d9e; text-align: center;
+.video-play {
+  position: absolute; inset: 0; margin: auto; display: grid; place-items: center;
+  width: 68px; height: 68px; border: 0; border-radius: 50%; background: #000a; color: #fff; cursor: pointer;
+  transition: background .15s, scale .15s;
 }
-.video-buffering { pointer-events: none; }
-.video-buffering .loading { color: inherit; }
+.video-play:hover, .video-play:focus-visible { background: var(--accent); scale: 1.06; }
+.video-play .glyph { width: 28px; height: 28px; margin-left: 3px; }
 .video-details { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: center; gap: 8px 18px; }
 .video-copy h1 { margin: 0 0 4px; overflow-wrap: anywhere; }
 .video-source { grid-column: 1 / -1; }
