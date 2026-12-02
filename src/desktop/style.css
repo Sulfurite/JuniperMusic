@@ -300,7 +300,8 @@ time { font-variant-numeric: tabular-nums; }
 .context-menu { z-index: 61; display: grid; gap: 1px; align-content: start; }
 /* Transparent layer under an open menu or popover; a press outside closes it. */
 .menu-shade { position: fixed; inset: 0; z-index: 60; }
-.popover-body { z-index: 61; }
+/* Open panels stay above their shade; keep any other z-index off them. */
+.popover > .popover-body, .context-anchor > .context-menu { z-index: 61; }
 .context-menu button {
     display: flex; align-items: center; width: 100%; min-height: 29px; gap: 8px;
     padding: 4px 9px; border-radius: 5px; color: var(--text); font-size: 12px;
