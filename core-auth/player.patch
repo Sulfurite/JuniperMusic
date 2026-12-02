@@ -72,7 +72,22 @@
  	p.ahead = a
  	go func() {
  		defer close(a.ready)
-@@ -473,42 +519,79 @@
+@@ -391,6 +437,10 @@
+ func classify(err error) string {
+-	if err.Error() == "signIn" {
+-		return "signIn"
+-	}
+-	return "unavailable"
++	switch err.Error() {
++	case "signIn":
++		return "signIn"
++	case "sessionRefresh":
++		return "sessionRefresh"
++	default:
++		return "unavailable"
++	}
+ }
+@@ -473,42 +523,86 @@
  	p.closed = closed
  	p.state = State{Status: "idle", Volume: p.state.Volume}
  	keys := p.keys
@@ -147,8 +162,15 @@
 -				cancel()
 -			}
 +			timeout := time.AfterFunc(20*time.Second, cancel)
-+			keys, err = native.StartContext(ctx, p.config.Native)
++			session, startupErr := native.StartContext(ctx, p.config.Native)
 +			timeout.Stop()
++			err = startupErr
++			if session != nil {
++				keys = session
++			}
++			if err != nil && err.Error() == "native initialization failed: account_tokens/native_tokens_unavailable" {
++				err = errors.New("sessionRefresh")
++			}
 +		}
 +		p.mu.Lock()
 +		if p.keyStartup == startup && !p.closed {

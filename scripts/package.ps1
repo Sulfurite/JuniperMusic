@@ -2,7 +2,10 @@ param(
     [Parameter(Mandatory = $true)]
     [string]$CoreDirectory,
 
-    [string]$OutputDirectory = (Join-Path $PSScriptRoot '..\dist')
+    [string]$OutputDirectory = (Join-Path $PSScriptRoot '..\dist'),
+
+    [ValidateSet('legacy-ui', 'dioxus-ui')]
+    [string]$Ui = 'dioxus-ui'
 )
 
 $ErrorActionPreference = 'Stop'
@@ -18,7 +21,7 @@ New-Item -ItemType Directory -Path $bundledCore -Force | Out-Null
 
 Push-Location $project
 try {
-    & cargo build --release --locked
+    & cargo build --release --locked --no-default-features --features $Ui
     if ($LASTEXITCODE) { throw 'Juniper build failed.' }
 
     $files = @(
@@ -40,6 +43,7 @@ try {
     Copy-Item -LiteralPath (Join-Path $project 'target\release\juniper-music.exe') -Destination $app
     Copy-Item -LiteralPath (Join-Path $project 'README.md') -Destination $release
     Copy-Item -LiteralPath (Join-Path $project 'assets\Inter-OFL.txt') -Destination $release
+    Copy-Item -LiteralPath (Join-Path $project 'assets\third-party') -Destination $release -Recurse
     Copy-Item -LiteralPath (Join-Path $project 'core-auth') -Destination $bundledCore -Recurse
     Compress-Archive -LiteralPath $release -DestinationPath $dist -Force
     Write-Output $dist

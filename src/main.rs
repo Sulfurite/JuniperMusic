@@ -3,19 +3,31 @@
 mod art;
 mod catalog;
 mod core;
+#[cfg(feature = "dioxus-ui")]
+mod desktop;
+mod discord;
 mod engine;
+#[cfg(feature = "legacy-ui")]
 mod login;
 mod lyrics;
 mod model;
+mod motion;
 mod release;
 mod session;
+#[cfg(feature = "dioxus-ui")]
+mod yandex;
+#[cfg(feature = "legacy-ui")]
 mod skin;
+#[cfg(feature = "legacy-ui")]
 mod ui;
 
+#[cfg(feature = "legacy-ui")]
 use eframe::egui;
+#[cfg(feature = "legacy-ui")]
 use model::{APP_NAME, Settings, settings_path};
 
-fn main() -> eframe::Result {
+#[cfg(feature = "legacy-ui")]
+fn run_legacy() -> eframe::Result {
     let settings_file = settings_path();
     let settings = Settings::load(&settings_file);
     let icon = eframe::icon_data::from_png_bytes(include_bytes!("../assets/juniper.png"))
@@ -35,4 +47,19 @@ fn main() -> eframe::Result {
         options,
         Box::new(move |context| Ok(Box::new(ui::Juniper::new(context, settings, settings_file)))),
     )
+}
+
+#[cfg(feature = "dioxus-ui")]
+fn main() {
+    #[cfg(feature = "legacy-ui")]
+    if std::env::args_os().any(|arg| arg == "--legacy-ui") {
+        run_legacy().expect("start legacy interface");
+        return;
+    }
+    desktop::launch();
+}
+
+#[cfg(all(feature = "legacy-ui", not(feature = "dioxus-ui")))]
+fn main() -> eframe::Result {
+    run_legacy()
 }

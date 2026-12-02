@@ -42,6 +42,10 @@ impl Login {
         }
     }
 
+    pub fn is_open(&self) -> bool {
+        self.visible
+    }
+
     pub fn show(&mut self, context: &Context, colors: Palette) -> Option<Command> {
         if !self.visible {
             return None;

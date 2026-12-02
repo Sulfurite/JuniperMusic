@@ -198,6 +198,7 @@ pub enum Icon {
     Info,
     Star,
     Library,
+    More,
     Heart,
     List,
     Settings,
@@ -210,6 +211,7 @@ pub enum Icon {
     Repeat,
     RepeatOne,
     Volume,
+    VolumeMuted,
     Mini,
 }
 
@@ -362,8 +364,16 @@ impl Icon {
                 (0., -9.),
             ]),
             Self::Library => {
-                outline(-8., -8., 16., 16., 2);
-                line(&[(-3., -7.), (-3., 7.)]);
+                line(&[(-6., -10.), (7., -10.)]);
+                line(&[(-8., -7.), (8., -7.)]);
+                outline(-10., -4., 20., 14., 2);
+                line(&[(1., 4.), (1., -1.), (5., 0.)]);
+                painter.circle_filled(at(-1.3, 5.), size * 0.085, color);
+            }
+            Self::More => {
+                for x in [-5., 0., 5.] {
+                    painter.circle_filled(at(x, 0.), size * 0.067, color);
+                }
             }
             Self::Heart => line(&[
                 (0., 7.),
@@ -414,7 +424,7 @@ impl Icon {
                     line(&[(0., -2.), (0., 2.)]);
                 }
             }
-            Self::Volume => {
+            Self::Volume | Self::VolumeMuted => {
                 line(&[
                     (-8., -3.),
                     (-4., -3.),
@@ -424,8 +434,13 @@ impl Icon {
                     (-8., 3.),
                     (-8., -3.),
                 ]);
-                line(&[(4., -4.), (6., 0.), (4., 4.)]);
-                line(&[(7., -7.), (10., 0.), (7., 7.)]);
+                if matches!(self, Self::VolumeMuted) {
+                    line(&[(5., -3.), (10., 3.)]);
+                    line(&[(10., -3.), (5., 3.)]);
+                } else {
+                    line(&[(4., -4.), (6., 0.), (4., 4.)]);
+                    line(&[(7., -7.), (10., 0.), (7., 7.)]);
+                }
             }
             Self::Home => {
                 line(&[(-9., -1.), (0., -9.), (9., -1.)]);

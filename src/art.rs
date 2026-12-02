@@ -1,12 +1,17 @@
-use crate::catalog::{artwork_url, http_client, limited_body};
-use eframe::egui::ColorImage;
+#[cfg(feature = "legacy-ui")]
+use crate::catalog::http_client;
+use crate::catalog::{artwork_url, limited_body};
+#[cfg(feature = "legacy-ui")]
+use egui::ColorImage;
+#[cfg(feature = "legacy-ui")]
+use std::{io::Cursor, time::Duration};
 use sha2::{Digest, Sha256};
 use std::{
     fs,
-    io::{Cursor, Read, Write},
+    io::{Read, Write},
     path::{Path, PathBuf},
     sync::Mutex,
-    time::{Duration, SystemTime},
+    time::SystemTime,
 };
 const MAX_IMAGE_BYTES: usize = 5 * 1024 * 1024;
 static DISK: Mutex<()> = Mutex::new(());
@@ -15,19 +20,23 @@ static DISK: Mutex<()> = Mutex::new(());
 pub struct Key {
     pub template: String,
     pub pixels: u32,
+    pub blur: bool,
 }
 
+#[cfg(feature = "legacy-ui")]
 pub struct Art {
     pub image: ColorImage,
     pub accent: Option<[u8; 3]>,
 }
 
+#[cfg(feature = "legacy-ui")]
 pub async fn fetch(client: &reqwest::Client, key: &Key) -> Option<Art> {
     let url = artwork_url(&key.template, key.pixels)?;
     let path = crate::model::app_data()
         .join("artwork")
         .join(format!("{:x}.img", Sha256::digest(url.as_str().as_bytes())));
     let pixels = key.pixels;
+    let blur = key.blur;
     let cached_path = path.clone();
     if let Some(art) = tokio::task::spawn_blocking(move || {
         let file = fs::File::open(&cached_path).ok()?;
@@ -39,7 +48,7 @@ pub async fn fetch(client: &reqwest::Client, key: &Key) -> Option<Art> {
         if bytes.len() > MAX_IMAGE_BYTES {
             return None;
         }
-        let art = decode(&bytes, pixels)?;
+        let art = decode(&bytes, pixels, blur)?;
         if file
             .metadata()
             .and_then(|meta| meta.modified())
@@ -61,7 +70,7 @@ pub async fn fetch(client: &reqwest::Client, key: &Key) -> Option<Art> {
     let response = client.get(url).send().await.ok()?.error_for_status().ok()?;
     let bytes = limited_body(response, MAX_IMAGE_BYTES).await.ok()?;
     tokio::task::spawn_blocking(move || {
-        let art = decode(&bytes, pixels)?;
+        let art = decode(&bytes, pixels, blur)?;
         let _ = write_image(&path, &bytes);
         Some(art)
     })
@@ -115,7 +124,8 @@ fn write_image(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
     Ok(())
 }
 
-fn decode(bytes: &[u8], pixels: u32) -> Option<Art> {
+#[cfg(feature = "legacy-ui")]
+fn decode(bytes: &[u8], pixels: u32, blur: bool) -> Option<Art> {
     let mut reader = image::ImageReader::new(Cursor::new(bytes))
         .with_guessed_format()
         .ok()?;
@@ -139,6 +149,12 @@ fn decode(bytes: &[u8], pixels: u32) -> Option<Art> {
         }
     }
     let accent = (weight > 0).then(|| sum.map(|value| (value / weight) as u8));
+    let image = if blur {
+        let sample = image::imageops::thumbnail(&image, 160, 160);
+        image::imageops::blur(&sample, 9.0)
+    } else {
+        image
+    };
     Some(Art {
         image: ColorImage::from_rgba_unmultiplied(
             [image.width() as usize, image.height() as usize],
@@ -148,6 +164,7 @@ fn decode(bytes: &[u8], pixels: u32) -> Option<Art> {
     })
 }
 
+#[cfg(feature = "legacy-ui")]
 pub async fn worker(mut requests: tokio::sync::mpsc::Receiver<Key>, events: crate::engine::Events) {
     let client = http_client().ok();
     let mut pending = tokio::task::JoinSet::new();
@@ -168,4 +185,27 @@ pub async fn worker(mut requests: tokio::sync::mpsc::Receiver<Key>, events: crat
             }
         }
     }
+}
+
+#[cfg(feature = "dioxus-ui")]
+pub(crate) async fn browser_bytes(client: &reqwest::Client, key: &Key) -> Option<Vec<u8>> {
+    let url = artwork_url(&key.template, key.pixels)?;
+    let path = crate::model::app_data().join("artwork")
+        .join(format!("{:x}.img", Sha256::digest(url.as_str().as_bytes())));
+    let cache = path.clone();
+    if let Some(bytes) = tokio::task::spawn_blocking(move || {
+        let file = fs::File::open(cache).ok()?;
+        let mut bytes = Vec::new();
+        file.take((MAX_IMAGE_BYTES + 1) as u64).read_to_end(&mut bytes).ok()?;
+        (bytes.len() <= MAX_IMAGE_BYTES && image::guess_format(&bytes).is_ok()).then_some(bytes)
+    }).await.ok().flatten() {
+        return Some(bytes);
+    }
+    let response = client.get(url).send().await.ok()?.error_for_status().ok()?;
+    let bytes = limited_body(response, MAX_IMAGE_BYTES).await.ok()?;
+    tokio::task::spawn_blocking(move || {
+        image::guess_format(&bytes).ok()?;
+        let _ = write_image(&path, &bytes);
+        Some(bytes)
+    }).await.ok()?
 }

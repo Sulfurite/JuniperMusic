@@ -1,14 +1,16 @@
+#[cfg(feature = "legacy-ui")]
+use crate::{art::{self, Art, Key}, motion};
 use crate::{
-    art::{self, Art, Key},
     catalog::{self, ApiError, Catalog, Page, Storefront, ViewQuery},
     core::{AuthFields, AuthStage, AuthStatus, Core, CoreError, Doctor, Hello, ResolvedPaths},
+    discord::{self, Presence},
     lyrics::{self, Lyrics, LyricsError},
     model::{CorePaths, Playback, Quality, State, Track, app_data},
     release, session,
 };
-use eframe::egui;
 use serde_json::{Value, json};
 use std::{
+    collections::VecDeque,
     sync::{Arc, mpsc as std_mpsc},
     thread,
     time::Duration,
@@ -39,11 +41,22 @@ pub enum Connection {
 pub enum Event {
     Connection(Connection),
     Page(u64, Result<Arc<Page>, ApiError>),
+    #[cfg(feature = "dioxus-ui")]
+    CollectionTracks(u64, Result<Arc<Page>, ApiError>),
+    #[cfg(feature = "dioxus-ui")]
+    Wave(u64, crate::model::WaveMode, Result<Vec<Track>, ApiError>),
+    #[cfg(feature = "dioxus-ui")]
+    Yandex(u64, Option<Arc<crate::yandex::ArtistInfo>>),
     Storefronts(Result<Vec<Storefront>, ApiError>),
     Playback(u64, State),
     PlayFailed(u64, &'static str),
+    #[cfg(feature = "legacy-ui")]
     Artwork(Key, Option<Art>),
+    #[cfg(feature = "legacy-ui")]
+    Motion(String, Option<motion::Clip>),
     Favorite(Result<bool, ApiError>),
+    #[cfg(feature = "dioxus-ui")]
+    FavoriteIds(std::collections::HashSet<String>),
     Lyrics(u64, Result<Arc<Lyrics>, LyricsError>),
     Notice(&'static str),
     AuthStage(AuthStage),
@@ -51,7 +64,9 @@ pub enum Event {
 }
 
 pub enum Command {
-    Connect(CorePaths, f32),
+    Connect(CorePaths, f32, bool),
+    Prewarm(bool),
+    Stop(u64),
     Authenticate,
     AuthCredentials {
         username: Zeroizing<String>,
@@ -60,11 +75,18 @@ pub enum Command {
     AuthCode(Zeroizing<String>),
     AuthCancel,
     Page(u64, Option<ViewQuery>),
+    #[cfg(feature = "dioxus-ui")]
+    CollectionTracks(u64, Box<crate::catalog::Collection>),
+    #[cfg(feature = "dioxus-ui")]
+    Wave(u64, crate::model::WaveMode, Track, Vec<String>),
+    #[cfg(feature = "dioxus-ui")]
+    Yandex(u64, Option<crate::yandex::Lookup>),
     Storefronts,
     Play {
         generation: u64,
         track: Track,
-        next: Option<Track>,
+        next: Option<Box<Track>>,
+        position: u64,
         quality: Quality,
     },
     Warm(Track, Quality),
@@ -75,48 +97,64 @@ pub enum Command {
     },
     Volume(f32),
     Favorite(Track, String),
+    #[cfg(feature = "dioxus-ui")]
+    FavoriteIds,
     Lyrics(u64, Option<Track>),
 }
 
 #[derive(Clone)]
 pub struct Events {
     tx: std_mpsc::Sender<Event>,
-    context: egui::Context,
+    wake: Arc<dyn Fn() + Send + Sync>,
 }
 
 impl Events {
     pub fn send(&self, event: Event) {
         if self.tx.send(event).is_ok() {
-            self.context.request_repaint();
+            (self.wake)();
         }
     }
 }
 
 pub struct Engine {
     commands: mpsc::UnboundedSender<Command>,
+    #[cfg(feature = "legacy-ui")]
     pub artwork: mpsc::Sender<Key>,
+    #[cfg(feature = "legacy-ui")]
+    pub motion: mpsc::Sender<String>,
+    pub presence: watch::Sender<Option<Presence>>,
     pub events: std_mpsc::Receiver<Event>,
     exit: watch::Sender<bool>,
     worker: Option<thread::JoinHandle<()>>,
 }
 
 impl Engine {
-    pub fn start(context: egui::Context) -> std::io::Result<Self> {
+    pub fn start(wake: impl Fn() + Send + Sync + 'static) -> std::io::Result<Self> {
         let (commands, inbox) = mpsc::unbounded_channel();
+        #[cfg(feature = "legacy-ui")]
         let (artwork, images) = mpsc::channel(64);
+        #[cfg(feature = "legacy-ui")]
+        let (motion, previews) = mpsc::channel(2);
         let (tx, events) = std_mpsc::channel();
         let (exit, mut quit) = watch::channel(false);
+        let (presence, activity) = watch::channel(None);
         let runtime = tokio::runtime::Builder::new_multi_thread()
             .worker_threads(3)
             .enable_all()
             .build()?;
-        let messages = Events { tx, context };
+        let messages = Events { tx, wake: Arc::new(wake) };
         let worker = thread::Builder::new()
             .name("juniper-engine".into())
             .spawn(move || {
                 runtime.block_on(async move {
+                    #[cfg(feature = "legacy-ui")]
                     let art_worker = tokio::spawn(art::worker(images, messages.clone()));
+                    #[cfg(feature = "legacy-ui")]
+                    let motion_worker = tokio::spawn(motion::worker(previews, messages.clone()));
+                    let discord_worker = tokio::spawn(discord::worker(activity, quit.clone()));
                     let mut actor = Actor {
+                        prewarm: true,
+                        warming: None,
                         core: None,
                         catalog: None,
                         hello: None,
@@ -124,10 +162,24 @@ impl Engine {
                         requested: None,
                         state: State::default(),
                         events: messages,
-                        page: None,
+                        search_page: None,
+                        page_jobs: VecDeque::new(),
+                        #[cfg(feature = "dioxus-ui")]
+                        collection_tracks: None,
+                        #[cfg(feature = "dioxus-ui")]
+                        wave: None,
+                        #[cfg(feature = "dioxus-ui")]
+                        yandex: None,
+                        library_prefetch: None,
                         resolve: None,
+                        starting_audio: None,
+                        queued_audio: None,
+                        pause_after_start: false,
+                        volume_after_start: None,
                         stores: None,
                         favorite: None,
+                        #[cfg(feature = "dioxus-ui")]
+                        favorite_index: None,
                         lyrics: None,
                         auth: None,
                         auth_stage: AuthStage::Idle,
@@ -139,13 +191,22 @@ impl Engine {
                         _ = actor.run(inbox) => {},
                     }
                     actor.disconnect().await;
-                    art_worker.abort();
+                    #[cfg(feature = "legacy-ui")]
+                    {
+                        art_worker.abort();
+                        motion_worker.abort();
+                    }
+                    let _ = tokio::time::timeout(Duration::from_secs(2), discord_worker).await;
                 });
                 runtime.shutdown_timeout(Duration::from_secs(1));
             })?;
         Ok(Self {
             commands,
+            #[cfg(feature = "legacy-ui")]
             artwork,
+            #[cfg(feature = "legacy-ui")]
+            motion,
+            presence,
             events,
             exit,
             worker: Some(worker),
@@ -174,12 +235,20 @@ struct Active {
 
 struct Resolved {
     generation: u64,
+    position: u64,
     quality: Quality,
     result: Result<Track, ApiError>,
     next_id: Option<String>,
 }
 
+struct StartedAudio {
+    playback: Active,
+    result: Result<State, CoreError>,
+}
+
 struct Actor {
+    prewarm: bool,
+    warming: Option<JoinHandle<()>>,
     core: Option<Core>,
     catalog: Option<Arc<Catalog>>,
     hello: Option<Hello>,
@@ -187,10 +256,24 @@ struct Actor {
     requested: Option<u64>,
     state: State,
     events: Events,
-    page: Option<JoinHandle<()>>,
+    search_page: Option<JoinHandle<()>>,
+    page_jobs: VecDeque<JoinHandle<()>>,
+    #[cfg(feature = "dioxus-ui")]
+    collection_tracks: Option<JoinHandle<()>>,
+    #[cfg(feature = "dioxus-ui")]
+    wave: Option<JoinHandle<()>>,
+    #[cfg(feature = "dioxus-ui")]
+    yandex: Option<JoinHandle<()>>,
+    library_prefetch: Option<JoinHandle<()>>,
     resolve: Option<JoinHandle<()>>,
+    starting_audio: Option<JoinHandle<StartedAudio>>,
+    queued_audio: Option<Resolved>,
+    pause_after_start: bool,
+    volume_after_start: Option<f32>,
     stores: Option<JoinHandle<()>>,
     favorite: Option<JoinHandle<()>>,
+    #[cfg(feature = "dioxus-ui")]
+    favorite_index: Option<JoinHandle<()>>,
     lyrics: Option<JoinHandle<()>>,
     auth: Option<JoinHandle<()>>,
     auth_stage: AuthStage,
@@ -212,7 +295,19 @@ impl Actor {
                     self.command(command, &resolved, &auth_result).await;
                 }
                 Some(result) = auth_ready.recv() => self.finish_auth(result).await,
-                Some(play) = ready.recv() => self.start_play(play).await,
+                Some(play) = ready.recv() => self.start_play(play),
+                Some(started) = async { Some(self.starting_audio.as_mut()?.await) } => {
+                    self.starting_audio = None;
+                    match started {
+                        Ok(started) => self.finish_start_play(started).await,
+                        Err(_) => {
+                            if let Some(generation) = self.requested {
+                                self.failed(generation, CoreError::Unavailable.message());
+                            }
+                            self.queued_audio = None;
+                        }
+                    }
+                },
                 _ = poll.tick() => {
                     if self.auth.is_some() { self.poll_auth().await; }
                     if self.active.is_some() || last_poll.elapsed() >= Duration::from_secs(1) {
@@ -231,7 +326,8 @@ impl Actor {
         auth_result: &mpsc::UnboundedSender<Result<(), CoreError>>,
     ) {
         match command {
-            Command::Connect(paths, volume) => {
+            Command::Connect(paths, volume, prewarm) => {
+                self.prewarm = prewarm;
                 self.report(Connection::Connecting("Проверяем Native Core…"));
                 self.disconnect().await;
                 if let Err(fault) = self.connect(paths, volume).await {
@@ -255,31 +351,60 @@ impl Actor {
                 }
             }
             Command::Page(id, query) => {
-                abort(&mut self.page);
+                abort(&mut self.search_page);
                 let Some(query) = query else { return };
                 let Some(catalog) = self.catalog.clone() else {
                     self.events.send(Event::Page(id, Err(ApiError::NoSession)));
                     return;
                 };
                 let events = self.events.clone();
-                self.page = Some(tokio::spawn(async move {
-                    if matches!(query, ViewQuery::Search(_)) {
+                let search = matches!(query, ViewQuery::Search(..));
+                let job = tokio::spawn(async move {
+                    if let Some(cached) = catalog.cached_page(&query).await {
+                        events.send(Event::Page(id, Ok(cached)));
+                    }
+                    if search {
                         tokio::time::sleep(Duration::from_millis(275)).await;
                     }
-                    if query == ViewQuery::LibrarySongs {
-                        let cached = catalog.cached_library_songs().await;
-                        let warm = cached.is_some();
-                        if let Some(cached) = cached {
-                            events.send(Event::Page(id, Ok(cached)));
-                        }
-                        match catalog.library_songs().await {
-                            Ok(fresh) => events.send(Event::Page(id, Ok(fresh))),
-                            Err(error) if warm => events.send(Event::Notice(error.message())),
-                            Err(error) => events.send(Event::Page(id, Err(error))),
-                        }
-                    } else {
-                        events.send(Event::Page(id, catalog.page(query).await));
+                    #[cfg(feature = "dioxus-ui")]
+                    let result = catalog.page(query.clone()).await;
+                    #[cfg(not(feature = "dioxus-ui"))]
+                    let result = catalog.page(query).await;
+                    events.send(Event::Page(id, result.clone()));
+                    #[cfg(feature = "dioxus-ui")]
+                    if let Ok(page) = result
+                        && let Some(updated) = catalog.fill_library_artwork(query, &page).await
+                    {
+                        events.send(Event::Page(id, Ok(updated)));
                     }
+                });
+                if search {
+                    self.search_page = Some(job);
+                } else {
+                    self.page_jobs.retain(|job| !job.is_finished());
+                    if self.page_jobs.len() >= 3
+                        && let Some(oldest) = self.page_jobs.pop_front()
+                    {
+                        oldest.abort();
+                    }
+                    self.page_jobs.push_back(job);
+                }
+            }
+            #[cfg(feature = "dioxus-ui")]
+            Command::CollectionTracks(id, collection) => {
+                abort(&mut self.collection_tracks);
+                let Some(catalog) = self.catalog.clone() else {
+                    self.events.send(Event::CollectionTracks(id, Err(ApiError::NoSession)));
+                    return;
+                };
+                let events = self.events.clone();
+                self.collection_tracks = Some(tokio::spawn(async move {
+                    let query = ViewQuery::Collection(collection);
+                    let result = match catalog.cached_page(&query).await {
+                        Some(page) => Ok(page),
+                        None => catalog.page(query).await,
+                    };
+                    events.send(Event::CollectionTracks(id, result));
                 }));
             }
             Command::Storefronts => {
@@ -291,13 +416,41 @@ impl Actor {
                     }));
                 }
             }
+            #[cfg(feature = "dioxus-ui")]
+            Command::Wave(id, mode, seed, recent) => {
+                abort(&mut self.wave);
+                let catalog = self.catalog.clone();
+                let events = self.events.clone();
+                self.wave = Some(tokio::spawn(async move {
+                    let result = match catalog {
+                        Some(catalog) => catalog.wave_tracks(mode, &seed, &recent).await,
+                        None => Err(ApiError::NoSession),
+                    };
+                    events.send(Event::Wave(id, mode, result));
+                }));
+            }
+            #[cfg(feature = "dioxus-ui")]
+            Command::Yandex(id, lookup) => {
+                abort(&mut self.yandex);
+                if let Some(lookup) = lookup {
+                    let events = self.events.clone();
+                    self.yandex = Some(tokio::spawn(async move {
+                        let info = tokio::time::timeout(Duration::from_secs(12), crate::yandex::artist(lookup))
+                            .await.ok().flatten().map(Arc::new);
+                        events.send(Event::Yandex(id, info));
+                    }));
+                }
+            }
             Command::Play {
                 generation,
                 track,
                 next,
+                position,
                 quality,
             } => {
                 abort(&mut self.resolve);
+                self.queued_audio = None;
+                self.pause_after_start = false;
                 self.requested = Some(generation);
                 self.active = None;
                 self.state = State::default();
@@ -322,7 +475,9 @@ impl Actor {
                     if let Some(catalog) =
                         catalog.filter(|c| !track.store.is_empty() && track.store != c.store)
                     {
-                        if let Err(failure) = self.control::<Value>("stop", None).await {
+                        if self.starting_audio.is_none()
+                            && let Err(failure) = self.control::<Value>("stop", None).await
+                        {
                             self.failed(generation, failure.message());
                             return;
                         }
@@ -331,6 +486,7 @@ impl Actor {
                             let result = catalog.resolve(track).await;
                             let _ = sender.send(Resolved {
                                 generation,
+                                position,
                                 quality,
                                 result,
                                 next_id,
@@ -339,35 +495,54 @@ impl Actor {
                     } else {
                         self.start_play(Resolved {
                             generation,
+                            position,
                             quality,
                             result: Ok(track),
                             next_id,
-                        })
-                        .await;
+                        });
                     }
                 } else {
                     self.failed(generation, ApiError::Region.message());
                 }
             }
+            Command::Prewarm(enabled) => {
+                self.prewarm = enabled;
+                if enabled {
+                    self.warm(None);
+                }
+            }
             Command::Warm(track, quality) => {
-                let supported = self.hello.as_ref().is_some_and(|hello| hello.prepare_track);
-                if supported
-                    && self.supports(quality)
+                if self.supports(quality)
                     && track.playable()
+                    && self.starting_audio.is_none()
                     && matches!(self.state.status, Playback::Idle | Playback::Ended)
                     && self.catalog.as_ref().is_some_and(|catalog| {
                         track.store.is_empty() || track.store == catalog.store
                     })
                 {
-                    let _ = self
-                        .control::<Value>(
-                            "prepareTrack",
-                            Some(json!({ "trackId": track.id, "quality": quality.wire() })),
-                        )
-                        .await;
+                    self.warm(Some(
+                        json!({ "trackId": track.id, "quality": quality.wire() }),
+                    ));
+                }
+            }
+            Command::Stop(generation) => {
+                let had_pending = self.active.is_none() && self.requested == Some(generation);
+                abort(&mut self.resolve);
+                self.queued_audio = None;
+                self.pause_after_start = false;
+                if had_pending || self.notify_control("stop", None).await {
+                    self.active = None;
+                    self.requested = None;
+                    self.state = State::default();
+                    self.events
+                        .send(Event::Playback(generation, State::default()));
                 }
             }
             Command::Toggle => {
+                if self.active.is_none() && self.requested.is_some() {
+                    self.pause_after_start = !self.pause_after_start;
+                    return;
+                }
                 let method = match self.state.status {
                     Playback::Playing | Playback::Buffering => "pause",
                     Playback::Paused => "resume",
@@ -402,6 +577,10 @@ impl Actor {
                 }
             }
             Command::Volume(percent) => {
+                if self.starting_audio.is_some() {
+                    self.volume_after_start = Some(percent);
+                    return;
+                }
                 if let Some(core) = &self.core {
                     let result = core
                         .rpc
@@ -416,8 +595,21 @@ impl Actor {
                 abort(&mut self.lyrics);
                 if let Some(track) = track {
                     let events = self.events.clone();
+                    let catalog = self.catalog.clone();
                     self.lyrics = Some(tokio::spawn(async move {
-                        events.send(Event::Lyrics(id, lyrics::fetch(&track).await.map(Arc::new)));
+                        events.send(Event::Lyrics(id, lyrics::fetch(&track, catalog.as_deref()).await.map(Arc::new)));
+                    }));
+                }
+            }
+            #[cfg(feature = "dioxus-ui")]
+            Command::FavoriteIds => {
+                abort(&mut self.favorite_index);
+                if let Some(catalog) = self.catalog.clone() {
+                    let events = self.events.clone();
+                    self.favorite_index = Some(tokio::spawn(async move {
+                        if let Ok(ids) = catalog.favorite_ids().await {
+                            events.send(Event::FavoriteIds(ids));
+                        }
                     }));
                 }
             }
@@ -453,7 +645,17 @@ impl Actor {
                 .await
                 .map_err(Connection::Fault)?;
         }
-        let core = Core::open(&paths).map_err(Connection::Fault)?;
+        let mut core = Core::open(&paths).map_err(Connection::Fault)?;
+        session::protect(&core.paths.session)
+            .await
+            .map_err(|_| Connection::ProtectionFailed)?;
+        core.session_guard = Some(session::lock(&core.paths.session).map_err(|error| {
+            if error.raw_os_error() == Some(32) {
+                Connection::Fault(CoreError::SessionInUse)
+            } else {
+                Connection::ProtectionFailed
+            }
+        })?);
         self.core = Some(core);
         let core = self.core.as_ref().unwrap();
         let hello: Hello = core
@@ -481,9 +683,6 @@ impl Actor {
                 return Err(Connection::Fault(CoreError::Setup));
             }
         }
-        session::protect(&core.paths.session)
-            .await
-            .map_err(|_| Connection::ProtectionFailed)?;
         self.hello = Some(hello);
         let _: Value = core
             .rpc
@@ -498,6 +697,20 @@ impl Actor {
             });
         }
         Ok(())
+    }
+
+    fn warm(&mut self, params: Option<Value>) {
+        if !self.prewarm || !self.hello.as_ref().is_some_and(|hello| hello.prepare_track) {
+            return;
+        }
+        let Some(core) = &self.core else { return };
+        let rpc = core.rpc.clone();
+        if self.warming.as_ref().is_some_and(|job| !job.is_finished()) && params.is_none() {
+            return;
+        }
+        self.warming = Some(tokio::spawn(async move {
+            let _ = rpc.call::<Value>("prepareTrack", params).await;
+        }));
     }
 
     async fn open_catalog(&mut self) {
@@ -516,8 +729,8 @@ impl Actor {
             }
             Err(_) => Err(ApiError::NoSession),
         };
-        if tokens.is_ok() && self.hello.as_ref().is_some_and(|hello| hello.prepare_track) {
-            let _ = core.rpc.call::<Value>("prepareTrack", None).await;
+        if tokens.is_ok() {
+            self.warm(None);
         }
         let result = match tokens {
             Ok(tokens) => match catalog::http_client() {
@@ -529,7 +742,18 @@ impl Actor {
         let (store, catalog_error) = match result {
             Ok(catalog) => {
                 let store = catalog.store.clone();
-                self.catalog = Some(Arc::new(catalog));
+                let catalog = Arc::new(catalog);
+                self.catalog = Some(catalog.clone());
+                abort(&mut self.library_prefetch);
+                self.library_prefetch = Some(tokio::spawn(async move {
+                    for query in [
+                        ViewQuery::LibrarySongs,
+                        ViewQuery::LibraryArtists,
+                        ViewQuery::Library,
+                    ] {
+                        let _ = catalog.page(query).await;
+                    }
+                }));
                 (Some(store), None)
             }
             Err(error) => (None, Some(error)),
@@ -553,12 +777,14 @@ impl Actor {
             )));
             return;
         }
-        let Some(core) = &self.core else { return };
+        let Some(rpc) = self.core.as_ref().map(|core| core.rpc.clone()) else {
+            return;
+        };
+        self.cancel_page_loads();
         self.active = None;
         self.state = State::default();
         self.auth_stage = AuthStage::Idle;
         self.auth_cancelled = false;
-        let rpc = core.rpc.clone();
         let result = result.clone();
         self.auth = Some(tokio::spawn(async move {
             let _ = result.send(rpc.slow("authEmbedded").await);
@@ -637,8 +863,12 @@ impl Actor {
             .is_some_and(|hello| hello.formats.iter().any(|f| f == codec))
     }
 
-    async fn start_play(&mut self, play: Resolved) {
+    fn start_play(&mut self, play: Resolved) {
         if self.requested != Some(play.generation) {
+            return;
+        }
+        if self.starting_audio.is_some() {
+            self.queued_audio = Some(play);
             return;
         }
         let track = match play.result {
@@ -649,20 +879,56 @@ impl Actor {
             }
         };
         let mut params =
-            json!({ "trackId": track.id, "position": 0, "quality": play.quality.wire() });
+            json!({ "trackId": track.id, "position": play.position, "quality": play.quality.wire() });
         if let Some(next) = play.next_id {
             params["nextTrackId"] = json!(next);
         }
-        match self.control::<State>("play", Some(params)).await {
-            Ok(state) => {
-                self.active = Some(Active {
-                    generation: play.generation,
-                    id: track.id,
-                    quality: play.quality,
-                });
-                self.publish(state);
+        let Some(core) = &self.core else {
+            self.failed(play.generation, CoreError::Pipe.message());
+            return;
+        };
+        let rpc = core.rpc.clone();
+        let playback = Active { generation: play.generation, id: track.id, quality: play.quality };
+        self.starting_audio = Some(tokio::spawn(async move {
+            let result = rpc.call("play", Some(params)).await;
+            StartedAudio { playback, result }
+        }));
+    }
+
+    async fn finish_start_play(&mut self, started: StartedAudio) {
+        if let Err(error) = &started.result && error.connection_lost() {
+            self.handle_control_error(*error).await;
+            return;
+        }
+        if let Some(volume) = self.volume_after_start.take() {
+            if let Err(error) = self.control::<Value>("volume", Some(json!({"percent": volume}))).await
+                && error.connection_lost()
+            {
+                return;
             }
-            Err(error) => self.failed(play.generation, error.message()),
+        }
+        if self.requested != Some(started.playback.generation) {
+            if let Some(next) = self.queued_audio.take() {
+                self.start_play(next);
+            } else if started.result.is_ok() {
+                self.notify_control("stop", None).await;
+            }
+            return;
+        }
+        match started.result {
+            Ok(state) => {
+                self.active = Some(started.playback);
+                self.publish(state);
+                if std::mem::take(&mut self.pause_after_start)
+                    && self.notify_control("pause", None).await
+                {
+                    self.poll().await;
+                }
+            }
+            Err(error) => {
+                self.requested = None;
+                self.failed(started.playback.generation, error.message());
+            }
         }
     }
 
@@ -773,9 +1039,30 @@ impl Actor {
         self.events.send(Event::PlayFailed(generation, message));
     }
 
+    fn cancel_page_loads(&mut self) {
+        #[cfg(feature = "dioxus-ui")]
+        abort(&mut self.collection_tracks);
+        abort(&mut self.search_page);
+        for job in self.page_jobs.drain(..) {
+            job.abort();
+        }
+        abort(&mut self.library_prefetch);
+    }
+
     async fn disconnect(&mut self) {
-        abort(&mut self.page);
+        #[cfg(feature = "dioxus-ui")]
+        {
+            abort(&mut self.favorite_index);
+            abort(&mut self.wave);
+            abort(&mut self.yandex);
+        }
+        self.warming.take();
+        self.cancel_page_loads();
         abort(&mut self.resolve);
+        abort(&mut self.starting_audio);
+        self.queued_audio = None;
+        self.pause_after_start = false;
+        self.volume_after_start = None;
         abort(&mut self.stores);
         abort(&mut self.favorite);
         abort(&mut self.lyrics);
@@ -791,7 +1078,7 @@ impl Actor {
     }
 }
 
-fn abort(task: &mut Option<JoinHandle<()>>) {
+fn abort<T>(task: &mut Option<JoinHandle<T>>) {
     if let Some(task) = task.take() {
         task.abort();
     }

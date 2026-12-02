@@ -26,6 +26,7 @@ try {
     & git apply --whitespace=error-all (Join-Path $overlay 'service.patch') (Join-Path $overlay 'player.patch')
     if ($LASTEXITCODE) { throw 'Патч применим только к исходникам Native Core 0.2.0.' }
     Copy-Item -LiteralPath (Join-Path $overlay 'embedded_prompt.go'), (Join-Path $overlay 'embedded_prompt_test.go') -Destination service
+    Copy-Item -LiteralPath (Join-Path $overlay 'native_startup_test.go') -Destination player
 
     $env:CGO_ENABLED = '1'
     $env:CC = 'gcc'

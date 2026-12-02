@@ -32,6 +32,8 @@ pub enum CoreError {
     Timeout,
     Protocol,
     SignIn,
+    SessionRefresh,
+    SessionInUse,
     Setup,
     Unsupported,
     Busy,
@@ -42,6 +44,7 @@ impl CoreError {
     pub fn from_code(code: &str) -> Self {
         match code {
             "signIn" => Self::SignIn,
+            "sessionRefresh" => Self::SessionRefresh,
             "setup" => Self::Setup,
             "unsupported" => Self::Unsupported,
             "busy" => Self::Busy,
@@ -61,7 +64,13 @@ impl CoreError {
             Self::Pipe => "Связь с ядром прервана. Подключите ядро заново.",
             Self::Timeout => "Ядро не ответило вовремя. Подключите ядро заново.",
             Self::Protocol => "Ядро вернуло неожиданный ответ.",
-            Self::SignIn => "Подключите Apple Music через вход в окне Native Core.",
+            Self::SignIn => "Войдите в Apple Music в настройках Juniper.",
+            Self::SessionRefresh => {
+                "SDK не обновил сессию Apple Music. Войдите заново в настройках Juniper."
+            }
+            Self::SessionInUse => {
+                "Эта сессия Apple Music открыта в другом окне Juniper. Закройте его и переподключите ядро."
+            }
             Self::Setup => "Проверьте папку runtime и содержимое нативного комплекта.",
             Self::Unsupported => {
                 "Выбранное качество или этот трек недоступны. Выберите другой вариант качества в настройках."
@@ -275,6 +284,7 @@ pub struct Core {
     reader: JoinHandle<()>,
     pub rpc: Rpc,
     pub paths: ResolvedPaths,
+    pub session_guard: Option<std::fs::File>,
 }
 
 pub struct ResolvedPaths {
@@ -398,6 +408,7 @@ impl Core {
             reader,
             rpc,
             paths,
+            session_guard: None,
         })
     }
 

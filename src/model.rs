@@ -1,6 +1,6 @@
 use rand::seq::SliceRandom;
 use serde::{Deserialize, Serialize};
-use std::path::{Path, PathBuf};
+use std::{collections::HashMap, path::{Path, PathBuf}};
 
 pub const APP_NAME: &str = "Juniper Music";
 
@@ -15,10 +15,20 @@ pub struct Track {
     #[serde(default)]
     pub year: String,
     #[serde(default)]
+    pub release_date: String,
+    #[serde(default)]
     pub genre: String,
     #[serde(default)]
     pub explicit: bool,
     pub art: Option<String>,
+    #[serde(default)]
+    pub url: Option<String>,
+    #[serde(default)]
+    pub date_added: Option<i64>,
+    #[serde(default)]
+    pub in_favorites: Option<bool>,
+    #[serde(default)]
+    pub play_count: Option<u32>,
 }
 
 impl Track {
@@ -77,12 +87,14 @@ impl Repeat {
     }
 }
 
-#[derive(Default, Serialize, Deserialize)]
+#[derive(Clone, Default, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Queue {
     pub current: Option<Track>,
     pub upcoming: Vec<Track>,
     history: Vec<Track>,
+    played: Vec<Track>,
+    play_counts: Option<HashMap<String, HashMap<String, u32>>>,
 }
 
 impl Queue {
@@ -132,6 +144,42 @@ impl Queue {
             self.upcoming.insert(0, current);
         }
         Some(previous)
+    }
+
+    pub fn log_playback(&mut self) {
+        self.restore_play_counts();
+        if let Some(track) = &self.current {
+            if track.playable() {
+                let count = self.play_counts.get_or_insert_with(Default::default)
+                    .entry(track.store.clone()).or_default().entry(track.id.clone()).or_default();
+                *count = count.saturating_add(1);
+            }
+            self.played.push(track.clone());
+            if self.played.len() > 128 {
+                self.played.remove(0);
+            }
+        }
+    }
+
+    fn restore_play_counts(&mut self) {
+        self.play_counts.get_or_insert_with(|| {
+            let mut counts = HashMap::<String, HashMap<String, u32>>::new();
+            for track in self.played.iter().filter(|track| track.playable()) {
+                *counts.entry(track.store.clone()).or_default().entry(track.id.clone()).or_default() += 1;
+            }
+            counts
+        });
+    }
+
+    #[cfg(feature = "dioxus-ui")]
+    pub fn play_count(&self, track: &Track) -> Option<u32> {
+        track.playable().then(|| self.play_counts.as_ref()
+            .and_then(|stores| stores.get(&track.store))
+            .and_then(|tracks| tracks.get(&track.id)).copied().unwrap_or(0))
+    }
+
+    pub fn recent(&self) -> impl Iterator<Item = &Track> {
+        self.played.iter().rev()
     }
 
     pub fn shuffle(&mut self) {
@@ -204,6 +252,52 @@ pub enum Theme {
     Dark,
 }
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Palette {
+    #[default]
+    Default,
+    #[serde(alias = "Pine")]
+    NordDark,
+    #[serde(alias = "Dusk")]
+    CatppuccinMocha,
+    #[serde(alias = "Ember")]
+    SleekCherry,
+    #[serde(alias = "Ink")]
+    SleekDeep,
+    SharkBlue,
+}
+
+#[cfg(feature = "dioxus-ui")]
+impl Palette {
+    pub const CHOICES: [(Self, &'static str, &'static str); 6] = [
+        (Self::Default, "Оригинальная", "default"),
+        (Self::NordDark, "Dribbblish · Nord Dark", "nord-dark"),
+        (Self::CatppuccinMocha, "Dribbblish · Catppuccin Mocha", "catppuccin-mocha"),
+        (Self::SleekCherry, "Sleek · Cherry", "sleek-cherry"),
+        (Self::SleekDeep, "Sleek · Deep", "sleek-deep"),
+        (Self::SharkBlue, "SharkBlue", "sharkblue"),
+    ];
+
+    pub fn key(self) -> &'static str {
+        Self::CHOICES.iter().find(|(palette, _, _)| *palette == self).map_or("default", |(_, _, key)| key)
+    }
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum LyricsStyle {
+    Plain,
+    #[default]
+    Beautiful,
+    Spicy,
+}
+
+#[cfg(feature = "dioxus-ui")]
+impl LyricsStyle {
+    pub fn key(self) -> &'static str {
+        match self { Self::Plain => "plain", Self::Beautiful => "beautiful", Self::Spicy => "spicy" }
+    }
+}
+
 #[derive(Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct CorePaths {
@@ -213,19 +307,92 @@ pub struct CorePaths {
     pub session: String,
 }
 
-#[derive(Serialize, Deserialize)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum StartPage {
+    #[default]
+    Home,
+    Browse,
+    Library,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum WaveMode {
+    #[default]
+    Off,
+    Library,
+    Flow,
+    Discovery,
+}
+
+#[derive(Clone, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Extensions {
+    pub lyrics_style: LyricsStyle,
+    pub spicy_lyrics: SpicyLyricsSettings,
+    pub lyric_stage: bool,
+    pub queue_time: bool,
+    pub release_date: bool,
+    pub cosmic_sky: bool,
+    pub cosmic_motion: bool,
+    pub wave_mini: bool,
+    pub wave_mode: WaveMode,
+    pub yandex_artist: bool,
+}
+
+impl Default for Extensions {
+    fn default() -> Self {
+        Self {
+            lyrics_style: LyricsStyle::default(), spicy_lyrics: SpicyLyricsSettings::default(),
+            lyric_stage: true, queue_time: true, release_date: true,
+            cosmic_sky: false, cosmic_motion: false, wave_mini: true,
+            wave_mode: WaveMode::Off, yandex_artist: true,
+        }
+    }
+}
+
+#[derive(Clone, Serialize, Deserialize)]
+#[serde(default)]
+pub struct SpicyLyricsSettings {
+    pub simple: bool,
+    pub minimal: bool,
+    pub romanization: bool,
+    pub translation: bool,
+    pub artwork_background: bool,
+}
+
+impl Default for SpicyLyricsSettings {
+    fn default() -> Self {
+        Self { simple: false, minimal: false, romanization: true, translation: false, artwork_background: true }
+    }
+}
+
+#[derive(Clone, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Settings {
     #[serde(default)]
     layout_version: u8,
     pub appearance: Theme,
+    pub palette: Palette,
+    pub extensions: Extensions,
     pub accent: [u8; 3],
     pub cover_accent: bool,
     pub animations: bool,
+    pub motion_artwork: bool,
     pub glass: bool,
     pub compact: bool,
     pub collapsed: bool,
+    pub sidebar_width: f32,
     pub mini: bool,
+    pub mini_on_top: bool,
+    pub start_page: StartPage,
+    pub confirm_queue: bool,
+    pub confirm_exit: bool,
+    pub prewarm: bool,
+    pub lyrics_follow: bool,
+    pub lyrics_size: f32,
+    pub lyrics_offset_ms: i32,
+    pub discord_enabled: bool,
+    pub discord_id: String,
     pub window: [f32; 2],
     pub region: String,
     pub volume: f32,
@@ -235,6 +402,7 @@ pub struct Settings {
     pub core: CorePaths,
     pub queue: Queue,
     pub local_favorites: Vec<Track>,
+    pub local_artists: Vec<crate::catalog::Collection>,
     pub favorites_playlist: String,
 }
 
@@ -243,13 +411,27 @@ impl Default for Settings {
         Self {
             layout_version: 1,
             appearance: Theme::Dark,
+            palette: Palette::Default,
+            extensions: Extensions::default(),
             accent: [23, 156, 255],
             cover_accent: false,
             animations: true,
+            motion_artwork: true,
             glass: true,
             compact: false,
             collapsed: true,
+            sidebar_width: 222.0,
             mini: false,
+            mini_on_top: false,
+            start_page: StartPage::Home,
+            confirm_queue: true,
+            confirm_exit: false,
+            prewarm: true,
+            lyrics_follow: true,
+            lyrics_size: 24.0,
+            lyrics_offset_ms: 0,
+            discord_enabled: false,
+            discord_id: String::new(),
             window: [1192.0, 764.0],
             region: String::new(),
             volume: 25.0,
@@ -259,6 +441,7 @@ impl Default for Settings {
             core: CorePaths::default(),
             queue: Queue::default(),
             local_favorites: vec![],
+            local_artists: vec![],
             favorites_playlist: String::new(),
         }
     }
@@ -300,9 +483,13 @@ impl Settings {
                 settings.accent = [23, 156, 255];
             }
         }
+        settings.sidebar_width = settings.sidebar_width.clamp(128.0, 330.0);
         settings.window[0] = settings.window[0].clamp(650.0, 3000.0);
         settings.window[1] = settings.window[1].clamp(500.0, 2000.0);
         settings.volume = settings.volume.clamp(0.0, 100.0);
+        settings.lyrics_size = settings.lyrics_size.clamp(16.0, 36.0);
+        settings.lyrics_offset_ms = settings.lyrics_offset_ms.clamp(-5000, 5000);
+        settings.queue.restore_play_counts();
         settings
     }
 
@@ -350,6 +537,23 @@ mod tests {
         assert_eq!(queue.next(true, Repeat::All, false).unwrap().id, "2");
         assert_eq!(queue.previous().unwrap().id, "1");
         assert_eq!(queue.next(false, Repeat::Off, false).unwrap().id, "2");
+    }
+
+    #[test]
+    fn previous_does_not_remove_playback_history() {
+        let mut queue = Queue::default();
+        queue.start(track("1"));
+        queue.log_playback();
+        queue.start(track("2"));
+        queue.log_playback();
+        assert_eq!(queue.previous().unwrap().id, "1");
+        assert_eq!(
+            queue
+                .recent()
+                .map(|track| track.id.as_str())
+                .collect::<Vec<_>>(),
+            ["2", "1"]
+        );
     }
 
     #[test]

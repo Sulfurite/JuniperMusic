@@ -1,6 +1,6 @@
 use crate::{core::Tokens, model::Track};
 use reqwest::{Client, Method, Response, StatusCode, Url, header::HeaderValue, redirect};
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::{
     collections::HashMap,
@@ -9,6 +9,7 @@ use std::{
 };
 
 const ORIGIN: &str = "https://api.music.apple.com";
+const MEDIA_CATALOG_HOST: &str = "amp-api.music.apple.com";
 const PAGE_LIMIT: usize = 120;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -52,7 +53,13 @@ pub struct Storefront {
     pub name: String,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+#[derive(Clone, Debug, PartialEq, Eq, Hash, Deserialize, Serialize)]
+pub struct ArtistCredit {
+    pub id: String,
+    pub name: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Hash, Deserialize, Serialize)]
 pub struct Collection {
     pub id: String,
     pub kind: String,
@@ -60,23 +67,43 @@ pub struct Collection {
     pub artist: String,
     pub store: String,
     pub art: Option<String>,
+    #[serde(default)]
+    pub mosaic: Vec<String>,
     pub genre: String,
     pub year: String,
     pub explicit: bool,
     pub artist_id: Option<String>,
+    #[serde(default)]
+    pub artist_credits: Vec<ArtistCredit>,
     pub release_date: String,
     pub copyright: String,
+    #[serde(default)]
+    pub track_count: Option<u32>,
+    #[serde(default)]
+    pub editorial_summary: Option<String>,
     pub wide_art: bool,
+    #[serde(default)]
+    pub portrait_art: Option<String>,
+    pub biography: Option<String>,
+    pub origin: Option<String>,
+    pub born_or_formed: Option<String>,
+    pub motion_square: Option<String>,
+    pub motion_tall: Option<String>,
+    #[serde(default)]
+    pub motion_wide: Option<String>,
+    #[serde(default)]
+    pub preview_url: Option<String>,
+    pub url: Option<String>,
 }
 
-#[derive(Default)]
+#[derive(Clone, Default, Deserialize, Serialize)]
 pub struct Group {
     pub title: String,
     pub tracks: Vec<Track>,
     pub collections: Vec<Collection>,
 }
 
-#[derive(Default)]
+#[derive(Clone, Default, Deserialize, Serialize)]
 pub struct Page {
     pub groups: Vec<Group>,
     pub collection: Option<Collection>,
@@ -90,15 +117,80 @@ impl Page {
     }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum ArtistSection {
+    TopSongs,
+    Albums,
+    Singles,
+    MusicVideos,
+    AppearsOn,
+    SimilarArtists,
+}
+
+impl ArtistSection {
+    pub fn title(self) -> &'static str {
+        match self {
+            Self::TopSongs => "Популярные песни",
+            Self::Albums => "Альбомы",
+            Self::Singles => "Синглы и EP",
+            Self::MusicVideos => "Видеоклипы",
+            Self::AppearsOn => "Участие в релизах",
+            Self::SimilarArtists => "Похожие артисты",
+        }
+    }
+
+    fn api_view(self) -> &'static str {
+        match self {
+            Self::TopSongs => "top-songs",
+            Self::Albums => "full-albums",
+            Self::Singles => "singles",
+            Self::MusicVideos => "top-music-videos",
+            Self::AppearsOn => "appears-on-albums",
+            Self::SimilarArtists => "similar-artists",
+        }
+    }
+}
+
 #[derive(Clone, PartialEq, Eq, Hash)]
 pub enum ViewQuery {
-    Search(String),
+    Search(String, bool),
     Browse(String),
     Library,
     LibrarySongs,
+    LibraryArtists,
     ForYou,
+    Recent,
     Favorites(String),
     Collection(Box<Collection>),
+    ArtistSection(Box<Collection>, ArtistSection),
+}
+
+impl ViewQuery {
+    fn cache_name(&self) -> String {
+        let key = match self {
+            Self::Search(term, library) => serde_json::json!(["search", 2, term, library]),
+            Self::Browse(store) => serde_json::json!(["browse", 2, store]),
+            Self::Library => serde_json::json!(["library"]),
+            Self::LibrarySongs => serde_json::json!(["songs"]),
+            Self::LibraryArtists => serde_json::json!(["library-artists", 2]),
+            Self::ForYou => serde_json::json!(["home", 2]),
+            Self::Recent => serde_json::json!(["recent"]),
+            Self::Favorites(playlist) => serde_json::json!(["favorites", playlist]),
+            Self::Collection(item) if item.kind == "artist-of-song" => {
+                serde_json::json!(["song-artists", item.store, item.id, item.name])
+            }
+            Self::Collection(item) if matches!(item.kind.as_str(), "albums" | "album-of-song") => {
+                serde_json::json!(["album", 2, item.store, item.kind, item.id])
+            }
+            Self::Collection(item) => {
+                serde_json::json!(["collection", item.store, item.kind, item.id])
+            }
+            Self::ArtistSection(item, section) => {
+                serde_json::json!(["artist", item.store, item.id, section.api_view()])
+            }
+        };
+        format!("{:x}.json", Sha256::digest(key.to_string()))
+    }
 }
 
 #[derive(Default, Deserialize)]
@@ -123,19 +215,93 @@ struct Resource {
 #[serde(default, rename_all = "camelCase")]
 struct Attributes {
     name: String,
+    default_language_tag: Option<String>,
+    supported_language_tags: Vec<String>,
     title: Option<DisplayString>,
     artist_name: String,
     curator_name: String,
     genre_names: Vec<String>,
     release_date: String,
+    track_count: Option<u32>,
     content_rating: Option<String>,
     copyright: String,
+    url: Option<String>,
+    editorial_notes: Option<EditorialNotes>,
+    description: Option<EditorialNotes>,
+    artist_bio: Option<String>,
+    origin: Option<String>,
+    born_or_formed: Option<String>,
+    editorial_video: Option<EditorialVideo>,
     album_name: String,
     duration_in_millis: u64,
     artwork: Option<Artwork>,
     play_params: Option<PlayParameters>,
     can_edit: Option<bool>,
     in_favorites: Option<bool>,
+    play_count: Option<u32>,
+    date_added: Option<String>,
+    previews: Vec<VideoPreview>,
+}
+
+#[derive(Default, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+struct EditorialVideo {
+    motion_detail_square: Option<MotionAsset>,
+    #[serde(rename = "motionTallVideo3x4")]
+    motion_tall_video: Option<MotionAsset>,
+    #[serde(alias = "motionArtistFullScreen", alias = "motionDetailWide", alias = "motionArtist16x9")]
+    motion_artist_fullscreen: Option<MotionAsset>,
+}
+
+#[derive(Default, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+struct VideoPreview {
+    url: Option<String>,
+}
+
+#[derive(Deserialize)]
+struct MotionAsset {
+    video: Option<String>,
+}
+
+impl MotionAsset {
+    fn manifest(&self) -> Option<String> {
+        crate::motion::manifest_url(self.video.as_deref()?).map(|url| url.to_string())
+    }
+}
+
+#[derive(Default, Deserialize)]
+#[serde(default)]
+struct EditorialNotes {
+    standard: Option<String>,
+    short: Option<String>,
+}
+
+impl EditorialNotes {
+    fn biography(&self) -> Option<String> {
+        self.standard.as_deref().and_then(clean_editorial_text)
+            .or_else(|| self.short.as_deref().and_then(clean_editorial_text))
+    }
+
+    fn summary(&self) -> Option<String> {
+        self.short.as_deref().and_then(clean_editorial_text)
+            .or_else(|| self.standard.as_deref().and_then(clean_editorial_text))
+            .map(|text| text.split_whitespace().collect::<Vec<_>>().join(" "))
+    }
+}
+
+fn clean_editorial_text(source: &str) -> Option<String> {
+    let mut text = String::new();
+    let mut in_tag = false;
+    for ch in source.chars().take(8192) {
+        match ch {
+            '<' => in_tag = true,
+            '>' if in_tag => in_tag = false,
+            _ if !in_tag => text.push(ch),
+            _ => {}
+        }
+    }
+    (!text.trim().is_empty()).then(|| text.trim().replace("&amp;", "&").replace("&nbsp;", " "))
 }
 
 #[derive(Deserialize)]
@@ -149,6 +315,21 @@ struct Artwork {
     url: String,
     width: Option<u32>,
     height: Option<u32>,
+}
+
+impl Artwork {
+    fn aspect_ratio(&self) -> Option<f32> {
+        let (width, height) = self.width.zip(self.height)?;
+        (width > 0 && height > 0).then(|| width as f32 / height as f32)
+    }
+
+    fn landscape_portrait(&self) -> Option<String> {
+        let ratio = self.aspect_ratio().filter(|ratio| *ratio >= 1.25)?;
+        let width = self.width?.min(1200);
+        let height = (width as f32 / ratio).round().max(1.0) as u32;
+        let raw = self.url.replace("{w}", &width.to_string()).replace("{h}", &height.to_string());
+        artwork_template(&raw)
+    }
 }
 
 #[derive(Deserialize)]
@@ -198,21 +379,45 @@ impl Resource {
             album: attributes.album_name.clone(),
             duration: attributes.duration_in_millis,
             year: attributes.release_date.get(..4).unwrap_or_default().into(),
+            release_date: attributes.release_date.clone(),
             genre: attributes.genre_names.first().cloned().unwrap_or_default(),
             explicit: attributes.content_rating.as_deref() == Some("explicit"),
             art: art.and_then(|artwork| artwork_template(&artwork.url)),
+            url: attributes
+                .url
+                .as_deref()
+                .or_else(|| catalog.and_then(|resource| resource.attributes.url.as_deref()))
+                .and_then(public_music_url),
+            date_added: (self.kind == "library-songs").then_some(attributes.date_added.as_deref()).flatten()
+                .and_then(|value| time::OffsetDateTime::parse(value, &time::format_description::well_known::Rfc3339).ok())
+                .map(|date| date.unix_timestamp()),
+            in_favorites: attributes.in_favorites,
+            play_count: attributes.play_count,
         })
     }
 
     fn collection(&self, store: &str) -> Option<Collection> {
         match self.kind.as_str() {
-            "albums" | "artists" | "playlists" | "library-albums" | "library-playlists" => {}
+            "albums" | "artists" | "library-artists" | "playlists" | "library-albums" | "library-playlists"
+            | "music-videos" => {}
             _ => return None,
         }
         let attributes = &self.attributes;
         if self.id.is_empty() || attributes.name.is_empty() {
             return None;
         }
+        let is_artist = matches!(self.kind.as_str(), "artists" | "library-artists");
+        let catalog_artist = (self.kind == "library-artists").then(|| {
+            self.relationships.get("catalog").and_then(|linked| linked.data.iter().find(|artist| artist.kind == "artists"))
+        }).flatten();
+        let artwork = attributes.artwork.as_ref()
+            .or_else(|| catalog_artist.and_then(|artist| artist.attributes.artwork.as_ref()));
+        let notes = attributes.editorial_notes.as_ref();
+        let artists = self.relationships.get("artists");
+        let artist_credits = artists.into_iter().flat_map(|group| &group.data)
+            .filter(|artist| artist.kind == "artists" && !artist.id.is_empty() && !artist.attributes.name.trim().is_empty())
+            .map(|artist| ArtistCredit { id: artist.id.clone(), name: artist.attributes.name.clone() })
+            .collect();
         Some(Collection {
             id: self.id.clone(),
             kind: self.kind.clone(),
@@ -226,22 +431,51 @@ impl Resource {
             genre: attributes.genre_names.first().cloned().unwrap_or_default(),
             year: attributes.release_date.get(..4).unwrap_or_default().into(),
             explicit: attributes.content_rating.as_deref() == Some("explicit"),
-            artist_id: self
-                .relationships
-                .get("artists")
+            artist_id: artists
                 .and_then(|artists| artists.data.first())
-                .map(|artist| artist.id.clone()),
+                .map(|artist| artist.id.clone())
+                .or_else(|| catalog_artist.map(|artist| artist.id.clone())),
+            artist_credits,
             release_date: attributes.release_date.clone(),
             copyright: attributes.copyright.clone(),
-            wide_art: attributes.artwork.as_ref().is_some_and(|art| {
-                art.width.zip(art.height).is_some_and(|(width, height)| {
-                    height > 0 && width as f32 / height as f32 >= 1.25
-                })
-            }),
-            art: attributes
-                .artwork
+            track_count: attributes.track_count,
+            editorial_summary: (!is_artist).then(|| {
+                attributes.description.as_ref().and_then(EditorialNotes::summary)
+                    .or_else(|| notes.and_then(EditorialNotes::summary))
+            }).flatten(),
+            biography: is_artist.then(|| {
+                attributes.artist_bio.as_deref().and_then(clean_editorial_text)
+                    .or_else(|| notes.and_then(EditorialNotes::biography))
+            }).flatten(),
+            origin: attributes.origin.as_deref().and_then(clean_editorial_text),
+            born_or_formed: attributes
+                .born_or_formed
+                .as_deref()
+                .and_then(clean_editorial_text),
+            url: attributes.url.as_deref().and_then(public_music_url),
+            motion_square: attributes
+                .editorial_video
                 .as_ref()
-                .and_then(|artwork| artwork_template(&artwork.url)),
+                .and_then(|video| video.motion_detail_square.as_ref())
+                .and_then(MotionAsset::manifest),
+            motion_tall: attributes
+                .editorial_video
+                .as_ref()
+                .and_then(|video| video.motion_tall_video.as_ref())
+                .and_then(MotionAsset::manifest),
+            motion_wide: attributes.editorial_video.as_ref()
+                .and_then(|video| video.motion_artist_fullscreen.as_ref())
+                .and_then(MotionAsset::manifest),
+            preview_url: (self.kind == "music-videos").then(|| {
+                attributes.previews.iter().filter_map(|item| item.url.as_deref()).find_map(video_preview_url)
+            }).flatten(),
+            wide_art: artwork.and_then(Artwork::aspect_ratio)
+                .is_some_and(|ratio| ratio >= 1.25),
+            portrait_art: is_artist.then(|| {
+                artwork.and_then(Artwork::landscape_portrait)
+            }).flatten(),
+            art: artwork.and_then(|artwork| artwork_template(&artwork.url)),
+            mosaic: Vec::new(),
         })
     }
 }
@@ -264,11 +498,44 @@ pub struct Catalog {
     developer: HeaderValue,
     user: HeaderValue,
     pub store: String,
+    language: Option<String>,
+    languages: Vec<String>,
     pages: Mutex<HashMap<ViewQuery, (Instant, Arc<Page>)>>,
     library_cache: std::path::PathBuf,
+    cache_folder: Option<std::path::PathBuf>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct LyricDocuments {
+    pub ttml: Option<String>,
+    pub ttml_localizations: Option<String>,
 }
 
 impl Catalog {
+    pub(crate) async fn lyric_document(&self, track: &Track, syllable_timing: bool) -> Option<LyricDocuments> {
+        #[derive(Deserialize)]
+        struct LyricResource { attributes: LyricDocuments }
+        #[derive(Deserialize)]
+        struct LyricEnvelope { data: Vec<LyricResource> }
+
+        if !track.playable() { return None; }
+        let store = if valid_store(&track.store) { &track.store } else { &self.store };
+        let relationship = if syllable_timing { "syllable-lyrics" } else { "lyrics" };
+        let mut url = endpoint(&["catalog", store, "songs", &track.id, relationship]).ok()?;
+        url.set_host(Some(MEDIA_CATALOG_HOST)).ok()?;
+        let mut query = vec![("extend", "ttmlLocalizations")];
+        if store == &self.store
+            && let Some(language) = self.languages.iter().find(|code| code.split('-').next() == Some("ru"))
+        {
+            query.push(("l", language));
+        }
+        let response = self.request(Method::GET, url, &query).await.ok()?;
+        let data: LyricEnvelope = decode(response).await.ok()?;
+        data.data.into_iter().map(|resource| resource.attributes)
+            .find(|documents| documents.ttml.is_some() || documents.ttml_localizations.is_some())
+    }
+
     pub async fn open(client: Client, tokens: Tokens) -> Result<Self, ApiError> {
         if tokens.developer_token.is_empty() || tokens.media_user_token.is_empty() {
             return Err(ApiError::NoSession);
@@ -279,27 +546,70 @@ impl Catalog {
             HeaderValue::from_str(&tokens.media_user_token).map_err(|_| ApiError::Authorization)?;
         developer.set_sensitive(true);
         user.set_sensitive(true);
-        let library_cache = crate::model::app_data().join("library-cache").join(format!(
-            "{:x}.json",
-            Sha256::digest(tokens.media_user_token.as_bytes())
-        ));
+        let account = format!("{:x}", Sha256::digest(tokens.media_user_token.as_bytes()));
+        let library_cache = crate::model::app_data()
+            .join("library-cache")
+            .join(format!("{account}.json"));
+        let cache_folder = crate::model::app_data().join("page-cache").join(account);
+        let cache_folder = crate::session::protect(&cache_folder)
+            .await
+            .is_ok()
+            .then_some(cache_folder);
         let mut catalog = Self {
             client,
             developer,
             user,
             store: String::new(),
+            language: None,
+            languages: Vec::new(),
             pages: Mutex::default(),
             library_cache,
+            cache_folder,
         };
         let stores: Envelope = catalog.get(&["me", "storefront"], &[]).await?;
-        catalog.store = stores
-            .data
-            .into_iter()
-            .next()
-            .map(|store| store.id)
-            .filter(|id| valid_store(id))
+        let storefront = stores.data.into_iter().find(|store| valid_store(&store.id))
             .ok_or(ApiError::Invalid)?;
+        catalog.store = storefront.id;
+        catalog.language = storefront.attributes.default_language_tag;
+        catalog.languages = storefront.attributes.supported_language_tags;
         Ok(catalog)
+    }
+
+    pub(crate) async fn lyric_aliases(&self, track: &Track) -> Vec<Track> {
+        if !track.playable() {
+            return Vec::new();
+        }
+        let store = if valid_store(&track.store) { track.store.as_str() } else { &self.store };
+        let lookup = if store == self.store {
+            None
+        } else {
+            self.get::<Envelope>(&["storefronts", store], &[]).await.ok()
+                .and_then(|response| response.data.into_iter().next())
+        };
+        let (default, languages) = if let Some(storefront) = lookup.as_ref() {
+            (&storefront.attributes.default_language_tag, &storefront.attributes.supported_language_tags)
+        } else {
+            (&self.language, &self.languages)
+        };
+        let mut languages = languages.iter().filter(|language| Some(*language) != default.as_ref()).collect::<Vec<_>>();
+        let has_cyrillic = track.title.chars().chain(track.artist.chars()).any(|ch| ('\u{0400}'..='\u{04ff}').contains(&ch));
+        languages.sort_by_key(|tag| {
+            let primary = tag.split('-').next().unwrap_or("");
+            match primary {
+                "ru" | "uk" if has_cyrillic => 0,
+                "en" => 1,
+                _ => 2,
+            }
+        });
+        let fetch = async |locale: Option<&&String>| {
+            let locale = locale?;
+            let response: Envelope = self.get(&["catalog", store, "songs", &track.id], &[("l", locale)]).await.ok()?;
+            let alias = response.data.iter().find(|item| item.id == track.id)?.track(store)?;
+            (!alias.title.is_empty() && !alias.artist.is_empty()
+                && (alias.title != track.title || alias.artist != track.artist || alias.album != track.album)).then_some(alias)
+        };
+        let (first, second) = tokio::join!(fetch(languages.first()), fetch(languages.get(1)));
+        first.into_iter().chain(second).collect()
     }
 
     pub async fn storefronts(&self) -> Result<Vec<Storefront>, ApiError> {
@@ -317,31 +627,85 @@ impl Catalog {
         Ok(stores)
     }
 
-    pub async fn page(&self, query: ViewQuery) -> Result<Arc<Page>, ApiError> {
-        let max_age = match &query {
-            ViewQuery::Browse(_) => Duration::from_secs(480),
-            ViewQuery::ForYou | ViewQuery::Collection(_) => Duration::from_secs(180),
-            ViewQuery::Search(_) => Duration::from_secs(120),
-            ViewQuery::Library | ViewQuery::LibrarySongs | ViewQuery::Favorites(_) => {
-                Duration::from_secs(45)
-            }
-        };
-        if let Some((_, page)) = self
-            .pages
-            .lock()
-            .unwrap()
-            .get(&query)
-            .filter(|(created, _)| created.elapsed() < max_age)
-        {
-            return Ok(page.clone());
+    pub async fn cached_page(&self, query: &ViewQuery) -> Option<Arc<Page>> {
+        if let Some((_, page)) = self.pages.lock().unwrap().get(query) {
+            return Some(page.clone());
         }
+        let file = self
+            .cache_folder
+            .as_ref()
+            .map(|folder| folder.join(query.cache_name()));
+        let old_songs = (query == &ViewQuery::LibrarySongs).then(|| self.library_cache.clone());
+        let page = tokio::task::spawn_blocking(move || {
+            if let Some(file) = file
+                && let Some(page) = read_snapshot::<Page>(&file)
+            {
+                return Some(Arc::new(page));
+            }
+            let tracks = read_snapshot(&old_songs?)?;
+            Some(library_song_page(tracks))
+        })
+        .await
+        .ok()
+        .flatten()?;
+        self.remember(query.clone(), page.clone());
+        Some(page)
+    }
+
+    fn remember(&self, query: ViewQuery, page: Arc<Page>) {
+        let mut pages = self.pages.lock().unwrap();
+        if pages.len() >= 32
+            && !pages.contains_key(&query)
+            && let Some(oldest) = pages
+                .iter()
+                .min_by_key(|(_, (created, _))| *created)
+                .map(|(key, _)| key.clone())
+        {
+            pages.remove(&oldest);
+        }
+        pages.insert(query, (Instant::now(), page));
+    }
+
+    fn publish_page(&self, query: ViewQuery, page: Arc<Page>) -> Arc<Page> {
+        if let Some(folder) = &self.cache_folder {
+            let path = folder.join(query.cache_name());
+            let snapshot = page.clone();
+            tokio::task::spawn_blocking(move || {
+                let _ = save_snapshot(&path, &snapshot);
+            });
+        }
+        self.remember(query, page.clone());
+        page
+    }
+
+    pub async fn page(&self, query: ViewQuery) -> Result<Arc<Page>, ApiError> {
         let mut collection = None;
-        let groups = match query.clone() {
-            ViewQuery::Search(term) => self.search(&term).await?,
+        let mut groups = match query.clone() {
+            ViewQuery::Search(term, library) => self.search(&term, library).await?,
             ViewQuery::Browse(region) => self.browse(&region).await?,
             ViewQuery::ForYou => self.home().await?,
+            ViewQuery::Recent => vec![Group::resources(
+                "Недавно слушали".into(),
+                self.paged(&["me", "recent", "played"], &[("limit", "10")])
+                    .await?,
+                &self.store,
+            )],
             ViewQuery::Library => self.library().await?,
             ViewQuery::LibrarySongs => return self.library_songs().await,
+            ViewQuery::LibraryArtists => {
+                let path = ["me", "library", "artists"];
+                let data = match self.paged(&path, &[("limit", "100"), ("include", "catalog")]).await {
+                    Ok(data) => data,
+                    Err(ApiError::Unavailable | ApiError::Invalid) => self.paged(&path, &[("limit", "100")]).await?,
+                    Err(error) => return Err(error),
+                };
+                let received = !data.is_empty();
+                let group = Group::resources("Исполнители".into(), data, &self.store);
+                if received && group.collections.is_empty() {
+                    return Err(ApiError::Invalid);
+                }
+                vec![group]
+            }
             ViewQuery::Favorites(playlist) => {
                 let data = self.favorite_songs(&playlist).await?;
                 vec![Group::resources(
@@ -355,53 +719,164 @@ impl Catalog {
                 collection = Some(detail);
                 groups
             }
-        };
-        let page = Arc::new(Page { groups, collection });
-        let size = page
-            .groups
-            .iter()
-            .map(|g| g.tracks.len() + g.collections.len())
-            .sum::<usize>();
-        if size <= 600 {
-            let mut pages = self.pages.lock().unwrap();
-            if pages.len() >= 32
-                && let Some(oldest) = pages
-                    .iter()
-                    .min_by_key(|(_, (created, _))| *created)
-                    .map(|(key, _)| key.clone())
-            {
-                pages.remove(&oldest);
+            ViewQuery::ArtistSection(artist, section) => {
+                let tracks = self
+                    .paged(
+                        &[
+                            "catalog",
+                            &artist.store,
+                            "artists",
+                            &artist.id,
+                            "view",
+                            section.api_view(),
+                        ],
+                        &[],
+                    )
+                    .await?;
+                vec![Group::resources(
+                    section.title().into(),
+                    tracks,
+                    &artist.store,
+                )]
             }
-            pages.insert(query, (Instant::now(), page.clone()));
+        };
+        if matches!(query, ViewQuery::Library | ViewQuery::LibraryArtists)
+            && let Some(previous) = self.cached_page(&query).await
+        {
+            let previous: HashMap<_, _> = previous.groups.iter().flat_map(|group| &group.collections)
+                .map(|item| ((item.kind.as_str(), item.id.as_str()), item)).collect();
+            for item in groups.iter_mut().flat_map(|group| &mut group.collections) {
+                if item.art.is_none() && let Some(saved) = previous.get(&(item.kind.as_str(), item.id.as_str())) {
+                    item.art = saved.art.clone();
+                    item.mosaic.clone_from(&saved.mosaic);
+                    item.artist_id = item.artist_id.take().or_else(|| saved.artist_id.clone());
+                }
+            }
         }
-        Ok(page)
+        Ok(self.publish_page(query, Arc::new(Page { groups, collection })))
     }
 
-    async fn search(&self, term: &str) -> Result<Vec<Group>, ApiError> {
-        let mut response: Mapped<Envelope> = self
-            .get(
-                &["catalog", &self.store, "search"],
-                &[
-                    ("term", term),
-                    ("types", "songs,albums,artists"),
-                    ("limit", "25"),
+    #[cfg(feature = "dioxus-ui")]
+    pub async fn fill_library_artwork(
+        self: &Arc<Self>, query: ViewQuery, page: &Arc<Page>,
+    ) -> Option<Arc<Page>> {
+        if !matches!(query, ViewQuery::Library | ViewQuery::LibraryArtists) { return None; }
+        let mut updated = page.as_ref().clone();
+        let pending: Vec<_> = page.groups.iter().enumerate()
+            .flat_map(|(group, data)| data.collections.iter().enumerate().map(move |(index, item)| (group, index, item)))
+            .filter(|(_, _, item)| item.art.is_none() && matches!(item.kind.as_str(), "library-artists" | "library-playlists"))
+            .map(|(group, index, item)| (group, index, item.clone()))
+            .collect();
+        let mut pending = pending.into_iter();
+        let mut jobs = tokio::task::JoinSet::new();
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(12);
+        let mut changed = false;
+        loop {
+            while jobs.len() < 6 {
+                let Some((group, index, item)) = pending.next() else { break };
+                let catalog = Arc::clone(self);
+                jobs.spawn(async move {
+                    let result = if item.kind == "library-artists" {
+                        catalog.library_portrait(&item).await.map(|art| (Some(art), Vec::new()))
+                    } else {
+                        catalog.playlist_mosaic(&item.id).await.map(|images| (None, images))
+                    };
+                    (group, index, result)
+                });
+            }
+            let Ok(Some(result)) = tokio::time::timeout_at(deadline, jobs.join_next()).await else { break };
+            if let Ok((group, index, Some((art, mosaic)))) = result {
+                let entry = &mut updated.groups[group].collections[index];
+                if entry.art != art || entry.mosaic != mosaic {
+                    entry.art = art;
+                    entry.mosaic = mosaic;
+                    changed = true;
+                }
+            }
+        }
+        if !changed { return None; }
+        let updated = Arc::new(updated);
+        {
+            let mut pages = self.pages.lock().unwrap();
+            let (_, current) = pages.get_mut(&query)?;
+            if !Arc::ptr_eq(current, page) { return None; }
+            *current = updated.clone();
+        }
+        if let Some(folder) = &self.cache_folder {
+            let path = folder.join(query.cache_name());
+            let snapshot = updated.clone();
+            tokio::task::spawn_blocking(move || { let _ = save_snapshot(&path, &snapshot); });
+        }
+        Some(updated)
+    }
+
+    #[cfg(feature = "dioxus-ui")]
+    async fn library_portrait(&self, item: &Collection) -> Option<String> {
+        if let Some(id) = &item.artist_id {
+            let page: Envelope = self.get(&["catalog", &self.store, "artists", id], &[]).await.ok()?;
+            return page.data.first()?.attributes.artwork.as_ref().and_then(|art| artwork_template(&art.url));
+        }
+        let page: Mapped<Envelope> = self.get(&["catalog", &self.store, "search"],
+            &[("term", &item.name), ("types", "artists"), ("limit", "8")]).await.ok()?;
+        let mut matches = page.results.get("artists")?.data.iter()
+            .filter(|artist| artist.attributes.name.trim().to_lowercase() == item.name.trim().to_lowercase());
+        let artist = matches.next()?;
+        if matches.next().is_some() { return None; }
+        artist.attributes.artwork.as_ref().and_then(|art| artwork_template(&art.url))
+    }
+
+    #[cfg(feature = "dioxus-ui")]
+    async fn playlist_mosaic(&self, id: &str) -> Option<Vec<String>> {
+        let tracks: Envelope = self.get(&["me", "library", "playlists", id, "tracks"], &[("limit", "12")]).await.ok()?;
+        let mut images = Vec::new();
+        for art in tracks.data.iter().filter_map(|item| item.track(&self.store)?.art) {
+            if !images.contains(&art) {
+                images.push(art);
+                if images.len() == 4 { break; }
+            }
+        }
+        if images.len() < 4 { images.truncate(1); }
+        Some(images)
+    }
+
+    async fn search(&self, term: &str, library: bool) -> Result<Vec<Group>, ApiError> {
+        let search = ["catalog", self.store.as_str(), "search"];
+        let library_search = ["me", "library", "search"];
+        let (path, types, groups) = if library {
+            (
+                &library_search,
+                "library-songs,library-artists,library-albums,library-playlists",
+                [
+                    ("library-artists", "Исполнители"),
+                    ("library-songs", "Песни"),
+                    ("library-albums", "Альбомы"),
+                    ("library-playlists", "Плейлисты"),
                 ],
             )
-            .await?;
-        Ok([
-            ("songs", "Песни"),
-            ("albums", "Альбомы"),
-            ("artists", "Исполнители"),
-        ]
-        .into_iter()
-        .map(|(kind, title)| {
-            Group::resources(
-                title.into(),
-                response.results.remove(kind).unwrap_or_default().data,
-                &self.store,
+        } else {
+            (
+                &search,
+                "songs,artists,albums,playlists",
+                [
+                    ("artists", "Исполнители"),
+                    ("songs", "Песни"),
+                    ("albums", "Альбомы"),
+                    ("playlists", "Плейлисты"),
+                ],
             )
-        })
-        .collect())
+        };
+        let mut response: Mapped<Envelope> = self
+            .get(path, &[("term", term), ("types", types), ("limit", "25")])
+            .await?;
+        Ok(groups
+            .into_iter()
+            .filter_map(|(kind, title)| {
+                response
+                    .results
+                    .remove(kind)
+                    .map(|group| Group::resources(title.into(), group.data, &self.store))
+            })
+            .collect())
     }
 
     async fn browse(&self, region: &str) -> Result<Vec<Group>, ApiError> {
@@ -413,13 +888,21 @@ impl Catalog {
         if !valid_store(region) {
             return Err(ApiError::Invalid);
         }
-        let mut charts: Mapped<Vec<Chart>> = self
-            .get(
-                &["catalog", region, "charts"],
+        let chart_path = ["catalog", region, "charts"];
+        let charts = self.get::<Mapped<Vec<Chart>>>(
+                &chart_path,
                 &[("types", "songs,albums,playlists"), ("limit", "20")],
-            )
-            .await?;
+            );
+        let (charts, editorial) = tokio::join!(charts, self.editorial(region));
         let mut groups = Vec::new();
+        if !editorial.is_empty() {
+            groups.push(Group { title: "Выбор редакции Apple Music".into(), tracks: Vec::new(), collections: editorial });
+        }
+        let mut charts = match charts {
+            Ok(charts) => charts,
+            Err(error) if groups.is_empty() => return Err(error),
+            Err(_) => return Ok(groups),
+        };
         for kind in ["playlists", "songs", "albums"] {
             for chart in charts.results.remove(kind).unwrap_or_default() {
                 groups.push(Group::resources(chart.name, chart.data, region));
@@ -428,32 +911,169 @@ impl Catalog {
         Ok(groups)
     }
 
+    async fn editorial(&self, store: &str) -> Vec<Collection> {
+        let feed = async {
+            let response = self.client.get(format!("https://music.apple.com/{store}/new"))
+                .send().await.ok()?.error_for_status().ok()?;
+            let body = limited_body(response, 4 * 1024 * 1024).await.ok()?;
+            String::from_utf8(body).ok()
+        };
+        let Ok(Some(html)) = tokio::time::timeout(Duration::from_secs(5), feed).await else {
+            return Vec::new();
+        };
+        let mut entries = Vec::new();
+        for field in html.split("href=\"").skip(1) {
+            let Some(href) = field.split('"').next().and_then(public_music_url) else { continue };
+            let Ok(url) = Url::parse(&href) else { continue };
+            let Some(mut parts) = url.path_segments() else { continue };
+            if parts.next() != Some(store) { continue; }
+            let kind = match parts.next() { Some("album") => "albums", Some("playlist") => "playlists", _ => continue };
+            let Some(id) = parts.next_back().filter(|id| id.len() <= 80 && !id.is_empty() &&
+                id.bytes().all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'.' | b'-'))) else { continue };
+            let entry = (kind, id.to_owned());
+            if !entries.contains(&entry) {
+                entries.push(entry);
+                if entries.len() == 12 { break; }
+            }
+        }
+        let fetch = |kind| {
+            let ids = entries.iter().filter(|(entry, _)| *entry == kind)
+                .map(|(_, id)| id.as_str()).collect::<Vec<_>>().join(",");
+            async move {
+                if ids.is_empty() { return Vec::new(); }
+                self.get::<Envelope>(&["catalog", store, kind], &[("ids", &ids)])
+                    .await.map_or_else(|_| Vec::new(), |page| page.data)
+            }
+        };
+        let (albums, playlists) = tokio::join!(fetch("albums"), fetch("playlists"));
+        let mut collections: HashMap<_, _> = albums.into_iter().chain(playlists)
+            .filter_map(|item| item.collection(store).map(|collection| ((item.kind, item.id), collection)))
+            .collect();
+        entries.into_iter().filter_map(|(kind, id)| collections.remove(&(kind.to_owned(), id))).collect()
+    }
+
+    #[cfg(feature = "dioxus-ui")]
+    pub async fn wave_tracks(
+        &self, mode: crate::model::WaveMode, seed: &Track, recent: &[String],
+    ) -> Result<Vec<Track>, ApiError> {
+        use crate::model::WaveMode;
+        use rand::seq::SliceRandom;
+        let library = async {
+            if let Some(page) = self.cached_page(&ViewQuery::LibrarySongs).await {
+                Ok(page)
+            } else {
+                self.library_songs().await
+            }
+        };
+        let mut tracks = if mode == WaveMode::Library {
+            library.await?.groups.iter().flat_map(|group| &group.tracks).cloned().collect::<Vec<_>>()
+        } else {
+            let query = ["catalog", self.store.as_str(), "charts"];
+            let charts = self.get::<Mapped<Vec<Chart>>>(&query, &[("types", "songs"), ("limit", "40")]);
+            let recommendations = self.recommendations();
+            let (charts, recommendations) = tokio::join!(charts, recommendations);
+            let mut candidates = recommendations.unwrap_or_default();
+            let picks: Vec<_> = candidates.iter().flat_map(|group| &group.collections)
+                .filter(|item| matches!(item.kind.as_str(), "playlists" | "albums"))
+                .take(2).cloned().collect();
+            let load = |pick: Option<Collection>| {
+                async move {
+                    if let Some(item) = pick
+                        && let Ok(page) = self.get::<Envelope>(
+                            &["catalog", &item.store, &item.kind, &item.id, "tracks"], &[("limit", "25")],
+                        ).await
+                    {
+                        return Some(Group::resources(String::new(), page.data, &self.store));
+                    }
+                    None
+                }
+            };
+            let (first, second) = tokio::join!(load(picks.first().cloned()), load(picks.get(1).cloned()));
+            candidates.extend(first);
+            candidates.extend(second);
+            if let Ok(mut charts) = charts {
+                for chart in charts.results.remove("songs").unwrap_or_default() {
+                    candidates.push(Group::resources(chart.name, chart.data, &self.store));
+                }
+            }
+            let library = if mode == WaveMode::Discovery {
+                Some(library.await?)
+            } else { None };
+            let owned: std::collections::HashSet<_> = library.iter().flat_map(|page| &page.groups)
+                .flat_map(|group| &group.tracks).map(|track| track.id.as_str()).collect();
+            candidates.into_iter().flat_map(|group| group.tracks).filter(|track| !owned.contains(track.id.as_str())).collect()
+        };
+        let mut seen = std::collections::HashSet::new();
+        tracks.retain(|track| track.playable() && track.id != seed.id && seen.insert(track.id.clone()));
+        if tracks.iter().any(|track| !recent.contains(&track.id)) {
+            tracks.retain(|track| !recent.contains(&track.id));
+        }
+        tracks.shuffle(&mut rand::rng());
+        if mode == WaveMode::Flow && !seed.genre.is_empty() {
+            tracks.sort_by_key(|track| track.genre != seed.genre && track.artist != seed.artist);
+        }
+        tracks.truncate(20);
+        Ok(tracks)
+    }
+
     async fn home(&self) -> Result<Vec<Group>, ApiError> {
         let (recommendations, recent) = tokio::join!(
             self.recommendations(),
             self.get::<Envelope>(&["me", "recent", "played"], &[("limit", "10")]),
         );
-        let existing = recommendations
-            .as_ref()
-            .is_ok_and(|groups| !groups.is_empty());
         let mut groups = recommendations.unwrap_or_default();
-        if let Ok(recent) = recent {
-            groups.insert(
-                0,
-                Group::resources("Недавно слушали".into(), recent.data, &self.store),
-            );
-        } else if !existing {
+        const RECENT: &str = "Недавно слушали";
+        let mut fallback = None;
+        groups.retain_mut(|group| {
+            if group.title == RECENT || group.title.eq_ignore_ascii_case("Recently Played") {
+                if fallback.is_none() {
+                    group.title = RECENT.into();
+                    fallback = Some(std::mem::take(group));
+                }
+                false
+            } else {
+                true
+            }
+        });
+        let failed = recent.is_err();
+        let recent = recent.ok().map(|page| Group::resources(RECENT.into(), page.data, &self.store))
+            .filter(|group| !group.tracks.is_empty() || !group.collections.is_empty())
+            .or(fallback);
+        if let Some(recent) = recent {
+            groups.insert(0, recent);
+        } else if failed && groups.is_empty() {
             return Err(ApiError::Unavailable);
         }
         Ok(groups)
     }
 
     async fn recommendations(&self) -> Result<Vec<Group>, ApiError> {
+        let path = ["me", "recommendations"];
+        let mut amp = endpoint(&path)?;
+        amp.set_host(Some(MEDIA_CATALOG_HOST))
+            .map_err(|_| ApiError::Invalid)?;
+        let groups_with_video = async {
+            let page = decode(
+                self.request(
+                    Method::GET,
+                    amp,
+                    &[
+                        ("include", "contents"),
+                        ("extend[playlists]", "editorialVideo"),
+                    ],
+                )
+                .await?,
+            )
+            .await?;
+            self.collect_pages(page, Some(MEDIA_CATALOG_HOST)).await
+        }
+        .await;
+        let recommendations = match groups_with_video {
+            Ok(groups) => groups,
+            Err(_) => self.paged(&path, &[("include", "contents")]).await?,
+        };
         let mut groups = Vec::new();
-        for mut response in self
-            .paged(&["me", "recommendations"], &[("include", "contents")])
-            .await?
-        {
+        for mut response in recommendations {
             let contents = match response.relationships.remove("contents") {
                 Some(contents) if !contents.data.is_empty() => contents,
                 _ => {
@@ -470,23 +1090,6 @@ impl Catalog {
         Ok(groups)
     }
 
-    pub async fn cached_library_songs(&self) -> Option<Arc<Page>> {
-        if let Some((_, page)) = self.pages.lock().unwrap().get(&ViewQuery::LibrarySongs) {
-            return Some(page.clone());
-        }
-        let path = self.library_cache.clone();
-        let tracks = tokio::task::spawn_blocking(move || {
-            if std::fs::metadata(&path).ok()?.len() > 16 * 1024 * 1024 {
-                return None;
-            }
-            serde_json::from_slice(&std::fs::read(path).ok()?).ok()
-        })
-        .await
-        .ok()
-        .flatten()?;
-        Some(library_song_page(tracks))
-    }
-
     pub async fn library_songs(&self) -> Result<Arc<Page>, ApiError> {
         let data = self
             .paged(&["me", "library", "songs"], &[("limit", "100")])
@@ -496,29 +1099,7 @@ impl Catalog {
                 .filter_map(|resource| resource.track(&self.store))
                 .collect(),
         );
-        self.pages
-            .lock()
-            .unwrap()
-            .insert(ViewQuery::LibrarySongs, (Instant::now(), page.clone()));
-        let save = page.clone();
-        let path = self.library_cache.clone();
-        tokio::spawn(async move {
-            let Some(directory) = path.parent() else {
-                return;
-            };
-            if crate::session::protect(directory).await.is_err() {
-                return;
-            }
-            let _ = tokio::task::spawn_blocking(move || -> std::io::Result<()> {
-                let parent = path.parent().ok_or(std::io::ErrorKind::NotFound)?;
-                let mut file = tempfile::NamedTempFile::new_in(parent)?;
-                serde_json::to_writer(file.as_file_mut(), &save.groups[0].tracks)?;
-                file.persist(path)?;
-                Ok(())
-            })
-            .await;
-        });
-        Ok(page)
+        Ok(self.publish_page(ViewQuery::LibrarySongs, page))
     }
 
     async fn library(&self) -> Result<Vec<Group>, ApiError> {
@@ -534,21 +1115,33 @@ impl Catalog {
 
     async fn collection(&self, item: &Collection) -> Result<(Collection, Vec<Group>), ApiError> {
         let resolved;
-        let item = if item.kind == "artist-of-song" {
+        let relation = match item.kind.as_str() {
+            "artist-of-song" => Some("artists"),
+            "album-of-song" => Some("albums"),
+            _ => None,
+        };
+        let item = if let Some(relation) = relation {
             let store = if valid_store(&item.store) {
                 item.store.as_str()
             } else {
                 &self.store
             };
-            let artists: Envelope = self
-                .get(&["catalog", store, "songs", &item.id, "artists"], &[])
-                .await?;
-            resolved = artists
-                .data
-                .into_iter()
-                .filter_map(|resource| resource.collection(store))
-                .next()
-                .ok_or(ApiError::Invalid)?;
+            if relation == "artists" {
+                let (mut artists, confirmed) = self.song_artists(item, store).await?;
+                if artists.len() == 1 && confirmed {
+                    resolved = artists.pop().ok_or(ApiError::Invalid)?;
+                } else {
+                    return Ok((item.clone(), vec![Group {
+                        title: "Исполнители".into(), tracks: Vec::new(), collections: artists,
+                    }]));
+                }
+            } else {
+                let response: Envelope = self
+                    .get(&["catalog", store, "songs", &item.id, relation], &[])
+                    .await?;
+                resolved = response.data.into_iter()
+                    .find_map(|resource| resource.collection(store)).ok_or(ApiError::Unavailable)?;
+            }
             &resolved
         } else {
             item
@@ -563,25 +1156,67 @@ impl Catalog {
                     vec![Group::resources("Треки".into(), tracks, store)],
                 ))
             }
-            "artists" => {
-                let response: Envelope = self
-                    .get(
-                        &["catalog", store, "artists", id],
-                        &[(
-                            "views",
-                            "top-songs,latest-release,full-albums,singles,similar-artists",
-                        )],
+            "library-artists" => {
+                let albums = self
+                    .paged(
+                        &["me", "library", "artists", id, "albums"],
+                        &[("limit", "100")],
                     )
                     .await?;
+                Ok((
+                    item.clone(),
+                    vec![Group::resources("Альбомы".into(), albums, store)],
+                ))
+            }
+            "artists" => {
+                let path = ["catalog", store, "artists", id];
+                let views = (
+                    "views",
+                    "top-songs,latest-release,full-albums,singles,top-music-videos,appears-on-albums,similar-artists",
+                );
+                let mut url = endpoint(&path)?;
+                url.set_host(Some(MEDIA_CATALOG_HOST))
+                    .map_err(|_| ApiError::Invalid)?;
+                let response: Envelope = match self
+                    .request(
+                        Method::GET,
+                        url,
+                    &[views, ("extend", "artistBio,origin,bornOrFormed,editorialVideo")],
+                    )
+                    .await
+                {
+                    Ok(response) => match decode(response).await {
+                        Ok(artist) => artist,
+                        Err(_) => self.get(&path, &[views]).await?,
+                    },
+                    Err(_) => self.get(&path, &[views]).await?,
+                };
                 let mut artist = response.data.into_iter().next().ok_or(ApiError::Invalid)?;
                 let detail = artist.collection(store).unwrap_or_else(|| item.clone());
                 let mut groups = Vec::new();
                 for (kind, label) in [
-                    ("top-songs", "Популярные песни"),
+                    (
+                        ArtistSection::TopSongs.api_view(),
+                        ArtistSection::TopSongs.title(),
+                    ),
                     ("latest-release", "Последний релиз"),
-                    ("full-albums", "Альбомы"),
-                    ("singles", "Синглы и EP"),
-                    ("similar-artists", "Похожие артисты"),
+                    (
+                        ArtistSection::Albums.api_view(),
+                        ArtistSection::Albums.title(),
+                    ),
+                    (
+                        ArtistSection::Singles.api_view(),
+                        ArtistSection::Singles.title(),
+                    ),
+                    (
+                        ArtistSection::MusicVideos.api_view(),
+                        ArtistSection::MusicVideos.title(),
+                    ),
+                    (
+                        ArtistSection::AppearsOn.api_view(),
+                        ArtistSection::AppearsOn.title(),
+                    ),
+                        (ArtistSection::SimilarArtists.api_view(), ArtistSection::SimilarArtists.title()),
                 ] {
                     if let Some(view) = artist.views.remove(kind) {
                         groups.push(Group::resources(label.into(), view.data, store));
@@ -609,13 +1244,41 @@ impl Catalog {
                     .and_then(|response| response.data.into_iter().next())
                 {
                     detail = album.collection(store).unwrap_or(detail);
-                    for (kind, title) in [
-                        ("other-versions", "Другие версии".to_owned()),
-                        ("related-albums", format!("Ещё от {}", detail.artist)),
-                    ] {
-                        if let Some(view) = album.views.remove(kind) {
-                            groups.push(Group::resources(title, view.data, store));
+                    if let Some(artists) = album.relationships.get("artists")
+                        && detail.artist_credits.len() < artists.data.len()
+                    {
+                        let ids = artists.data.iter().filter(|artist| artist.kind == "artists" && !artist.id.is_empty())
+                            .map(|artist| artist.id.as_str()).take(25).collect::<Vec<_>>();
+                        if !ids.is_empty()
+                            && let Ok(response) = self.get::<Envelope>(
+                                &["catalog", store, "artists"], &[("ids", &ids.join(","))]
+                            ).await
+                        {
+                            let credits = ids.into_iter().filter_map(|id| {
+                                let artist = response.data.iter().find(|artist| artist.id == id)?;
+                                (!artist.attributes.name.is_empty()).then(|| ArtistCredit {
+                                    id: artist.id.clone(), name: artist.attributes.name.clone(),
+                                })
+                            }).collect::<Vec<_>>();
+                            if credits.len() > detail.artist_credits.len() { detail.artist_credits = credits; }
                         }
+                    }
+                    if let Some(view) = album.views.remove("other-versions") {
+                        groups.push(Group::resources("Другие версии".to_owned(), view.data, store));
+                    }
+                    if let Some(credit) = detail.artist_credits.first() {
+                        let releases_path = ["catalog", store, "artists", &credit.id, "albums"];
+                        let releases = self.get::<Envelope>(
+                            &releases_path,
+                            &[("limit", "20")],
+                        );
+                        if let Ok(Ok(response)) = tokio::time::timeout(Duration::from_secs(2), releases).await {
+                            let data = response.data.into_iter().filter(|release| release.id != id).collect();
+                            groups.push(Group::resources(format!("Ещё от {}", credit.name), data, store));
+                        }
+                    }
+                    if let Some(view) = album.views.remove("related-albums") {
+                        groups.push(Group::resources("Вам может понравиться".to_owned(), view.data, store));
                     }
                 }
                 Ok((detail, groups))
@@ -632,8 +1295,49 @@ impl Catalog {
                     vec![Group::resources("Треки".into(), tracks, store)],
                 ))
             }
+            "music-videos" => {
+                let response: Envelope = self.get(&["catalog", store, "music-videos", id], &[]).await?;
+                let detail = response.data.iter().find_map(|item| item.collection(store))
+                    .ok_or(ApiError::Unavailable)?;
+                Ok((detail, Vec::new()))
+            }
             _ => Err(ApiError::Invalid),
         }
+    }
+
+    async fn song_artists(&self, item: &Collection, store: &str) -> Result<(Vec<Collection>, bool), ApiError> {
+        if !item.id.is_empty() && item.id.bytes().all(|byte| byte.is_ascii_digit()) {
+            let song: Result<Envelope, _> = self
+                .get(&["catalog", store, "songs", &item.id], &[("include", "artists")])
+                .await;
+            match song {
+                Ok(song) => {
+                    let artists = song.data.iter()
+                        .filter_map(|song| song.relationships.get("artists"))
+                        .flat_map(|artists| &artists.data)
+                        .filter_map(|artist| artist.collection(store))
+                        .collect::<Vec<_>>();
+                    if !artists.is_empty() {
+                        return Ok((artists, true));
+                    }
+                }
+                Err(ApiError::Unavailable | ApiError::Invalid) => {}
+                Err(error) => return Err(error),
+            }
+        }
+        let response: Mapped<Envelope> = self.get(
+            &["catalog", store, "search"],
+            &[("term", item.name.trim()), ("types", "artists"), ("limit", "10")],
+        ).await?;
+        let name = item.name.trim().to_lowercase();
+        let artists = response.results.get("artists").into_iter()
+            .flat_map(|group| &group.data)
+            .filter(|artist| artist.kind == "artists")
+            .filter_map(|artist| artist.collection(store))
+            .collect::<Vec<_>>();
+        let exact = artists.iter().filter(|artist| artist.name.trim().to_lowercase() == name)
+            .cloned().collect::<Vec<_>>();
+        if exact.is_empty() { Ok((artists, false)) } else { Ok((exact, true)) }
     }
 
     async fn library_tracks(&self, kind: &str, id: &str) -> Result<Vec<Resource>, ApiError> {
@@ -728,19 +1432,36 @@ impl Catalog {
         Ok(false)
     }
 
+    #[cfg(feature = "dioxus-ui")]
+    pub(crate) async fn favorite_ids(&self) -> Result<std::collections::HashSet<String>, ApiError> {
+        Ok(self.favorite_songs("").await?.iter().filter_map(|song| song.track(&self.store))
+            .filter(Track::playable).map(|song| song.id).collect())
+    }
+
     async fn paged(
         &self,
         path: &[&str],
         query: &[(&str, &str)],
     ) -> Result<Vec<Resource>, ApiError> {
-        let mut page: Envelope = self.get(path, query).await?;
+        let page: Envelope = self.get(path, query).await?;
+        self.collect_pages(page, None).await
+    }
+
+    async fn collect_pages(
+        &self,
+        mut page: Envelope,
+        host: Option<&str>,
+    ) -> Result<Vec<Resource>, ApiError> {
         let mut data = Vec::new();
         for _ in 0..PAGE_LIMIT {
             data.append(&mut page.data);
             let Some(next) = page.next.take() else {
                 return Ok(data);
             };
-            let url = page_url(&next)?;
+            let mut url = page_url(&next)?;
+            if let Some(host) = host {
+                url.set_host(Some(host)).map_err(|_| ApiError::Invalid)?;
+            }
             page = decode(self.request(Method::GET, url, &[]).await?).await?;
         }
         Err(ApiError::Invalid)
@@ -775,6 +1496,67 @@ impl Catalog {
             _ => Err(ApiError::Unavailable),
         }
     }
+}
+
+const MAX_SNAPSHOT: usize = 16 * 1024 * 1024;
+
+fn read_snapshot<T: serde::de::DeserializeOwned>(path: &std::path::Path) -> Option<T> {
+    use std::io::Read;
+    let mut bytes = Vec::new();
+    std::fs::File::open(path)
+        .ok()?
+        .take((MAX_SNAPSHOT + 1) as u64)
+        .read_to_end(&mut bytes)
+        .ok()?;
+    if bytes.len() > MAX_SNAPSHOT {
+        return None;
+    }
+    serde_json::from_slice(&bytes).ok()
+}
+
+fn save_snapshot(path: &std::path::Path, page: &Page) -> std::io::Result<()> {
+    use std::io::{self, Write};
+    static WRITE_CACHE: Mutex<()> = Mutex::new(());
+
+    let bytes = serde_json::to_vec(page)?;
+    if bytes.len() > MAX_SNAPSHOT {
+        return Ok(());
+    }
+    let _lock = WRITE_CACHE.lock().unwrap();
+    let directory = path.parent().ok_or(io::ErrorKind::NotFound)?;
+    let mut temp = tempfile::NamedTempFile::new_in(directory)?;
+    temp.write_all(&bytes)?;
+    temp.persist(path)?;
+    let mut files = std::fs::read_dir(directory)?
+        .filter_map(Result::ok)
+        .filter_map(|entry| {
+            let path = entry.path();
+            let name = path.file_stem()?.to_str()?;
+            if path.extension()?.to_str()? != "json"
+                || name.len() != 64
+                || !name.bytes().all(|byte| byte.is_ascii_hexdigit())
+            {
+                return None;
+            }
+            let metadata = entry.metadata().ok()?;
+            metadata
+                .is_file()
+                .then(|| (path, metadata.modified().ok(), metadata.len()))
+        })
+        .collect::<Vec<_>>();
+    files.sort_unstable_by_key(|(_, stamp, _)| *stamp);
+    let mut total = files.iter().map(|(_, _, length)| *length).sum::<u64>();
+    let mut count = files.len();
+    for (path, _, length) in files {
+        if count <= 32 && total <= 64 * 1024 * 1024 {
+            break;
+        }
+        if std::fs::remove_file(path).is_ok() {
+            total -= length;
+            count -= 1;
+        }
+    }
+    Ok(())
 }
 
 fn library_song_page(tracks: Vec<Track>) -> Arc<Page> {
@@ -818,6 +1600,26 @@ fn page_url(path: &str) -> Result<Url, ApiError> {
     Ok(url)
 }
 
+pub(crate) fn public_music_url(raw: &str) -> Option<String> {
+    let url = Url::parse(raw).ok()?;
+    (url.scheme() == "https"
+        && url.host_str() == Some("music.apple.com")
+        && url.username().is_empty()
+        && url.password().is_none()
+        && url.port().is_none())
+    .then(|| url.to_string())
+}
+
+pub(crate) fn video_preview_url(raw: &str) -> Option<String> {
+    let url = Url::parse(raw).ok()?;
+    let host = url.host_str()?;
+    (url.scheme() == "https"
+        && (host == "video-ssl.itunes.apple.com" || host == "mvod.itunes.apple.com" || host.ends_with(".mzstatic.com"))
+        && url.username().is_empty() && url.password().is_none() && url.port().is_none()
+        && (url.path().ends_with(".m4v") || url.path().ends_with(".mp4")))
+        .then(|| url.into())
+}
+
 fn valid_store(id: &str) -> bool {
     id.len() == 2 && id.bytes().all(|byte| byte.is_ascii_lowercase())
 }
@@ -859,12 +1661,22 @@ pub fn artwork_url(raw: &str, size: u32) -> Option<Url> {
             .replace("{c}", "bb"),
     )
     .ok()?;
+    let language = url.query().is_none_or(|_| {
+        let mut pairs = url.query_pairs();
+        pairs.next().is_some_and(|(key, value)| {
+            key == "l"
+                && (2..=16).contains(&value.len())
+                && value
+                    .bytes()
+                    .all(|byte| byte.is_ascii_alphanumeric() || byte == b'-')
+        }) && pairs.next().is_none()
+    });
     if url.scheme() == "https"
         && url.host_str()?.ends_with(".mzstatic.com")
         && url.port().is_none()
         && url.username().is_empty()
         && url.password().is_none()
-        && url.query().is_none()
+        && language
         && url.fragment().is_none()
     {
         Some(url)
@@ -897,6 +1709,14 @@ mod tests {
                 .path()
                 .ends_with("64x64bb.jpg")
         );
+        assert!(
+            artwork_url(
+                "https://is1-ssl.mzstatic.com/a/{w}x{h}SC.FPESS05.jpg?l=en-US",
+                64
+            )
+            .is_some()
+        );
+        assert!(artwork_url("https://is1-ssl.mzstatic.com/a.jpg?l=en&token=example", 64).is_none());
         assert!(artwork_url("https://is1-ssl.mzstatic.com/a.jpg?token=example", 64).is_none());
         assert!(artwork_url("https://mzstatic.com.other.test/a.png", 64).is_none());
     }
@@ -933,15 +1753,59 @@ mod tests {
             core::Core,
             model::{Settings, settings_path},
         };
-        let settings = Settings::load(&settings_path());
-        let core = Core::open(&settings.core).expect("Native Core");
+        let profile = std::env::var_os("JUNIPER_PROBE_PROFILE").map(std::path::PathBuf::from);
+        let mut settings = Settings::load(profile.as_deref().unwrap_or(&settings_path()));
+        if let Some(profile) = profile.and_then(|path| path.canonicalize().ok())
+            && let Some(directory) = profile.parent()
+            && settings.core.exe.is_empty()
+        {
+            settings.core.exe = directory.join("native-core/amcore-juniper.exe").display().to_string();
+        }
+        let paths = crate::core::ResolvedPaths::discover(&settings.core);
+        let guard = crate::session::lock(&paths.session).expect("exclusive media session");
+        let mut core = Core::open(&settings.core).expect("Native Core");
+        core.session_guard = Some(guard);
         let result = async {
             let tokens = core.rpc.call("session", None).await.expect("saved session");
             let catalog = Catalog::open(http_client()?, tokens).await?;
+            let artists = catalog.page(ViewQuery::LibraryArtists).await?;
+            let artists = artists.groups.iter().flat_map(|group| &group.collections).collect::<Vec<_>>();
+            if let Some(artist) = artists.first() {
+                let detail = catalog.page(ViewQuery::Collection(Box::new((*artist).clone()))).await?;
+                println!("Library artists: {}, first artist albums: {}", artists.len(),
+                    detail.groups.iter().map(|group| group.collections.len()).sum::<usize>());
+            }
+            for (path, extend) in [
+                ("songs", false),
+                ("songs", true),
+                ("recently-added", false),
+            ] {
+                let mut params = vec![("limit", "100")];
+                if extend { params.push(("extend", "dateAdded")); }
+                match catalog.get::<Envelope>(&["me", "library", path], &params).await {
+                    Ok(page) => println!("{path}, extend={extend}: {} of {} resources have dateAdded",
+                        page.data.iter().filter(|resource| resource.attributes.date_added.is_some()).count(), page.data.len()),
+                    Err(error) => println!("{path}, extend={extend}: {error:?}"),
+                }
+            }
+            let dora = catalog.page(ViewQuery::Search("дора".into(), false)).await?;
+            if let Some(artist) = dora.groups.iter().flat_map(|group| &group.collections)
+                .find(|item| item.kind == "artists" && item.name.eq_ignore_ascii_case("дора")) {
+                let detail = catalog.page(ViewQuery::Collection(Box::new(artist.clone()))).await?;
+                if let Some(item) = &detail.collection {
+                    println!("Dora motion assets: wide={}, square={}, tall={}", item.motion_wide.is_some(), item.motion_square.is_some(), item.motion_tall.is_some());
+                }
+                let videos = detail.groups.iter().flat_map(|group| &group.collections)
+                    .filter(|item| item.kind == "music-videos").collect::<Vec<_>>();
+                if let Some(video) = videos.first() {
+                    let clip = catalog.page(ViewQuery::Collection(Box::new((*video).clone()))).await?;
+                    println!("Dora videos: {}, first public preview: {}", videos.len(), clip.collection.as_ref().is_some_and(|item| item.preview_url.is_some()));
+                }
+            }
             let home = catalog.page(ViewQuery::ForYou).await?;
             assert!(!home.empty(), "home");
             let found = catalog
-                .page(ViewQuery::Search("Vremya & Steklo".into()))
+                .page(ViewQuery::Search("Vremya & Steklo".into(), false))
                 .await?;
             let artist = found
                 .groups
@@ -983,21 +1847,24 @@ mod tests {
             let songs = catalog.library_songs().await?;
             let track = songs.groups.iter().flat_map(|group| &group.tracks)
                 .find(|track| track.playable()).expect("playable library song");
-            assert!(Arc::ptr_eq(&songs, &catalog.cached_library_songs().await.expect("cached songs")));
+            assert!(Arc::ptr_eq(&songs, &catalog.cached_page(&ViewQuery::LibrarySongs).await.expect("cached songs")));
             let from_song = Collection {
                 id: track.id.clone(), kind: "artist-of-song".into(), store: track.store.clone(),
-                name: track.artist.clone(), artist: String::new(), art: None, genre: String::new(),
-                year: String::new(), explicit: false, artist_id: None, release_date: String::new(),
-                copyright: String::new(), wide_art: false,
+                name: track.artist.clone(), artist: String::new(), art: None, mosaic: Vec::new(), genre: String::new(),
+                year: String::new(), explicit: false, artist_id: None, artist_credits: Vec::new(), release_date: String::new(),
+                copyright: String::new(), track_count: None, editorial_summary: None, wide_art: false,
+                portrait_art: None, biography: None, origin: None, born_or_formed: None, url: None,
+                motion_square: None, motion_tall: None, motion_wide: None, preview_url: None,
             };
             let artist_from_song = catalog.page(ViewQuery::Collection(Box::new(from_song))).await?;
-            assert!(artist_from_song.collection.as_ref().is_some_and(|entry| entry.kind == "artists"));
+            assert!(artist_from_song.collection.as_ref().is_some_and(|entry|
+                matches!(entry.kind.as_str(), "artists" | "artist-of-song")));
             let favorites = catalog
                 .page(ViewQuery::Favorites(settings.favorites_playlist.clone()))
                 .await?;
             assert!(!favorites.empty(), "favorites");
             assert!(
-                Arc::ptr_eq(&home, &catalog.page(ViewQuery::ForYou).await?),
+                Arc::ptr_eq(&home, &catalog.cached_page(&ViewQuery::ForYou).await.expect("cached home")),
                 "page cache"
             );
             println!("home, search, artist, album, charts, library songs, track artist, favorites, cache: OK");

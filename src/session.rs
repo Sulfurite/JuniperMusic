@@ -11,6 +11,27 @@ pub async fn protect(path: &Path) -> io::Result<()> {
 }
 
 #[cfg(windows)]
+pub fn lock(path: &Path) -> io::Result<std::fs::File> {
+    use std::os::windows::fs::OpenOptionsExt;
+
+    const FILE_SHARE_READ: u32 = 1;
+    std::fs::OpenOptions::new()
+        .write(true)
+        .create(true)
+        .truncate(false)
+        .share_mode(FILE_SHARE_READ)
+        .open(path.join(".juniper-session.lock"))
+}
+
+#[cfg(not(windows))]
+pub fn lock(_: &Path) -> io::Result<std::fs::File> {
+    Err(io::Error::new(
+        io::ErrorKind::Unsupported,
+        "Windows session lock required",
+    ))
+}
+
+#[cfg(windows)]
 fn encrypt_tree(path: &Path) -> io::Result<()> {
     use std::os::windows::{ffi::OsStrExt, fs::MetadataExt};
 
@@ -66,11 +87,22 @@ mod tests {
     use super::*;
     use std::os::windows::fs::MetadataExt;
 
+    #[test]
+    fn sdk_session_is_exclusive_until_released() {
+        let temp = tempfile::tempdir().unwrap();
+        let owner = lock(temp.path()).unwrap();
+        assert_eq!(lock(temp.path()).unwrap_err().raw_os_error(), Some(32));
+        drop(owner);
+        assert!(lock(temp.path()).is_ok());
+    }
+
     #[tokio::test]
     #[ignore = "requires Windows Pro and an EFS-enabled NTFS volume"]
     async fn newly_created_session_files_inherit_encryption() {
         let temp = tempfile::tempdir().unwrap();
         let session = temp.path().join("profile");
+        protect(&session).await.unwrap();
+        let _guard = lock(&session).unwrap();
         protect(&session).await.unwrap();
         let file = session.join("test-session");
         std::fs::write(&file, b"test").unwrap();
