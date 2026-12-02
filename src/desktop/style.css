@@ -351,6 +351,7 @@ time { font-variant-numeric: tabular-nums; }
 [data-collapsed="true"] .expanded-library, [data-collapsed="false"] .rail-library { display: none; }
 #sidebar-grip { position: absolute; z-index: 2; inset: 0 -4px 0 auto; width: 8px; cursor: ew-resize; touch-action: none; }
 #sidebar-grip:hover, [data-resizing="true"] #sidebar-grip { background: var(--accent-tint); }
+.resize-shade { position: fixed; inset: 0; z-index: 50; cursor: ew-resize; }
 .content, .listen-panel { min-width: 0; min-height: 0; overflow: auto; overscroll-behavior: contain; scrollbar-width: thin; }
 .content {
     --gutter: clamp(19px, 3vw, 39px);

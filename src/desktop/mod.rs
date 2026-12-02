@@ -55,6 +55,29 @@ struct Ui {
     structure: Signal<u64>,
     playback: Signal<u64>,
     queue: Signal<u64>,
+    /// The sidebar width while its grip is dragged.
+    rail: Signal<Option<RailDrag>>,
+}
+
+#[derive(Clone, Copy, PartialEq)]
+struct RailDrag {
+    start: f64,
+    /// Rail width minus the pointer's x at the start of the drag.
+    offset: f64,
+    /// `None` until the pointer moves past the 3 px dead zone.
+    width: Option<f32>,
+}
+
+impl RailDrag {
+    const COLLAPSED: f32 = 58.0;
+
+    fn track(&mut self, x: f64) {
+        if self.width.is_none() && (x - self.start).abs() < 3.0 {
+            return;
+        }
+        let raw = x + self.offset;
+        self.width = Some(if raw < 152.0 { Self::COLLAPSED } else { raw.clamp(160.0, 340.0).round() as f32 });
+    }
 }
 
 impl Ui {
@@ -113,6 +136,7 @@ fn App() -> Element {
         structure: Signal::new(0),
         playback: Signal::new(0),
         queue: Signal::new(0),
+        rail: Signal::new(None),
     });
     use_future(move || {
         let wake = wake.clone();
@@ -194,11 +218,14 @@ fn App() -> Element {
         Theme::System => "system",
     };
     let [r, g, b] = settings.accent;
-    let width = if settings.collapsed {
-        58.0
+    let rail = (ui.rail)();
+    let dragged = rail.and_then(|drag| drag.width);
+    let collapsed = dragged.map_or(settings.collapsed, |width| width == RailDrag::COLLAPSED);
+    let width = dragged.unwrap_or(if settings.collapsed {
+        RailDrag::COLLAPSED
     } else {
         settings.sidebar_width.clamp(160.0, 340.0)
-    };
+    });
     let panel_open = player.queue_panel_open || player.lyrics_open;
     let mini = settings.mini;
     let lyric_stage = !mini && player.lyrics_stage && settings.extensions.lyric_stage;
@@ -222,7 +249,8 @@ fn App() -> Element {
             "data-glass": settings.glass.to_string(),
             "data-cover-accent": settings.cover_accent.to_string(),
             "data-compact": settings.compact.to_string(),
-            "data-collapsed": settings.collapsed.to_string(),
+            "data-collapsed": collapsed.to_string(),
+            "data-resizing": rail.is_some().then_some("true"),
             style: css,
             onpointerdown: move |event| {
                 use dioxus::html::{input_data::MouseButton, point_interaction::PointerInteraction};
@@ -245,6 +273,7 @@ fn App() -> Element {
                     }
                 }
             }
+            if rail.is_some() { RailResize {} }
             PlaybackFeedback {}
             if player.artist_info { pages::ArtistInfo {} }
             if player.login.visible { preferences::SignIn {} }
@@ -276,17 +305,6 @@ fn Sidebar() -> Element {
     let _ = ui.structure.read();
     let player = ui.player.peek();
     let collapsed = player.settings.collapsed;
-    use_future(move || async move {
-        let mut events = document::eval(include_str!("sidebar.js"));
-        while let Ok(width) = events.recv::<f32>().await {
-            ui.settings(|settings| {
-                settings.collapsed = width < 152.0;
-                if !settings.collapsed {
-                    settings.sidebar_width = width.clamp(160.0, 340.0);
-                }
-            });
-        }
-    });
     let mut library_open = use_signal(|| true);
     let active_tab = player.active_library_tab();
     rsx! {
@@ -325,11 +343,28 @@ fn Sidebar() -> Element {
             }
             div {
                 id: "sidebar-grip", role: "separator", tabindex: "0",
+                onmousedown: move |event| {
+                    use dioxus::html::{input_data::MouseButton, point_interaction::{InteractionLocation, PointerInteraction}};
+                    if event.trigger_button() != Some(MouseButton::Primary) { return; }
+                    event.prevent_default();
+                    let x = event.client_coordinates().x;
+                    let settings = &ui.player.peek().settings;
+                    let width = if settings.collapsed { RailDrag::COLLAPSED } else { settings.sidebar_width.clamp(160.0, 340.0) };
+                    let mut rail = ui.rail;
+                    rail.set(Some(RailDrag { start: x, offset: f64::from(width) - x, width: None }));
+                },
                 "aria-orientation": "vertical", "aria-label": "Ширина бокового меню",
                 "aria-valuemin": "58", "aria-valuemax": "340",
                 "aria-valuenow": if collapsed { 58 } else { player.settings.sidebar_width.round() as i32 },
                 onkeydown: move |event| {
                     let key = event.key();
+                    let mut rail = ui.rail;
+                    if key == Key::Escape && rail.peek().is_some() {
+                        rail.set(None);
+                        event.prevent_default();
+                        event.stop_propagation();
+                        return;
+                    }
                     if matches!(key, Key::ArrowLeft | Key::ArrowRight) {
                         event.prevent_default();
                         event.stop_propagation();
@@ -347,6 +382,44 @@ fn Sidebar() -> Element {
                 },
             }
             span { class: "sr-only", if collapsed { "Меню свёрнуто" } }
+        }
+    }
+}
+
+/// Full-window layer that follows the pointer while the sidebar grip is dragged,
+/// so the drag keeps working when the pointer leaves the narrow grip.
+#[component]
+fn RailResize() -> Element {
+    use dioxus::html::point_interaction::{InteractionLocation, PointerInteraction};
+    let ui = use_context::<Ui>();
+    let mut rail = ui.rail;
+    let mut finish = move || {
+        let Some(drag) = rail.take() else { return };
+        if let Some(width) = drag.width {
+            ui.settings(|settings| {
+                settings.collapsed = width == RailDrag::COLLAPSED;
+                if !settings.collapsed {
+                    settings.sidebar_width = width;
+                }
+            });
+        }
+    };
+    rsx! {
+        div { class: "resize-shade",
+            onmousemove: move |event| {
+                // A release outside the window never reaches the page.
+                if event.held_buttons().is_empty() {
+                    finish();
+                    return;
+                }
+                let x = event.client_coordinates().x;
+                rail.with_mut(|drag| if let Some(drag) = drag { drag.track(x) });
+            },
+            onmouseup: move |event| {
+                let x = event.client_coordinates().x;
+                rail.with_mut(|drag| if let Some(drag) = drag { drag.track(x) });
+                finish();
+            },
         }
     }
 }
