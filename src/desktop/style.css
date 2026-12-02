@@ -144,7 +144,6 @@ body:has(.app[data-stars="true"]) { background: #080808; }
 .titlebar {
     position: relative;
     z-index: 4;
-    app-region: drag;
     display: grid;
     grid-template-columns: minmax(272px, 1fr) minmax(148px, 444px) minmax(max-content, 1fr);
     grid-template-rows: minmax(0, 1fr);
@@ -154,7 +153,12 @@ body:has(.app[data-stars="true"]) { background: #080808; }
     background: var(--bar);
     border-bottom: 1px solid var(--border);
 }
-.titlebar :is(button, input, summary, .popover-body, .context-menu) { app-region: no-drag; }
+/* Window dragging is native (WindowDrag). Empty parts of the bar fall through to
+   .titlebar-drag; controls keep the pointer. Never use app-region here: WebView2
+   mirrors it as one child HWND per rectangle and floods the UI thread. */
+.titlebar-drag { position: absolute; inset: 0; z-index: -1; }
+.titlebar > :not(.titlebar-drag) { pointer-events: none; }
+.titlebar :is(button, input, summary, .popover-body, .context-menu, .window-drag, .window-drag-band) { pointer-events: auto; }
 .mini .titlebar {
     grid-template-columns: minmax(132px, 1fr) auto auto;
     gap: clamp(8px, 2vw, 15px); padding-inline: 12px 5px;
@@ -704,7 +708,7 @@ time { font-variant-numeric: tabular-nums; }
     position: relative; min-height: 0; display: grid; grid-template-columns: minmax(210px, .95fr) minmax(0, 1.15fr);
     background-color: color-mix(in srgb, var(--cover-tone, var(--accent)) 13%, var(--bg));
 }
-.lyrics-window-drag { position: absolute; z-index: 1; inset: 0 0 auto; height: 32px; app-region: drag; }
+.lyrics-window-drag { position: absolute; z-index: 1; inset: 0 0 auto; height: 32px; }
 .app[data-lyrics-stage="true"] { grid-template-rows: minmax(0, 1fr); }
 .lyrics-stage-cover { display: grid; place-items: center; min-width: 0; min-height: 0; padding: clamp(16px, 4vw, 60px); }
 .lyrics-stage-stack {

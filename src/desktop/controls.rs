@@ -205,6 +205,7 @@ pub(super) fn Transport() -> Element {
             if mini && player.mini_expanded {
                 Cover { art: player.settings.queue.current.as_ref().and_then(|track| track.art.clone()), pixels: 720, class: "mini-backdrop" }
             }
+            WindowDrag { class: "titlebar-drag" }
             WindowDrag { class: "window-drag-band" }
             if mini { NowPlaying {} }
             div { class: "transport-start",
@@ -284,14 +285,19 @@ fn WindowButtons(mini: bool) -> Element {
     }
 }
 
+/// Moves the window with the OS caption drag (`WM_NCLBUTTONDOWN`/`HTCAPTION` on Windows).
+///
+/// Do not use CSS `app-region: drag` instead. WebView2 turns the drag area minus
+/// every `no-drag` control into one child HWND per rectangle (103 for the player
+/// bar) and repositions all of them on the UI thread after each layout or
+/// animation frame. That message storm froze input, window dragging and
+/// playback updates for seconds at a time.
 #[component]
 pub(super) fn WindowDrag(class: &'static str) -> Element {
-    #[cfg(windows)]
-    return rsx! { div { class, title: "Перетащить окно" } };
-    #[cfg(not(windows))]
-    {
-      use dioxus::html::{input_data::MouseButton, point_interaction::PointerInteraction};
-      let window = native::use_window();
+    use dioxus::html::{input_data::MouseButton, point_interaction::PointerInteraction};
+    let ui = use_context::<Ui>();
+    let window = native::use_window();
+    let maximize = window.clone();
     rsx! {
         div { class, title: "Перетащить окно",
             onmousedown: move |event| {
@@ -299,9 +305,13 @@ pub(super) fn WindowDrag(class: &'static str) -> Element {
                     event.prevent_default();
                     with_window_later(window.clone(), |window| window.drag());
                 }
-            }
+            },
+            ondoubleclick: move |_| {
+                if !ui.player.peek().settings.mini {
+                    with_window_later(maximize.clone(), |window| window.toggle_maximized());
+                }
+            },
         }
-    }
     }
 }
 
