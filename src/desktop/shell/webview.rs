@@ -88,6 +88,12 @@ impl Window {
         Some([size.width, size.height])
     }
 
+    /// The logical size of the page area, in CSS pixels.
+    pub(in crate::desktop) fn viewport(&self) -> [f64; 2] {
+        let size = self.0.inner_size().to_logical::<f64>(self.0.scale_factor());
+        [size.width, size.height]
+    }
+
     pub(in crate::desktop) fn show(&self) {
         self.0.set_visible(true);
     }

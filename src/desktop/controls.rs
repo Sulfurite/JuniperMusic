@@ -109,22 +109,189 @@ pub(super) fn Loading(label: &'static str, #[props(default)] inline: bool) -> El
     }
 }
 
+/// Identifies one context menu, so a row's right-click can open the menu inside it.
+#[derive(Clone, Copy, PartialEq)]
+pub(super) struct MenuScope {
+    id: u64,
+    /// Viewport position the menu opens from, and whether it hangs below a button.
+    origin: Signal<(f64, f64, bool)>,
+}
+
+impl MenuScope {
+    fn new() -> Self {
+        static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+        Self {
+            id: NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed),
+            origin: Signal::new((0.0, 0.0, false)),
+        }
+    }
+
+    fn open_at(mut self, ui: Ui, x: f64, y: f64, below: bool) {
+        self.origin.set((x, y, below));
+        let mut menu = ui.menu;
+        menu.set(Some(self.id));
+    }
+
+    /// Handler for `oncontextmenu` on the element the menu belongs to.
+    pub(super) fn on_context(self, ui: Ui) -> impl FnMut(MouseEvent) + 'static {
+        use dioxus::html::point_interaction::InteractionLocation;
+        move |event: MouseEvent| {
+            event.prevent_default();
+            event.stop_propagation();
+            let point = event.client_coordinates();
+            self.open_at(ui, point.x, point.y, false);
+        }
+    }
+}
+
+/// A menu scope for a row component; pass it to the row's `ContextMenu` and use
+/// [`MenuScope::on_context`] on the row.
+pub(super) fn use_menu_scope() -> MenuScope {
+    use_hook(MenuScope::new)
+}
+
+/// A button that opens a menu; also opened by right-clicking its row (`scope`).
+///
+/// The menu is rendered only while open, with `position: fixed` coordinates
+/// computed here, above a transparent layer that closes it.
 #[component]
 pub(super) fn ContextMenu(
     label: &'static str,
     children: Element,
     #[props(default = "more")] icon: &'static str,
     #[props(default = "")] class: &'static str,
+    #[props(default)] scope: Option<MenuScope>,
 ) -> Element {
+    let ui = use_context::<Ui>();
+    let own = use_hook(MenuScope::new);
+    let scope = scope.unwrap_or(own);
+    let mut trigger = use_signal(|| None::<std::rc::Rc<MountedData>>);
+    let open = (ui.menu)() == Some(scope.id);
+    let flyout = class.contains("library-flyout");
     rsx! {
         div { class: "context-anchor {class}",
             button {
-                class: "icon-button", "data-menu-trigger": "", "aria-label": label,
-                title: label, "aria-expanded": "false",
+                class: "icon-button", "aria-label": label, title: label,
+                "aria-expanded": open.to_string(), "aria-haspopup": "menu",
+                onmounted: move |event| trigger.set(Some(event.data())),
+                onclick: move |event| {
+                    event.stop_propagation();
+                    if open {
+                        close_menu(ui);
+                        return;
+                    }
+                    let Some(element) = trigger.peek().clone() else { return };
+                    spawn(async move {
+                        if let Ok(rect) = element.get_client_rect().await {
+                            if flyout {
+                                scope.open_at(ui, rect.max_x() + 8.0, rect.min_y(), false);
+                            } else {
+                                scope.open_at(ui, rect.max_x(), rect.max_y() + 5.0, true);
+                            }
+                        }
+                    });
+                },
                 Glyph { name: icon }
             }
-            div { class: "context-menu", "popover": "auto", role: "group", "aria-label": label,
-                {children}
+            if open {
+                MenuLayer { label, origin: scope.origin, anchored: !flyout, {children} }
+            }
+        }
+    }
+}
+
+fn close_menu(ui: Ui) {
+    let mut menu = ui.menu;
+    if menu.peek().is_some() {
+        menu.set(None);
+    }
+}
+
+#[component]
+fn MenuLayer(label: &'static str, origin: Signal<(f64, f64, bool)>, anchored: bool, children: Element) -> Element {
+    let ui = use_context::<Ui>();
+    let [width, height] = super::shell::use_window().viewport();
+    let (x, y, below) = origin();
+    const EDGE: f64 = 8.0;
+    // Open toward the side with more room; the far edge stays inside the window.
+    let horizontal = if anchored && below {
+        format!("right:{:.0}px;", (width - x).max(EDGE))
+    } else if x > width / 2.0 {
+        format!("right:{:.0}px;", (width - x).max(EDGE))
+    } else {
+        format!("left:{:.0}px;", x.max(EDGE))
+    };
+    let (vertical, room) = if y > height * 0.6 {
+        let bottom = if below { height - y + 10.0 } else { height - y };
+        (format!("bottom:{:.0}px;", bottom.max(EDGE)), height - bottom - EDGE)
+    } else {
+        (format!("top:{:.0}px;", y.max(EDGE)), height - y - EDGE)
+    };
+    rsx! {
+        div { class: "menu-shade",
+            onmousedown: move |event| { event.stop_propagation(); close_menu(ui); },
+            oncontextmenu: move |event| { event.prevent_default(); event.stop_propagation(); close_menu(ui); },
+            onwheel: move |_| close_menu(ui),
+        }
+        div { class: "context-menu", role: "menu", "aria-label": label,
+            style: "{horizontal}{vertical}max-height:{room.max(120.0):.0}px",
+            onmounted: move |event| { spawn(async move { let _ = event.data().set_focus(true).await; }); },
+            tabindex: "-1",
+            // Item buttons run first; the click then bubbles here and closes the menu.
+            onclick: move |_| close_menu(ui),
+            onkeydown: move |event| {
+                if event.key() == Key::Escape {
+                    event.prevent_default();
+                    event.stop_propagation();
+                    close_menu(ui);
+                }
+            },
+            {children}
+        }
+    }
+}
+
+/// A nested group inside a context menu, expanded in place.
+#[component]
+pub(super) fn Submenu(label: &'static str, children: Element) -> Element {
+    let mut open = use_signal(|| false);
+    rsx! {
+        div { class: "context-submenu", "data-open": open().to_string(),
+            button { class: "submenu-toggle", "aria-expanded": open().to_string(),
+                onclick: move |event| { event.stop_propagation(); open.toggle(); },
+                "{label}" Glyph { name: "forward" }
+            }
+            if open() { {children} }
+        }
+    }
+}
+
+/// A button with a panel that stays open while it is used (volume, lyric options).
+#[component]
+pub(super) fn Popover(
+    icon: &'static str,
+    label: &'static str,
+    children: Element,
+    #[props(default = "")] class: &'static str,
+    #[props(default = "")] body: &'static str,
+) -> Element {
+    let ui = use_context::<Ui>();
+    let own = use_hook(MenuScope::new);
+    let open = (ui.menu)() == Some(own.id);
+    rsx! {
+        div { class: "popover {class}", "data-open": open.to_string(),
+            button { class: "icon-button", title: label, "aria-label": label, "aria-expanded": open.to_string(),
+                onclick: move |_| if open { close_menu(ui) } else { own.open_at(ui, 0.0, 0.0, true) },
+                Glyph { name: icon }
+            }
+            if open {
+                div { class: "menu-shade",
+                    onmousedown: move |event| { event.stop_propagation(); close_menu(ui); },
+                }
+                div { class: "popover-body {body}",
+                    onkeydown: move |event| if event.key() == Key::Escape { close_menu(ui) },
+                    {children}
+                }
             }
         }
     }
@@ -502,11 +669,7 @@ fn Volume() -> Element {
         "Выключить звук"
     };
     rsx! {
-        details { class: "popover volume",
-            summary { class: "icon-button", title: "Громкость", "aria-label": "Громкость",
-                Glyph { name: icon }
-            }
-            div { class: "popover-body volume-body",
+        Popover { icon, label: "Громкость", class: "volume", body: "volume-body",
                 IconButton {
                     icon,
                     label: mute_label,
@@ -530,7 +693,6 @@ fn Volume() -> Element {
                     },
                 }
                 output { "{volume:.0}%" }
-            }
         }
     }
 }

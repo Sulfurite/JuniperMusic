@@ -144,6 +144,27 @@ pub(super) fn Content() -> Element {
 }
 
 #[component]
+fn ArtistListRow(item: Collection, selected: bool) -> Element {
+    let ui = use_context::<Ui>();
+    let menu = super::controls::use_menu_scope();
+    let open = item.clone();
+    rsx! {
+        div { class: "artist-list-row", oncontextmenu: menu.on_context(ui),
+            "data-selected": selected.to_string(),
+            button { title: "{item.name}",
+                "aria-current": if selected { "page" } else { "false" },
+                onclick: move |_| ui.update(|p| p.open_collection(open.clone())),
+                Cover { art: item.art.clone(), pixels: 96 }
+                span { "{item.name}" }
+            }
+            ContextMenu { label: "Действия с артистом", scope: menu,
+                CollectionMenu { item: item.clone() }
+            }
+        }
+    }
+}
+
+#[component]
 fn ArtistBrowser() -> Element {
     let ui = use_context::<Ui>();
     let _ = ui.structure.read();
@@ -160,23 +181,7 @@ fn ArtistBrowser() -> Element {
         div { class: "artist-browser",
             nav { class: "artist-list", "aria-label": "Артисты медиатеки",
                 for item in artists {
-                    {
-                        let open = item.clone();
-                        rsx! {
-                            div { key: "{item.id}", class: "artist-list-row", "data-context": "",
-                                "data-selected": selected.is_some_and(|current| current.id == item.id).to_string(),
-                                button { title: "{item.name}",
-                                    "aria-current": if selected.is_some_and(|current| current.id == item.id) { "page" } else { "false" },
-                                    onclick: move |_| ui.update(|p| p.open_collection(open.clone())),
-                                    Cover { art: item.art.clone(), pixels: 96 }
-                                    span { "{item.name}" }
-                                }
-                                ContextMenu { label: "Действия с артистом",
-                                    CollectionMenu { item: item.clone() }
-                                }
-                            }
-                        }
-                    }
+                    ArtistListRow { key: "{item.id}", item: item.clone(), selected: selected.is_some_and(|current| current.id == item.id) }
                 }
             }
             section { class: "artist-preview", "aria-label": "Альбомы артиста",
@@ -470,6 +475,7 @@ fn Card(
     #[props(default)] release_year: bool,
 ) -> Element {
     let ui = use_context::<Ui>();
+    let menu = super::controls::use_menu_scope();
     let artist = is_artist(&item);
     let video = item.kind == "music-videos";
     let view = ui.player.peek().view;
@@ -496,7 +502,7 @@ fn Card(
     let open = item.clone();
     let play = item.clone();
     rsx! {
-        article { class: "card-tile", class: if featured { "featured" }, class: if artist { "artist-card" }, class: if video { "video-card" }, "data-context": "",
+        article { class: "card-tile", class: if featured { "featured" }, class: if artist { "artist-card" }, class: if video { "video-card" }, oncontextmenu: menu.on_context(ui),
             button { class: "music-card",
                 onclick: move |_| ui.update(|p| p.open_collection(open.clone())),
                 Cover { art, motion, mosaic: item.mosaic.clone(), pixels: if featured { 720 } else { 400 }, eager: featured }
@@ -514,7 +520,7 @@ fn Card(
                     action: move |_| ui.update(|p| p.collection_action(play.clone(), CollectionAction::Play))
                 }
             }
-            ContextMenu { label: "Действия с карточкой", class: "card-menu",
+            ContextMenu { scope: menu, label: "Действия с карточкой", class: "card-menu",
                 CollectionMenu { item }
             }
         }
@@ -741,8 +747,7 @@ fn ArtistHero(item: Collection, tracks: Vec<Track>) -> Element {
                         button { onclick: move |_| ui.update(|p| p.search_for(search.clone())), "Найти в Apple Music" }
                     }
                     if let Some(url) = menu_link {
-                        details { class: "context-submenu",
-                            summary { "Поделиться" Glyph { name: "forward" } }
+                        super::controls::Submenu { label: "Поделиться",
                             button { onclick: move |_| copy_music_link(ui, url.clone()), "Скопировать ссылку" }
                         }
                     }
@@ -934,6 +939,7 @@ fn track_count_text(count: u32) -> String {
 #[component]
 fn ArtistTopTrack(track: Track) -> Element {
     let ui = use_context::<Ui>();
+    let menu = super::controls::use_menu_scope();
     let _ = ui.playback.read();
     let player = ui.player.peek();
     let enabled = track.playable() && player.playable();
@@ -960,7 +966,7 @@ fn ArtistTopTrack(track: Track) -> Element {
     };
     let play = track.clone();
     rsx! {
-        div { class: "artist-track", "data-context": "", "data-active": active.to_string(),
+        div { class: "artist-track", oncontextmenu: menu.on_context(ui), "data-active": active.to_string(),
             button { class: "artist-track-play", disabled: !enabled, "aria-label": "{label} — {track.title}",
                 onclick: move |_| ui.transport(|p| {
                     if active && matches!(p.state.status, Playback::Playing | Playback::Paused | Playback::Buffering) {
@@ -978,7 +984,7 @@ fn ArtistTopTrack(track: Track) -> Element {
                     span { title: "{subtitle}", "{subtitle}" }
                 }
             }
-            ContextMenu { label: "Действия с треком",
+            ContextMenu { scope: menu, label: "Действия с треком",
                 TrackMenu { track: track.clone() }
             }
         }
@@ -1045,6 +1051,7 @@ fn CollectionHeader(item: Collection, tracks: Vec<Track>) -> Element {
 #[component]
 fn AlbumCredits(item: Collection) -> Element {
     let ui = use_context::<Ui>();
+    let menu = super::controls::use_menu_scope();
     let mut credits = item.artist_credits.clone();
     if credits.is_empty() && let Some(id) = &item.artist_id {
         credits.push(crate::catalog::ArtistCredit { id: id.clone(), name: item.artist.clone() });
@@ -1053,7 +1060,7 @@ fn AlbumCredits(item: Collection) -> Element {
         if credits.is_empty() {
             if !item.artist.is_empty() { p { class: "subtle", "{item.artist}" } }
         } else {
-            div { class: "album-credits", "data-context": "",
+            div { class: "album-credits", oncontextmenu: menu.on_context(ui),
                 for (index, credit) in credits.iter().enumerate() {
                     span { key: "{credit.id}", class: "credit",
                         if index > 0 { span { " & " } }
@@ -1066,7 +1073,7 @@ fn AlbumCredits(item: Collection) -> Element {
                     }
                 }
                 if credits.len() > 1 {
-                    ContextMenu { label: "Выбрать артиста", class: "credit-menu",
+                    ContextMenu { scope: menu, label: "Выбрать артиста", class: "credit-menu",
                         for credit in &credits {
                             button { key: "{credit.id}",
                                 onclick: {
@@ -1214,6 +1221,7 @@ fn date_added(timestamp: i64) -> Option<String> {
 #[component]
 fn TrackRow(index: usize, position: usize, track: Track, queue: bool, table: bool, album: bool, library_order: Option<Arc<Vec<Track>>>) -> Element {
     let ui = use_context::<Ui>();
+    let menu = super::controls::use_menu_scope();
     let _ = ui.structure.read();
     let playback_row = use_memo(use_reactive!(|track| {
         let _ = ui.queue.read();
@@ -1236,7 +1244,7 @@ fn TrackRow(index: usize, position: usize, track: Track, queue: bool, table: boo
     let source = if track.play_count.is_some() { "Apple Music" } else { "Прослушивания в Juniper" };
     let menu_order = library_order.clone();
     rsx! {
-        div { class: "track-row track-grid", "data-active": active.to_string(), "data-context": "",
+        div { class: "track-row track-grid", "data-active": active.to_string(), oncontextmenu: menu.on_context(ui),
             span { class: "track-index", "{position + 1}" }
             button { class: "track-name", disabled: !enabled, onclick: move |_| ui.transport(|p| {
                 if queue { p.track_action(&play, TrackAction::Jump(index)); }
@@ -1268,7 +1276,7 @@ fn TrackRow(index: usize, position: usize, track: Track, queue: bool, table: boo
                     span { class: "track-plays", title: "{source}", "{plays}" }
                 }
             }
-            ContextMenu { label: "Действия с треком", class: "track-menu",
+            ContextMenu { scope: menu, label: "Действия с треком", class: "track-menu",
                 TrackMenu { track: track.clone(), queue_index: queue.then_some(index),
                     library: menu_order.map(|order| (order, position)),
                 }
@@ -1419,11 +1427,8 @@ fn LyricsPanel(#[props(default)] stage: bool) -> Element {
           }
             div { class: "lyrics-actions",
                 if spicy {
-                    details { class: "popover lyrics-options",
-                        summary { class: "icon-button", title: "Настройки Spicy Lyrics", "aria-label": "Настройки Spicy Lyrics", Glyph { name: "settings" } }
-                        div { class: "popover-body",
-                            super::preferences::SpicyOptions { has_romanization, has_translation }
-                        }
+                    super::controls::Popover { icon: "settings", label: "Настройки Spicy Lyrics", class: "lyrics-options",
+                        super::preferences::SpicyOptions { has_romanization, has_translation }
                     }
                 }
                 if player.settings.extensions.lyric_stage {

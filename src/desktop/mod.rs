@@ -58,6 +58,8 @@ struct Ui {
     queue: Signal<u64>,
     /// The sidebar width while its grip is dragged.
     rail: Signal<Option<RailDrag>>,
+    /// The open context menu or popover, by `controls::MenuScope` id.
+    menu: Signal<Option<u64>>,
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -138,6 +140,7 @@ fn App() -> Element {
         playback: Signal::new(0),
         queue: Signal::new(0),
         rail: Signal::new(None),
+        menu: Signal::new(None),
     });
     use_future(move || {
         let wake = wake.clone();
