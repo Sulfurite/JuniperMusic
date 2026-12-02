@@ -158,7 +158,7 @@ body:has(.app[data-stars="true"]) { background: #080808; }
    mirrors it as one child HWND per rectangle and floods the UI thread. */
 .titlebar-drag { position: absolute; inset: 0; z-index: -1; }
 .titlebar > :not(.titlebar-drag) { pointer-events: none; }
-.titlebar :is(button, input, summary, .popover-body, .context-menu, .window-drag, .window-drag-band) { pointer-events: auto; }
+.titlebar :is(button, input, summary, .popover-body, .context-menu, .menu-shade, .window-drag, .window-drag-band) { pointer-events: auto; }
 .mini .titlebar {
     grid-template-columns: minmax(132px, 1fr) auto auto;
     gap: clamp(8px, 2vw, 15px); padding-inline: 12px 5px;
@@ -208,7 +208,7 @@ body:has(.app[data-stars="true"]) { background: #080808; }
     display: inline-grid; place-items: center; width: 32px; height: 32px; border-radius: 8px;
     flex: none; color: var(--muted);
 }
-.icon-button:hover, .icon-button:focus-visible, .popover[open] > summary { background: var(--hover); color: var(--text); }
+.icon-button:hover, .icon-button:focus-visible, .popover[data-open="true"] > .icon-button { background: var(--hover); color: var(--text); }
 .icon-button:active { background: var(--pressed); }
 .icon-button[data-active="true"] { background: var(--accent-tint); color: var(--accent-text); }
 .icon-button:disabled { background: transparent; opacity: .36; color: var(--muted); }
@@ -277,8 +277,6 @@ time { font-variant-numeric: tabular-nums; }
 }
 .slider:active::-webkit-slider-thumb { outline: 3px solid var(--accent-tint); }
 .popover { position: relative; }
-.popover > summary { list-style: none; cursor: pointer; }
-.popover > summary::-webkit-details-marker { display: none; }
 .popover-body {
     position: absolute; z-index: 3; top: calc(100% + 5px); right: 0;
     display: grid; min-width: 210px; width: max-content; gap: 2px;
@@ -299,19 +297,22 @@ time { font-variant-numeric: tabular-nums; }
     background: color-mix(in srgb, var(--raised) 94%, transparent);
     color: var(--text); box-shadow: 0 10px 28px #0006;
 }
-.context-menu:popover-open { display: grid; gap: 1px; }
-.context-menu button, .context-submenu summary {
+.context-menu { z-index: 61; display: grid; gap: 1px; align-content: start; }
+/* Transparent layer under an open menu or popover; a press outside closes it. */
+.menu-shade { position: fixed; inset: 0; z-index: 60; }
+.popover-body { z-index: 61; }
+.context-menu button {
     display: flex; align-items: center; width: 100%; min-height: 29px; gap: 8px;
     padding: 4px 9px; border-radius: 5px; color: var(--text); font-size: 12px;
 }
-.context-menu button:hover:enabled, .context-submenu summary:hover { background: var(--hover); }
-.context-menu :is(button, summary):focus-visible { outline-offset: -2px; background: var(--accent-tint); }
+.context-menu button:hover:enabled { background: var(--hover); }
+.context-menu button:focus-visible { outline-offset: -2px; background: var(--accent-tint); }
 .context-menu button:disabled { opacity: .45; }
 .context-menu hr { border: 0; border-top: 1px solid var(--border); margin: 3px 4px; }
-.context-submenu summary { list-style: none; cursor: pointer; justify-content: space-between; }
-.context-submenu summary::-webkit-details-marker { display: none; }
-.context-submenu summary .glyph { width: 13px; height: 13px; }
-.context-submenu[open] summary .glyph { transform: rotate(90deg); }
+.context-submenu { display: grid; gap: 1px; }
+.context-submenu .submenu-toggle { justify-content: space-between; }
+.context-submenu .submenu-toggle .glyph { width: 13px; height: 13px; }
+.context-submenu[data-open="true"] .submenu-toggle .glyph { transform: rotate(90deg); }
 .context-submenu > button { padding-inline-start: 23px; }
 .flyout-heading { color: var(--muted); padding: 5px 9px 4px; font-size: 11px; font-weight: 650; }
 .workspace {
@@ -637,7 +638,7 @@ time { font-variant-numeric: tabular-nums; }
     background: color-mix(in srgb, var(--raised) 88%, transparent);
     backdrop-filter: blur(12px);
 }
-.artist-menu .context-menu button, .artist-menu .context-submenu summary { min-height: 31px; font-size: 13px; }
+.artist-menu .context-menu button { min-height: 31px; font-size: 13px; }
 .artist-highlights {
     display: grid; grid-template-columns: minmax(210px, 1fr) minmax(0, 1.95fr);
     gap: clamp(22px, 3cqw, 39px); margin-block: 2px 35px;
