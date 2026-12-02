@@ -109,33 +109,6 @@ new MutationObserver(records => {
 
 reducedMotion.addEventListener("change", () => visibleMotion.forEach(updateMotion));
 
-document.addEventListener("load", event => {
-    const image = event.target;
-    const player = image.closest?.(".now-art, .lyrics-stage-cover .cover")?.closest(".app");
-    if (image.tagName !== "IMG" || !player) return;
-    const canvas = document.createElement("canvas");
-    canvas.width = 20;
-    canvas.height = 20;
-    const context = canvas.getContext("2d");
-    if (!context) return;
-    context.drawImage(image, 0, 0, 20, 20);
-    const data = context.getImageData(0, 0, 20, 20).data;
-    let red = 0, green = 0, blue = 0, total = 0;
-    for (let i = 0; i < data.length; i += 4) {
-        const [r, g, b] = [data[i], data[i+1], data[i+2]];
-        if (data[i+3] < 128) continue;
-        const weight = 12 + Math.max(r, g, b) - Math.min(r, g, b);
-        red += r * weight;
-        green += g * weight;
-        blue += b * weight;
-        total += weight;
-    }
-    if (total > 0) {
-        const color = "rgb(" + [red, green, blue].map(channel => Math.round(channel / total)).join(" ") + ")";
-        document.documentElement.style.setProperty("--cover-tone", color);
-    }
-}, true);
-
 document.addEventListener("pointerdown", event => {
     if (event.button === 3 || event.button === 4) event.preventDefault();
     const clicked = event.target.closest("details.popover");

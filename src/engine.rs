@@ -58,6 +58,8 @@ pub enum Event {
     #[cfg(feature = "dioxus-app")]
     FavoriteIds(std::collections::HashSet<String>),
     Lyrics(u64, Result<Arc<Lyrics>, LyricsError>),
+    #[cfg(feature = "dioxus-app")]
+    CoverTone(String, Option<[u8; 3]>),
     Notice(&'static str),
     AuthStage(AuthStage),
     AuthFinished(Result<(), &'static str>),
@@ -100,6 +102,9 @@ pub enum Command {
     #[cfg(feature = "dioxus-app")]
     FavoriteIds,
     Lyrics(u64, Option<Track>),
+    /// Dominant colour of an artwork template, answered with `Event::CoverTone`.
+    #[cfg(feature = "dioxus-app")]
+    CoverTone(String),
 }
 
 #[derive(Clone)]
@@ -181,6 +186,8 @@ impl Engine {
                         #[cfg(feature = "dioxus-app")]
                         favorite_index: None,
                         lyrics: None,
+                        #[cfg(feature = "dioxus-app")]
+                        cover_tone: None,
                         auth: None,
                         auth_stage: AuthStage::Idle,
                         auth_cancelled: false,
@@ -275,6 +282,8 @@ struct Actor {
     #[cfg(feature = "dioxus-app")]
     favorite_index: Option<JoinHandle<()>>,
     lyrics: Option<JoinHandle<()>>,
+    #[cfg(feature = "dioxus-app")]
+    cover_tone: Option<JoinHandle<()>>,
     auth: Option<JoinHandle<()>>,
     auth_stage: AuthStage,
     auth_cancelled: bool,
@@ -600,6 +609,25 @@ impl Actor {
                         events.send(Event::Lyrics(id, lyrics::fetch(&track, catalog.as_deref()).await.map(Arc::new)));
                     }));
                 }
+            }
+            #[cfg(feature = "dioxus-app")]
+            Command::CoverTone(template) => {
+                abort(&mut self.cover_tone);
+                let events = self.events.clone();
+                self.cover_tone = Some(tokio::spawn(async move {
+                    let key = crate::art::Key { template, pixels: 128, blur: false };
+                    let tone = match catalog::http_client() {
+                        Ok(client) => match crate::art::browser_bytes(&client, &key).await {
+                            Some(bytes) => tokio::task::spawn_blocking(move || crate::art::cover_tone(&bytes))
+                                .await
+                                .ok()
+                                .flatten(),
+                            None => None,
+                        },
+                        Err(_) => None,
+                    };
+                    events.send(Event::CoverTone(key.template, tone));
+                }));
             }
             #[cfg(feature = "dioxus-app")]
             Command::FavoriteIds => {
