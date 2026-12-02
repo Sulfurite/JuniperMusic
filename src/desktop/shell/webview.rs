@@ -137,10 +137,9 @@ pub(in crate::desktop) fn launch(app: fn() -> Element, settings: &crate::model::
         .with_custom_head(format!(
             r#"<meta name="color-scheme" content="dark light"><meta name="referrer" content="no-referrer"><meta http-equiv="Content-Security-Policy" content="frame-src https://*.apple.com"><style>{}
 {}</style><script>{}
-{}
 {}</script>"#,
             include_str!("../style.css"), include_str!("../spicy-lyrics.css"),
-            include_str!("../events.js"), include_str!("../cosmic-sky.js"), include_str!("../lyrics-timing.js")
+            include_str!("../events.js"), include_str!("../cosmic-sky.js")
         ));
     native::launch::launch_virtual_dom_blocking(VirtualDom::new(app), super::super::media::configure(config));
 }

@@ -1,4 +1,5 @@
 mod controls;
+mod lyric_sync;
 mod media;
 mod pages;
 mod player;
