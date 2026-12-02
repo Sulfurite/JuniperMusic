@@ -3,80 +3,50 @@ mod media;
 mod pages;
 mod player;
 mod preferences;
+mod shell;
 mod themes;
 
 use crate::{
     engine::{Engine, Event as CoreEvent},
-    model::{APP_NAME, Settings, Theme, app_data, settings_path},
+    model::{Settings, Theme, settings_path},
 };
 use controls::{ContextMenu, Glyph, IconButton, Transport};
-use dioxus::{desktop as native, prelude::*};
+use dioxus::prelude::*;
 use player::{Confirmation, LibraryTab, Player, View};
 use std::{sync::Arc, time::Duration};
 use tokio::sync::Notify;
 
 pub fn launch() {
-    #[cfg(windows)]
-    use native::tao::platform::windows::WindowBuilderExtWindows;
-
-    let settings_file = settings_path();
-    let settings = Settings::load(&settings_file);
-    let frame_theme = match settings.appearance {
-        Theme::Dark => Some(native::tao::window::Theme::Dark),
-        Theme::Light => Some(native::tao::window::Theme::Light),
-        Theme::System => None,
-    };
-    let [width, height] = if settings.mini {
-        [520.0, 92.0]
-    } else {
-        settings.window
-    };
-    let icon = image::load_from_memory(include_bytes!("../../assets/juniper.png"))
-        .ok()
-        .and_then(|img| {
-            let rgba = img.into_rgba8();
-            let (width, height) = rgba.dimensions();
-            native::tao::window::Icon::from_rgba(rgba.into_raw(), width, height).ok()
-        });
-    let builder = native::WindowBuilder::new()
-                .with_title(APP_NAME)
-                .with_theme(frame_theme)
-                .with_decorations(false)
-                .with_window_icon(icon)
-                .with_inner_size(native::LogicalSize::new(width, height))
-                .with_always_on_top(settings.mini && settings.mini_on_top)
-                .with_min_inner_size(if settings.mini { native::LogicalSize::new(470.0, 92.0) } else { native::LogicalSize::new(650.0, 500.0) });
-    #[cfg(windows)]
-    let builder = builder.with_undecorated_shadow(true);
-    let config = native::Config::new()
-        .with_window(builder)
-        .with_menu(None)
-        .with_background_color((20, 22, 25, 255))
-        .with_disable_context_menu(true)
-        .with_data_directory(
-            settings_file.parent().map_or_else(app_data, std::path::Path::to_owned).join("webview"),
-        )
-        .with_navigation_handler(|url| {
-            matches!(url, "about:blank" | "http://dioxus.localhost/" | "dioxus://index.html/")
-        })
-        .with_custom_head(format!(
-            r#"<meta name="color-scheme" content="dark light"><meta name="referrer" content="no-referrer"><meta http-equiv="Content-Security-Policy" content="frame-src https://*.apple.com"><style>{}
-{}</style><script>{}
-{}
-{}</script>"#,
-            include_str!("style.css"), include_str!("spicy-lyrics.css"),
-            include_str!("events.js"), include_str!("cosmic-sky.js"), include_str!("lyrics-timing.js")
-        ));
+    let settings = Settings::load(&settings_path());
     let runtime = tokio::runtime::Builder::new_multi_thread()
         .worker_threads(2)
         .enable_all()
         .build()
         .expect("desktop runtime");
-    // The Windows event loop owns this thread for the life of the process.
+    // The window event loop owns this thread for the life of the process.
     // Enter the runtime for timers and I/O without running that loop inside a
     // single Tokio task with a finite cooperative polling budget.
     let _runtime = runtime.enter();
-    native::launch::launch_virtual_dom_blocking(VirtualDom::new(App), media::configure(config));
+    shell::launch(App, &settings);
+}
+
+/// Initial and minimum logical window sizes for the saved layout.
+fn window_sizes(settings: &Settings) -> ([f32; 2], [f32; 2]) {
+    if settings.mini {
+        ([520.0, 92.0], MINI_MIN_SIZE)
+    } else {
+        (settings.window, FULL_MIN_SIZE)
+    }
+}
+
+const MINI_MIN_SIZE: [f32; 2] = [470.0, 92.0];
+const FULL_MIN_SIZE: [f32; 2] = [650.0, 500.0];
+
+/// The window icon as RGBA pixels with its width and height.
+fn window_icon() -> Option<(Vec<u8>, u32, u32)> {
+    let rgba = image::load_from_memory(include_bytes!("../../assets/juniper.png")).ok()?.into_rgba8();
+    let (width, height) = rgba.dimensions();
+    Some((rgba.into_raw(), width, height))
 }
 
 #[derive(Clone, Copy)]
@@ -201,27 +171,15 @@ fn App() -> Element {
         }
     });
 
-    let window = native::use_window();
-    let window_id = window.id();
-    let native_window = window.clone();
-    native::use_wry_event_handler(move |event, _| {
-        use native::tao::event::{Event, WindowEvent};
-        if let Event::WindowEvent {
-            window_id: id,
-            event: WindowEvent::CloseRequested,
-            ..
-        } = event
-            && *id == window_id
-        {
-            save_window(ui, &native_window);
+    let window = shell::use_window();
+    shell::use_window_events(move |event| {
+        if event == shell::WindowEvent::CloseRequested {
+            save_window(ui, &window);
             if ui.player.peek().settings.confirm_exit {
-                native_window.set_close_behavior(native::WindowCloseBehaviour::WindowHides);
                 ui.update(|player| player.confirmation = Some(Confirmation::Exit));
-                with_window_later(native_window.clone(), |window| window.set_visible(true));
+                shell::later(window.clone(), |window| window.show());
             } else {
-                let mut state = ui.player;
-                state.write().flush_settings();
-                native_window.set_close_behavior(native::WindowCloseBehaviour::WindowCloses);
+                finish_close(ui, &window);
             }
         }
     });
@@ -308,18 +266,6 @@ fn PlaybackFeedback() -> Element {
         }
         if player.confirmation.is_some() { Confirm {} }
     }
-}
-
-fn with_window_later(
-    window: native::DesktopContext,
-    action: impl FnOnce(&native::DesktopContext) + 'static,
-) {
-    // Desktop DOM events answer a synchronous WebView2 request. A native resize
-    // or move can re-enter WebView2 before that request returns.
-    spawn(async move {
-        tokio::task::yield_now().await;
-        action(&window);
-    });
 }
 
 #[component]
@@ -434,28 +380,28 @@ fn NavButton(view: View, icon: &'static str, selected: bool) -> Element {
     }
 }
 
-fn save_window(ui: Ui, window: &native::DesktopContext) {
+fn save_window(ui: Ui, window: &shell::Window) {
     let mut state = ui.player;
     let mut player = state.write();
-    if !player.settings.mini && !window.is_maximized() && !window.is_minimized() {
-        let size = window.inner_size().to_logical::<f32>(window.scale_factor());
-        if size.width >= 650.0 && size.height >= 500.0 {
-            player.settings.window = [size.width, size.height];
-            player.changed();
-        }
+    if !player.settings.mini
+        && let Some(size) = window.restored_size()
+        && size[0] >= FULL_MIN_SIZE[0]
+        && size[1] >= FULL_MIN_SIZE[1]
+    {
+        player.settings.window = size;
+        player.changed();
     }
     player.save();
 }
 
-fn finish_close(ui: Ui, window: &native::DesktopContext) {
+fn finish_close(ui: Ui, window: &shell::Window) {
     save_window(ui, window);
     let mut state = ui.player;
     state.write().flush_settings();
-    window.set_close_behavior(native::WindowCloseBehaviour::WindowCloses);
     window.close();
 }
 
-fn request_close(ui: Ui, window: &native::DesktopContext) {
+fn request_close(ui: Ui, window: &shell::Window) {
     if ui.player.peek().settings.confirm_exit {
         ui.update(|player| player.confirmation = Some(Confirmation::Exit));
     } else {
@@ -466,7 +412,7 @@ fn request_close(ui: Ui, window: &native::DesktopContext) {
 #[component]
 fn Confirm() -> Element {
     let ui = use_context::<Ui>();
-    let window = native::use_window();
+    let window = shell::use_window();
     let item = ui.player.peek().confirmation.clone();
     let (title, label) = match item {
         Some(Confirmation::ClearQueue) => ("Очистить очередь?", "Очистить"),

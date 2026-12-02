@@ -3,7 +3,7 @@
 mod art;
 mod catalog;
 mod core;
-#[cfg(feature = "dioxus-ui")]
+#[cfg(feature = "dioxus-app")]
 mod desktop;
 mod discord;
 mod engine;
@@ -14,7 +14,7 @@ mod model;
 mod motion;
 mod release;
 mod session;
-#[cfg(feature = "dioxus-ui")]
+#[cfg(feature = "dioxus-app")]
 mod yandex;
 #[cfg(feature = "legacy-ui")]
 mod skin;
@@ -49,7 +49,7 @@ fn run_legacy() -> eframe::Result {
     )
 }
 
-#[cfg(feature = "dioxus-ui")]
+#[cfg(feature = "dioxus-app")]
 fn main() {
     #[cfg(feature = "legacy-ui")]
     if std::env::args_os().any(|arg| arg == "--legacy-ui") {
@@ -59,7 +59,7 @@ fn main() {
     desktop::launch();
 }
 
-#[cfg(all(feature = "legacy-ui", not(feature = "dioxus-ui")))]
+#[cfg(all(feature = "legacy-ui", not(feature = "dioxus-app")))]
 fn main() -> eframe::Result {
     run_legacy()
 }

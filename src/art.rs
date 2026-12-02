@@ -187,7 +187,7 @@ pub async fn worker(mut requests: tokio::sync::mpsc::Receiver<Key>, events: crat
     }
 }
 
-#[cfg(feature = "dioxus-ui")]
+#[cfg(feature = "dioxus-app")]
 pub(crate) async fn browser_bytes(client: &reqwest::Client, key: &Key) -> Option<Vec<u8>> {
     let url = artwork_url(&key.template, key.pixels)?;
     let path = crate::model::app_data().join("artwork")

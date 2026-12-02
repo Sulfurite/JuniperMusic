@@ -41,11 +41,11 @@ pub enum Connection {
 pub enum Event {
     Connection(Connection),
     Page(u64, Result<Arc<Page>, ApiError>),
-    #[cfg(feature = "dioxus-ui")]
+    #[cfg(feature = "dioxus-app")]
     CollectionTracks(u64, Result<Arc<Page>, ApiError>),
-    #[cfg(feature = "dioxus-ui")]
+    #[cfg(feature = "dioxus-app")]
     Wave(u64, crate::model::WaveMode, Result<Vec<Track>, ApiError>),
-    #[cfg(feature = "dioxus-ui")]
+    #[cfg(feature = "dioxus-app")]
     Yandex(u64, Option<Arc<crate::yandex::ArtistInfo>>),
     Storefronts(Result<Vec<Storefront>, ApiError>),
     Playback(u64, State),
@@ -55,7 +55,7 @@ pub enum Event {
     #[cfg(feature = "legacy-ui")]
     Motion(String, Option<motion::Clip>),
     Favorite(Result<bool, ApiError>),
-    #[cfg(feature = "dioxus-ui")]
+    #[cfg(feature = "dioxus-app")]
     FavoriteIds(std::collections::HashSet<String>),
     Lyrics(u64, Result<Arc<Lyrics>, LyricsError>),
     Notice(&'static str),
@@ -75,11 +75,11 @@ pub enum Command {
     AuthCode(Zeroizing<String>),
     AuthCancel,
     Page(u64, Option<ViewQuery>),
-    #[cfg(feature = "dioxus-ui")]
+    #[cfg(feature = "dioxus-app")]
     CollectionTracks(u64, Box<crate::catalog::Collection>),
-    #[cfg(feature = "dioxus-ui")]
+    #[cfg(feature = "dioxus-app")]
     Wave(u64, crate::model::WaveMode, Track, Vec<String>),
-    #[cfg(feature = "dioxus-ui")]
+    #[cfg(feature = "dioxus-app")]
     Yandex(u64, Option<crate::yandex::Lookup>),
     Storefronts,
     Play {
@@ -97,7 +97,7 @@ pub enum Command {
     },
     Volume(f32),
     Favorite(Track, String),
-    #[cfg(feature = "dioxus-ui")]
+    #[cfg(feature = "dioxus-app")]
     FavoriteIds,
     Lyrics(u64, Option<Track>),
 }
@@ -164,11 +164,11 @@ impl Engine {
                         events: messages,
                         search_page: None,
                         page_jobs: VecDeque::new(),
-                        #[cfg(feature = "dioxus-ui")]
+                        #[cfg(feature = "dioxus-app")]
                         collection_tracks: None,
-                        #[cfg(feature = "dioxus-ui")]
+                        #[cfg(feature = "dioxus-app")]
                         wave: None,
-                        #[cfg(feature = "dioxus-ui")]
+                        #[cfg(feature = "dioxus-app")]
                         yandex: None,
                         library_prefetch: None,
                         resolve: None,
@@ -178,7 +178,7 @@ impl Engine {
                         volume_after_start: None,
                         stores: None,
                         favorite: None,
-                        #[cfg(feature = "dioxus-ui")]
+                        #[cfg(feature = "dioxus-app")]
                         favorite_index: None,
                         lyrics: None,
                         auth: None,
@@ -258,11 +258,11 @@ struct Actor {
     events: Events,
     search_page: Option<JoinHandle<()>>,
     page_jobs: VecDeque<JoinHandle<()>>,
-    #[cfg(feature = "dioxus-ui")]
+    #[cfg(feature = "dioxus-app")]
     collection_tracks: Option<JoinHandle<()>>,
-    #[cfg(feature = "dioxus-ui")]
+    #[cfg(feature = "dioxus-app")]
     wave: Option<JoinHandle<()>>,
-    #[cfg(feature = "dioxus-ui")]
+    #[cfg(feature = "dioxus-app")]
     yandex: Option<JoinHandle<()>>,
     library_prefetch: Option<JoinHandle<()>>,
     resolve: Option<JoinHandle<()>>,
@@ -272,7 +272,7 @@ struct Actor {
     volume_after_start: Option<f32>,
     stores: Option<JoinHandle<()>>,
     favorite: Option<JoinHandle<()>>,
-    #[cfg(feature = "dioxus-ui")]
+    #[cfg(feature = "dioxus-app")]
     favorite_index: Option<JoinHandle<()>>,
     lyrics: Option<JoinHandle<()>>,
     auth: Option<JoinHandle<()>>,
@@ -366,12 +366,12 @@ impl Actor {
                     if search {
                         tokio::time::sleep(Duration::from_millis(275)).await;
                     }
-                    #[cfg(feature = "dioxus-ui")]
+                    #[cfg(feature = "dioxus-app")]
                     let result = catalog.page(query.clone()).await;
-                    #[cfg(not(feature = "dioxus-ui"))]
+                    #[cfg(not(feature = "dioxus-app"))]
                     let result = catalog.page(query).await;
                     events.send(Event::Page(id, result.clone()));
-                    #[cfg(feature = "dioxus-ui")]
+                    #[cfg(feature = "dioxus-app")]
                     if let Ok(page) = result
                         && let Some(updated) = catalog.fill_library_artwork(query, &page).await
                     {
@@ -390,7 +390,7 @@ impl Actor {
                     self.page_jobs.push_back(job);
                 }
             }
-            #[cfg(feature = "dioxus-ui")]
+            #[cfg(feature = "dioxus-app")]
             Command::CollectionTracks(id, collection) => {
                 abort(&mut self.collection_tracks);
                 let Some(catalog) = self.catalog.clone() else {
@@ -416,7 +416,7 @@ impl Actor {
                     }));
                 }
             }
-            #[cfg(feature = "dioxus-ui")]
+            #[cfg(feature = "dioxus-app")]
             Command::Wave(id, mode, seed, recent) => {
                 abort(&mut self.wave);
                 let catalog = self.catalog.clone();
@@ -429,7 +429,7 @@ impl Actor {
                     events.send(Event::Wave(id, mode, result));
                 }));
             }
-            #[cfg(feature = "dioxus-ui")]
+            #[cfg(feature = "dioxus-app")]
             Command::Yandex(id, lookup) => {
                 abort(&mut self.yandex);
                 if let Some(lookup) = lookup {
@@ -601,7 +601,7 @@ impl Actor {
                     }));
                 }
             }
-            #[cfg(feature = "dioxus-ui")]
+            #[cfg(feature = "dioxus-app")]
             Command::FavoriteIds => {
                 abort(&mut self.favorite_index);
                 if let Some(catalog) = self.catalog.clone() {
@@ -1040,7 +1040,7 @@ impl Actor {
     }
 
     fn cancel_page_loads(&mut self) {
-        #[cfg(feature = "dioxus-ui")]
+        #[cfg(feature = "dioxus-app")]
         abort(&mut self.collection_tracks);
         abort(&mut self.search_page);
         for job in self.page_jobs.drain(..) {
@@ -1050,7 +1050,7 @@ impl Actor {
     }
 
     async fn disconnect(&mut self) {
-        #[cfg(feature = "dioxus-ui")]
+        #[cfg(feature = "dioxus-app")]
         {
             abort(&mut self.favorite_index);
             abort(&mut self.wave);

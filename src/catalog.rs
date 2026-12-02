@@ -756,7 +756,7 @@ impl Catalog {
         Ok(self.publish_page(query, Arc::new(Page { groups, collection })))
     }
 
-    #[cfg(feature = "dioxus-ui")]
+    #[cfg(feature = "dioxus-app")]
     pub async fn fill_library_artwork(
         self: &Arc<Self>, query: ViewQuery, page: &Arc<Page>,
     ) -> Option<Arc<Page>> {
@@ -810,7 +810,7 @@ impl Catalog {
         Some(updated)
     }
 
-    #[cfg(feature = "dioxus-ui")]
+    #[cfg(feature = "dioxus-app")]
     async fn library_portrait(&self, item: &Collection) -> Option<String> {
         if let Some(id) = &item.artist_id {
             let page: Envelope = self.get(&["catalog", &self.store, "artists", id], &[]).await.ok()?;
@@ -825,7 +825,7 @@ impl Catalog {
         artist.attributes.artwork.as_ref().and_then(|art| artwork_template(&art.url))
     }
 
-    #[cfg(feature = "dioxus-ui")]
+    #[cfg(feature = "dioxus-app")]
     async fn playlist_mosaic(&self, id: &str) -> Option<Vec<String>> {
         let tracks: Envelope = self.get(&["me", "library", "playlists", id, "tracks"], &[("limit", "12")]).await.ok()?;
         let mut images = Vec::new();
@@ -952,7 +952,7 @@ impl Catalog {
         entries.into_iter().filter_map(|(kind, id)| collections.remove(&(kind.to_owned(), id))).collect()
     }
 
-    #[cfg(feature = "dioxus-ui")]
+    #[cfg(feature = "dioxus-app")]
     pub async fn wave_tracks(
         &self, mode: crate::model::WaveMode, seed: &Track, recent: &[String],
     ) -> Result<Vec<Track>, ApiError> {
@@ -1432,7 +1432,7 @@ impl Catalog {
         Ok(false)
     }
 
-    #[cfg(feature = "dioxus-ui")]
+    #[cfg(feature = "dioxus-app")]
     pub(crate) async fn favorite_ids(&self) -> Result<std::collections::HashSet<String>, ApiError> {
         Ok(self.favorite_songs("").await?.iter().filter_map(|song| song.track(&self.store))
             .filter(Track::playable).map(|song| song.id).collect())
