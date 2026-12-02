@@ -758,10 +758,32 @@ time { font-variant-numeric: tabular-nums; }
 .settings-layout { display: grid; grid-template-columns: clamp(148px, 25cqw, 208px) minmax(0, 650px); gap: clamp(15px, 2.4cqw, 26px); align-items: start; }
 .settings-nav { display: grid; gap: 4px; }
 .settings-nav .search-field { margin-bottom: 8px; }
-.settings-detail { min-width: 0; background: var(--surface); border: 1px solid var(--border); border-radius: 12px; padding: 16px clamp(13px, 2.6cqw, 26px); overflow-wrap: anywhere; }
-.settings-detail > :is(h2, p, .action-row, .button) { margin-bottom: 10px; }
-.settings-detail > h3 { margin-block: 15px 5px; }
-.settings-detail.extension-settings { background: transparent; padding: 5px 0; border: 0; }
+.settings-detail { min-width: 0; display: grid; gap: 22px; align-content: start; overflow-wrap: anywhere; }
+.settings-detail > h2 { margin: 2px 0 -4px; font-size: 21px; }
+.settings-detail.extension-settings { gap: 14px; }
+/* Grouped settings: a caption, a card of rows divided by inset rules, a note. */
+.setting-group { display: grid; gap: 7px; }
+.group-title { margin: 0 0 0 14px; font-size: 12px; font-weight: 600; letter-spacing: .04em; text-transform: uppercase; color: var(--muted); }
+.group-card { background: var(--surface); border: 1px solid var(--border); border-radius: 12px; overflow: hidden; }
+.group-card > .setting-row { min-height: 50px; margin: 0; padding: 9px 14px 9px 0; margin-left: 14px; border-top: 1px solid var(--border); }
+.group-card > :first-child { border-top: 0; }
+.group-note { margin: 0 14px; font-size: 12px; line-height: 1.45; color: var(--muted); }
+.setting-text { display: grid; gap: 2px; min-width: 0; }
+.setting-label { line-height: 1.3; }
+.setting-hint { font-size: 12px; line-height: 1.4; color: var(--muted); }
+.setting-control { flex: 0 1 auto; display: flex; align-items: center; justify-content: flex-end; gap: 10px; min-width: 0; }
+.setting-row .setting-control :is(select, input) { max-width: none; }
+.setting-control :is(select, input[type="text"], input[type="password"]) { width: clamp(150px, 24cqw, 230px); }
+.setting-control input[type="number"] { width: 110px; }
+.setting-control input[type="range"] { width: clamp(120px, 20cqw, 200px); }
+.setting-value { min-width: 3.5ch; text-align: right; font-variant-numeric: tabular-nums; color: var(--muted); }
+.setting-row kbd {
+    padding: 3px 8px; border-radius: 6px; font: 12px/1.4 inherit; white-space: nowrap;
+    background: var(--hover); border: 1px solid var(--border); color: var(--text);
+}
+.group-actions { display: flex; flex-wrap: wrap; gap: 8px; padding: 11px 14px; border-top: 1px solid var(--border); }
+.group-card > .theme-choices { margin: 0; padding: 12px; }
+.group-card > .setting-row .loading.inline { flex: none; }
 .extension-gallery {
     display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 172px), 1fr)); gap: 13px;
     align-items: stretch;
@@ -790,8 +812,6 @@ select, input:not([type="range"], [type="checkbox"], [type="search"]) {
 .switch::before { content: ""; position: absolute; inset: 3px auto auto 3px; width: 14px; height: 14px; border-radius: 50%; background: #fff; }
 .switch:checked { background: var(--accent); }
 .switch:checked::before { transform: translateX(15px); }
-.setting-doc { margin-top: 10px; color: var(--muted); }
-.setting-doc summary { cursor: pointer; }
 .toast {
     position: fixed; z-index: 5; bottom: 22px; right: 22px; max-width: min(440px, 92vw);
     padding: 11px 15px; background: var(--raised); border: 1px solid var(--border); border-radius: 9px;

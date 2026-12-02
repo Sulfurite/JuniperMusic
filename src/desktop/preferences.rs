@@ -100,98 +100,115 @@ pub(super) fn Preferences(connections: bool) -> Element {
                     h2 { "{selected.label()}" }
                     match selected {
                         Category::General => rsx! {
-                            SettingRow { label: "Экран при запуске",
-                                select { "aria-label": "Экран при запуске",
-                                    value: match player.settings.start_page { StartPage::Home => "home", StartPage::Browse => "browse", StartPage::Library => "library" },
-                                    onchange: move |event| match event.value().as_str() {
-                                        "home" => ui.settings(|s| s.start_page = StartPage::Home),
-                                        "browse" => ui.settings(|s| s.start_page = StartPage::Browse),
-                                        "library" => ui.settings(|s| s.start_page = StartPage::Library),
-                                        _ => {}
-                                    },
-                                    option { value: "home", "Главная" }
-                                    option { value: "browse", "Обзор" }
-                                    option { value: "library", "Медиатека" }
+                            Group { title: "Запуск",
+                                SettingRow { label: "Экран при запуске",
+                                    select { "aria-label": "Экран при запуске",
+                                        value: match player.settings.start_page { StartPage::Home => "home", StartPage::Browse => "browse", StartPage::Library => "library" },
+                                        onchange: move |event| match event.value().as_str() {
+                                            "home" => ui.settings(|s| s.start_page = StartPage::Home),
+                                            "browse" => ui.settings(|s| s.start_page = StartPage::Browse),
+                                            "library" => ui.settings(|s| s.start_page = StartPage::Library),
+                                            _ => {}
+                                        },
+                                        option { value: "home", "Главная" }
+                                        option { value: "browse", "Обзор" }
+                                        option { value: "library", "Медиатека" }
+                                    }
                                 }
                             }
-                            Switch { label: "Подтверждать замену и очистку очереди", checked: player.settings.confirm_queue, change: move |checked| ui.settings(|s| s.confirm_queue = checked) }
-                            Switch { label: "Подтверждать выход", checked: player.settings.confirm_exit, change: move |checked| ui.settings(|s| s.confirm_exit = checked) }
-                            Switch { label: "Мини-плеер поверх окон", checked: player.settings.mini_on_top, change: move |checked| ui.settings(|s| s.mini_on_top = checked) }
-                            details { class: "setting-doc",
-                                summary { "Сочетания клавиш" }
-                                dl { class: "artist-facts",
-                                    for (action, key) in [("Воспроизведение / пауза", "Пробел"), ("Предыдущий / следующий", "Ctrl + ← / →"), ("Громкость", "Ctrl + ↑ / ↓"), ("Назад / вперёд", "Mouse 4 / 5"), ("Поиск", "Ctrl + F"), ("Настройки", "Ctrl + ,")] {
-                                        div { dt { "{action}" } dd { "{key}" } }
-                                    }
+                            Group { title: "Подтверждения",
+                                Switch { label: "Замена и очистка очереди", hint: "Спрашивать, прежде чем заменить очередь новым альбомом или плейлистом.",
+                                    checked: player.settings.confirm_queue, change: move |checked| ui.settings(|s| s.confirm_queue = checked) }
+                                Switch { label: "Выход из приложения", checked: player.settings.confirm_exit, change: move |checked| ui.settings(|s| s.confirm_exit = checked) }
+                            }
+                            Group { title: "Мини-плеер",
+                                Switch { label: "Поверх других окон", checked: player.settings.mini_on_top, change: move |checked| ui.settings(|s| s.mini_on_top = checked) }
+                            }
+                            Group { title: "Сочетания клавиш",
+                                for (action, key) in [("Воспроизведение / пауза", "Пробел"), ("Предыдущий / следующий", "Ctrl + ← / →"), ("Громкость", "Ctrl + ↑ / ↓"), ("Назад / вперёд", "Mouse 4 / 5"), ("Поиск", "Ctrl + F"), ("Настройки", "Ctrl + ,"), ("Во весь экран", "Ctrl + Shift + F")] {
+                                    SettingRow { key: "{action}", label: action, kbd { "{key}" } }
                                 }
                             }
                         },
                         Category::Audio => rsx! { AudioSettings {} },
                         Category::Appearance => rsx! {
-                            Switch { label: "Свёрнутое боковое меню", checked: player.settings.collapsed, change: move |checked| ui.settings(|s| s.collapsed = checked) }
-                            Switch { label: "Акцент из обложки", checked: player.settings.cover_accent, change: move |checked| ui.settings(|s| s.cover_accent = checked) }
-                            Switch { label: "Компактные списки", checked: player.settings.compact, change: move |checked| ui.settings(|s| s.compact = checked) }
-                            Switch { label: "Анимации интерфейса", checked: player.settings.animations, change: move |checked| ui.settings(|s| s.animations = checked) }
-                            Switch { label: "Видеообложки и фоны артистов", checked: player.settings.motion_artwork, change: move |checked| ui.settings(|s| s.motion_artwork = checked) }
+                            Group { title: "Интерфейс",
+                                Switch { label: "Свёрнутое боковое меню", checked: player.settings.collapsed, change: move |checked| ui.settings(|s| s.collapsed = checked) }
+                                Switch { label: "Компактные списки", hint: "Меньше отступов в списках треков.", checked: player.settings.compact, change: move |checked| ui.settings(|s| s.compact = checked) }
+                                Switch { label: "Анимации", checked: player.settings.animations, change: move |checked| ui.settings(|s| s.animations = checked) }
+                            }
+                            Group { title: "Обложки",
+                                Switch { label: "Акцент из обложки", hint: "Цвет кнопок и выделения берётся из обложки текущего трека.", checked: player.settings.cover_accent, change: move |checked| ui.settings(|s| s.cover_accent = checked) }
+                                Switch { label: "Видеообложки и фоны артистов", hint: "Анимированные обложки Apple Music, если они есть.", checked: player.settings.motion_artwork, change: move |checked| ui.settings(|s| s.motion_artwork = checked) }
+                            }
                         },
                         Category::Themes => rsx! {
-                            div { class: "theme-choices", role: "group", "aria-label": "Палитра Juniper",
-                                for (palette, name, key) in Palette::CHOICES {
-                                    button { key: "{key}", class: "theme-choice", "data-palette": key,
-                                        style: super::themes::tokens(palette),
-                                        "aria-pressed": (player.settings.palette == palette).to_string(),
-                                        onclick: move |_| ui.settings(|s| s.palette = palette),
-                                        span { class: "theme-sample", "aria-hidden": "true", i {} i {} i {} }
-                                        strong { "{name}" }
+                            Group { title: "Палитра",
+                                div { class: "theme-choices", role: "group", "aria-label": "Палитра Juniper",
+                                    for (palette, name, key) in Palette::CHOICES {
+                                        button { key: "{key}", class: "theme-choice", "data-palette": key,
+                                            style: super::themes::tokens(palette),
+                                            "aria-pressed": (player.settings.palette == palette).to_string(),
+                                            onclick: move |_| ui.settings(|s| s.palette = palette),
+                                            span { class: "theme-sample", "aria-hidden": "true", i {} i {} i {} }
+                                            strong { "{name}" }
+                                        }
                                     }
                                 }
                             }
-                          if player.settings.palette == Palette::Default {
-                            SettingRow { label: "Цветовая тема",
-                                select { "aria-label": "Цветовая тема",
-                                    value: match player.settings.appearance { Theme::System => "system", Theme::Dark => "dark", Theme::Light => "light" },
-                                    onchange: move |event| match event.value().as_str() {
-                                        "dark" => ui.settings(|s| s.appearance = Theme::Dark),
-                                        "light" => ui.settings(|s| s.appearance = Theme::Light),
-                                        "system" => ui.settings(|s| s.appearance = Theme::System),
-                                        _ => {}
-                                    },
-                                    option { value: "system", "Системная" }
-                                    option { value: "light", "Светлая" }
-                                    option { value: "dark", "Тёмная" }
-                                }
-                            }
-                            SettingRow { label: "Цвет акцента",
-                                input { r#type: "color", "aria-label": "Цвет акцента",
-                                    value: format!("#{:02x}{:02x}{:02x}", player.settings.accent[0], player.settings.accent[1], player.settings.accent[2]),
-                                    oninput: move |event| {
-                                        let value = event.value();
-                                        if let Some(rgb) = value.strip_prefix('#').and_then(|hex| u32::from_str_radix(hex, 16).ok()) {
-                                            ui.settings(|s| s.accent = [(rgb >> 16) as u8, (rgb >> 8) as u8, rgb as u8]);
+                            if player.settings.palette == Palette::Default {
+                                Group { title: "Оригинальная палитра",
+                                    SettingRow { label: "Цветовая тема",
+                                        select { "aria-label": "Цветовая тема",
+                                            value: match player.settings.appearance { Theme::System => "system", Theme::Dark => "dark", Theme::Light => "light" },
+                                            onchange: move |event| match event.value().as_str() {
+                                                "dark" => ui.settings(|s| s.appearance = Theme::Dark),
+                                                "light" => ui.settings(|s| s.appearance = Theme::Light),
+                                                "system" => ui.settings(|s| s.appearance = Theme::System),
+                                                _ => {}
+                                            },
+                                            option { value: "system", "Системная" }
+                                            option { value: "light", "Светлая" }
+                                            option { value: "dark", "Тёмная" }
                                         }
-                                    },
+                                    }
+                                    SettingRow { label: "Цвет акцента",
+                                        input { r#type: "color", "aria-label": "Цвет акцента",
+                                            value: format!("#{:02x}{:02x}{:02x}", player.settings.accent[0], player.settings.accent[1], player.settings.accent[2]),
+                                            oninput: move |event| {
+                                                let value = event.value();
+                                                if let Some(rgb) = value.strip_prefix('#').and_then(|hex| u32::from_str_radix(hex, 16).ok()) {
+                                                    ui.settings(|s| s.accent = [(rgb >> 16) as u8, (rgb >> 8) as u8, rgb as u8]);
+                                                }
+                                            },
+                                        }
+                                    }
                                 }
                             }
-                          }
                         },
                         Category::Extensions => rsx! { ExtensionGallery {} },
                         Category::Lyrics => rsx! {
-                            Switch { label: "Следовать за текстом", checked: player.settings.lyrics_follow, change: move |checked| ui.settings(|s| s.lyrics_follow = checked) }
-                            SettingRow { label: "Размер текста",
-                                input { r#type: "range", min: "16", max: "36", value: "{player.settings.lyrics_size}", "aria-label": "Размер текста",
-                                    oninput: move |event| if let Ok(size) = event.value().parse() { ui.settings(|s| s.lyrics_size = size); }
+                            Group { title: "Синхронизация",
+                                Switch { label: "Следовать за текстом", hint: "Активная строка держится по центру; прокрутка вручную приостанавливает это на несколько секунд.",
+                                    checked: player.settings.lyrics_follow, change: move |checked| ui.settings(|s| s.lyrics_follow = checked) }
+                                SettingRow { label: "Сдвиг, мс", hint: "Положительное значение показывает строки раньше.",
+                                    input { r#type: "number", min: "-5000", max: "5000", step: "100",
+                                        value: "{player.settings.lyrics_offset_ms}", "aria-label": "Сдвиг синхронизации",
+                                        onkeydown: move |event| event.stop_propagation(),
+                                        onchange: move |event| if let Ok(offset) = event.value().parse::<i32>() { ui.settings(|s| s.lyrics_offset_ms = offset.clamp(-5000, 5000)); },
+                                    }
                                 }
                             }
-                            SettingRow { label: "Сдвиг синхронизации, мс",
-                                input { r#type: "number", min: "-5000", max: "5000", step: "100",
-                                    value: "{player.settings.lyrics_offset_ms}", "aria-label": "Сдвиг синхронизации",
-                                    onkeydown: move |event| event.stop_propagation(),
-                                    onchange: move |event| if let Ok(offset) = event.value().parse::<i32>() { ui.settings(|s| s.lyrics_offset_ms = offset.clamp(-5000, 5000)); },
+                            Group { title: "Вид",
+                                SettingRow { label: "Размер текста",
+                                    span { class: "setting-value", "{player.settings.lyrics_size:.0} px" }
+                                    input { r#type: "range", min: "16", max: "36", value: "{player.settings.lyrics_size}", "aria-label": "Размер текста",
+                                        oninput: move |event| if let Ok(size) = event.value().parse() { ui.settings(|s| s.lyrics_size = size); }
+                                    }
                                 }
                             }
                             if player.settings.extensions.lyrics_style == LyricsStyle::Spicy {
-                                h3 { "Spicy Lyrics" }
-                                SpicyOptions {}
+                                Group { title: "Spicy Lyrics", SpicyOptions {} }
                             }
                         },
                         Category::Connections => rsx! { Connections {} },
@@ -320,60 +337,95 @@ fn ExtensionButton(name: &'static str, active: bool, activate: EventHandler<Mous
     }
 }
 
+/// A titled card of setting rows, with an optional note under it.
 #[component]
-fn SettingRow(label: &'static str, children: Element) -> Element {
-    rsx! { div { class: "setting-row", span { "{label}" } {children} } }
+fn Group(title: &'static str, #[props(into)] note: Option<String>, children: Element) -> Element {
+    rsx! {
+        section { class: "setting-group",
+            h3 { class: "group-title", "{title}" }
+            div { class: "group-card", {children} }
+            if let Some(note) = note { p { class: "group-note", "{note}" } }
+        }
+    }
 }
 
 #[component]
-fn Switch(label: &'static str, checked: bool, change: EventHandler<bool>) -> Element {
+fn SettingText(label: String, hint: Option<String>) -> Element {
     rsx! {
-        label { class: "setting-row", "{label}",
+        span { class: "setting-text",
+            span { class: "setting-label", "{label}" }
+            if let Some(hint) = hint { small { class: "setting-hint", "{hint}" } }
+        }
+    }
+}
+
+#[component]
+fn SettingRow(#[props(into)] label: String, #[props(into)] hint: Option<String>, children: Element) -> Element {
+    rsx! {
+        div { class: "setting-row",
+            SettingText { label, hint }
+            div { class: "setting-control", {children} }
+        }
+    }
+}
+
+#[component]
+fn Switch(label: &'static str, #[props(into)] hint: Option<String>, checked: bool, change: EventHandler<bool>) -> Element {
+    rsx! {
+        label { class: "setting-row",
+            SettingText { label, hint }
             input { class: "switch", r#type: "checkbox", role: "switch", checked,
                 onchange: move |event| change.call(event.checked()),
             }
         }
     }
 }
+
 #[component]
 fn AudioSettings() -> Element {
     let ui = use_context::<Ui>();
     let _ = ui.structure.read();
     let player = ui.player.peek();
     let supports_aac = !matches!(player.connection, Connection::Ready { aac: false, .. });
+    let volume = player.effective_volume();
     rsx! {
-        SettingRow { label: "Громкость",
-            input { r#type: "range", min: "0", max: "100", value: "{player.effective_volume()}", "aria-label": "Громкость",
-                oninput: move |event| if let Ok(volume) = event.value().parse() {
-                    let mut state = ui.player;
-                    state.write().set_volume(volume);
-                    ui.changed(false);
-                },
-            }
-        }
-        SettingRow { label: "Качество",
-            select { "aria-label": "Качество", value: player.settings.quality.wire(),
-                onchange: move |event| if let Some(quality) = Quality::ALL.into_iter().find(|q| q.wire() == event.value()) {
-                    ui.settings(|s| s.quality = quality);
-                },
-                for quality in Quality::ALL {
-                    option { value: quality.wire(), disabled: quality == Quality::Aac && !supports_aac, "{quality.label()}" }
+        Group { title: "Звук",
+            SettingRow { label: "Громкость",
+                span { class: "setting-value", "{volume:.0}" }
+                input { r#type: "range", min: "0", max: "100", value: "{volume}", "aria-label": "Громкость",
+                    oninput: move |event| if let Ok(volume) = event.value().parse() {
+                        let mut state = ui.player;
+                        state.write().set_volume(volume);
+                        ui.changed(false);
+                    },
                 }
             }
         }
-        p { class: "subtle", "Качество применяется при следующем запуске или перемотке." }
-        button { class: "button", disabled: !matches!(player.state.status, Playback::Playing | Playback::Paused),
-            onclick: move |_| ui.update(|p| p.seek_to(p.position())), "Применить к текущему треку" }
-        label { class: "setting-row", "Подготовка воспроизведения в фоне",
-            input { class: "switch", r#type: "checkbox", role: "switch", checked: player.settings.prewarm,
-                onchange: move |event| {
-                    let enabled = event.checked();
-                    ui.update(|p| {
-                        p.settings.prewarm = enabled;
-                        p.changed();
-                        p.send(Command::Prewarm(enabled));
-                    });
-                },
+        Group { title: "Качество", note: "Качество применяется со следующего трека или после перемотки.",
+            SettingRow { label: "Качество потока",
+                select { "aria-label": "Качество", value: player.settings.quality.wire(),
+                    onchange: move |event| if let Some(quality) = Quality::ALL.into_iter().find(|q| q.wire() == event.value()) {
+                        ui.settings(|s| s.quality = quality);
+                    },
+                    for quality in Quality::ALL {
+                        option { value: quality.wire(), disabled: quality == Quality::Aac && !supports_aac, "{quality.label()}" }
+                    }
+                }
+            }
+            if matches!(player.state.status, Playback::Playing | Playback::Paused) {
+                div { class: "group-actions",
+                    button { class: "button", onclick: move |_| ui.update(|p| p.seek_to(p.position())), "Применить к текущему треку" }
+                }
+            }
+        }
+        Group { title: "Быстродействие",
+            Switch { label: "Подготовка воспроизведения в фоне", hint: "Ядро запускается заранее, и первый трек начинает играть быстрее.",
+                checked: player.settings.prewarm,
+                change: move |enabled| ui.update(|p| {
+                    p.settings.prewarm = enabled;
+                    p.changed();
+                    p.send(Command::Prewarm(enabled));
+                }),
             }
         }
     }
@@ -392,78 +444,72 @@ fn Connections() -> Element {
     let player = ui.player.peek();
     let connecting = matches!(player.connection, Connection::Connecting(_));
     let embedded_auth = match player.connection {
-        Connection::Ready { embedded_auth, .. } | Connection::SignedOut { embedded_auth } => {
-            embedded_auth
-        }
+        Connection::Ready { embedded_auth, .. } | Connection::SignedOut { embedded_auth } => embedded_auth,
         _ => false,
     };
     let account_region = match &player.connection {
-        Connection::Ready {
-            store: Some(store), ..
-        } => player
+        Connection::Ready { store: Some(store), .. } => player
             .stores
             .iter()
             .find(|item| item.id == *store)
             .map_or(store.as_str(), |item| item.name.as_str()),
         _ => "",
     };
+    let login_note = (!embedded_auth && matches!(player.connection, Connection::SignedOut { .. } | Connection::Ready { .. }))
+        .then_some("Вход внутри приложения доступен с ядром из сборки Juniper Music.");
+    let youtube_note = if player.settings.youtube_key.is_empty() {
+        "Без ключа клипы ищутся на YouTube в браузере. С ключом приложение само находит официальный клип и показывает его в отдельном окне."
+    } else {
+        "Ключ хранится в настройках на этом компьютере и отправляется только в YouTube Data API."
+    };
+    let discord_invalid = player.settings.discord_enabled && !crate::discord::valid_application_id(player.settings.discord_id.trim());
     rsx! {
-        h3 { "Apple Music" }
-        if connecting {
-            super::controls::Loading { label: player.connection_message(), inline: true }
-        } else {
-            p { class: "subtle", "{player.connection_message()}" }
+        Group { title: "Apple Music", note: login_note.map(String::from),
+            div { class: "setting-row",
+                SettingText {
+                    label: player.connection_message().to_string(),
+                    hint: (!account_region.is_empty()).then(|| format!("Регион аккаунта · {account_region}")),
+                }
+                if connecting { super::controls::Loading { label: "", inline: true } }
+            }
+            SettingRow { label: "Регион обзора", hint: player.stores_error.map(|error| error.message().to_string()),
+                select { "aria-label": "Регион обзора", value: "{player.settings.region}", disabled: player.stores.is_empty(),
+                    onchange: move |event| ui.update(|p| {
+                        p.settings.region = event.value();
+                        p.changed();
+                        p.refresh();
+                    }),
+                    option { value: "", "По региону аккаунта" }
+                    for store in &player.stores {
+                        option { key: "{store.id}", value: "{store.id}", "{store.name}" }
+                    }
+                }
+            }
+            div { class: "group-actions",
+                if embedded_auth {
+                    button { class: "button primary", onclick: move |_| ui.update(begin_login), "Войти в Apple Music" }
+                }
+                button { class: "button", disabled: connecting, onclick: move |_| ui.update(Player::reconnect), "Переподключить" }
+            }
         }
-        if !account_region.is_empty() { p { class: "subtle", "Регион аккаунта · {account_region}" } }
-        div { class: "action-row",
-            button { class: "button primary", disabled: !embedded_auth,
-                onclick: move |_| ui.update(begin_login), "Войти в Apple Music" }
-            button { class: "button", disabled: connecting,
-                onclick: move |_| ui.update(Player::reconnect), "Переподключить" }
-        }
-        if !embedded_auth && matches!(player.connection, Connection::SignedOut { .. } | Connection::Ready { .. }) {
-            p { class: "subtle", "Для входа внутри приложения требуется ядро из сборки Juniper Music." }
-        }
-        SettingRow { label: "Регион обзора",
-            select { "aria-label": "Регион обзора", value: "{player.settings.region}", disabled: player.stores.is_empty(),
-                onchange: move |event| ui.update(|p| {
-                    p.settings.region = event.value();
-                    p.changed();
-                    p.refresh();
-                }),
-                option { value: "", "По региону аккаунта" }
-                for store in &player.stores {
-                    option { key: "{store.id}", value: "{store.id}", "{store.name}" }
+        Group { title: "YouTube", note: youtube_note,
+            SettingRow { label: "Ключ YouTube Data API",
+                input { r#type: "password", autocomplete: "off", spellcheck: "false", "aria-label": "Ключ YouTube Data API",
+                    placeholder: "Не задан", value: "{player.settings.youtube_key}",
+                    onkeydown: move |event| event.stop_propagation(),
+                    oninput: move |event| ui.settings(|s| s.youtube_key = event.value().trim().to_owned()),
                 }
             }
         }
-        if let Some(error) = player.stores_error { p { class: "subtle", "{error.message()}" } }
-        h3 { "YouTube" }
-        SettingRow { label: "Ключ YouTube Data API",
-            input { r#type: "password", autocomplete: "off", spellcheck: "false", "aria-label": "Ключ YouTube Data API",
-                placeholder: "Не задан", value: "{player.settings.youtube_key}",
-                onkeydown: move |event| event.stop_propagation(),
-                oninput: move |event| ui.settings(|s| s.youtube_key = event.value().trim().to_owned()),
-            }
-        }
-        p { class: "subtle",
-            if player.settings.youtube_key.is_empty() {
-                "Без ключа клипы ищутся на YouTube в браузере. С ключом приложение само находит официальный клип."
-            } else {
-                "Ключ хранится в настройках на этом компьютере и отправляется только в YouTube Data API."
-            }
-        }
-        h3 { "Discord" }
-        Switch { label: "Показывать трек в Discord", checked: player.settings.discord_enabled, change: move |checked| ui.settings(|s| s.discord_enabled = checked) }
-        if player.settings.discord_enabled {
-            SettingRow { label: "Application ID",
-                input { r#type: "text", maxlength: "20", inputmode: "numeric", "aria-label": "Discord Application ID",
-                    value: "{player.settings.discord_id}", onkeydown: move |event| event.stop_propagation(),
-                    oninput: move |event| ui.settings(|s| s.discord_id = event.value()),
+        Group { title: "Discord", note: discord_invalid.then(|| "Укажите ID приложения Discord.".to_owned()),
+            Switch { label: "Показывать трек в Discord", checked: player.settings.discord_enabled, change: move |checked| ui.settings(|s| s.discord_enabled = checked) }
+            if player.settings.discord_enabled {
+                SettingRow { label: "Application ID",
+                    input { r#type: "text", maxlength: "20", inputmode: "numeric", "aria-label": "Discord Application ID",
+                        value: "{player.settings.discord_id}", onkeydown: move |event| event.stop_propagation(),
+                        oninput: move |event| ui.settings(|s| s.discord_id = event.value()),
+                    }
                 }
-            }
-            if !crate::discord::valid_application_id(player.settings.discord_id.trim()) {
-                p { class: "subtle", "Укажите ID приложения Discord." }
             }
         }
     }
