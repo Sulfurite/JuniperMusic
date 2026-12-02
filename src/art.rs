@@ -187,6 +187,29 @@ pub async fn worker(mut requests: tokio::sync::mpsc::Receiver<Key>, events: crat
     }
 }
 
+/// The artwork's dominant colour, weighted toward saturated pixels.
+///
+/// Samples a 20×20 thumbnail; each opaque pixel counts `12 + max - min` times, so
+/// vivid colours lead and greyscale art still yields its average tone.
+#[cfg(feature = "dioxus-app")]
+pub(crate) fn cover_tone(bytes: &[u8]) -> Option<[u8; 3]> {
+    let image = image::load_from_memory(bytes).ok()?.thumbnail_exact(20, 20).into_rgba8();
+    let mut sum = [0_u64; 3];
+    let mut weight = 0_u64;
+    for pixel in image.pixels() {
+        let [r, g, b, a] = pixel.0.map(u64::from);
+        if a < 128 {
+            continue;
+        }
+        let w = 12 + r.max(g).max(b) - r.min(g).min(b);
+        for (total, value) in sum.iter_mut().zip([r, g, b]) {
+            *total += value * w;
+        }
+        weight += w;
+    }
+    (weight > 0).then(|| sum.map(|value| ((value + weight / 2) / weight) as u8))
+}
+
 #[cfg(feature = "dioxus-app")]
 pub(crate) async fn browser_bytes(client: &reqwest::Client, key: &Key) -> Option<Vec<u8>> {
     let url = artwork_url(&key.template, key.pixels)?;
@@ -208,4 +231,29 @@ pub(crate) async fn browser_bytes(client: &reqwest::Client, key: &Key) -> Option
         let _ = write_image(&path, &bytes);
         Some(bytes)
     }).await.ok()?
+}
+
+#[cfg(all(test, feature = "dioxus-app"))]
+mod tone_tests {
+    use super::cover_tone;
+    use image::{ImageFormat, Rgba, RgbaImage};
+    use std::io::Cursor;
+
+    fn png(pixel: impl Fn(u32) -> [u8; 4]) -> Vec<u8> {
+        let image = RgbaImage::from_fn(40, 40, |x, _| Rgba(pixel(x)));
+        let mut bytes = Vec::new();
+        image.write_to(&mut Cursor::new(&mut bytes), ImageFormat::Png).unwrap();
+        bytes
+    }
+
+    #[test]
+    fn saturated_half_outweighs_grey_half() {
+        let tone = cover_tone(&png(|x| if x < 20 { [220, 30, 30, 255] } else { [128, 128, 128, 255] })).unwrap();
+        assert!(tone[0] > 170 && tone[1] < 70, "{tone:?}");
+    }
+
+    #[test]
+    fn transparent_art_has_no_tone() {
+        assert_eq!(cover_tone(&png(|_| [255, 0, 0, 0])), None);
+    }
 }

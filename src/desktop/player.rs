@@ -176,6 +176,9 @@ pub(super) struct Player {
     pub(super) logged_playback: Option<u64>,
     pub(super) state: State,
     pub(super) synced: Instant,
+    /// Dominant colour of the current artwork, keyed by its template.
+    pub(super) cover_tone: Option<(String, [u8; 3])>,
+    tone_requested: Option<String>,
     pub(super) seek: Option<f64>,
     deferred_lyric_seek: Option<u64>,
     pub(super) artist_info: bool,
@@ -266,6 +269,21 @@ impl Player {
             page_query: None,
             collection_request: 0,
             pending_collection: None,
+            cover_tone: None,
+            tone_requested: None,
+        }
+    }
+
+    /// Requests the current artwork's colour once per artwork.
+    pub(super) fn refresh_cover_tone(&mut self) {
+        let template = self.settings.queue.current.as_ref().and_then(|track| track.art.clone());
+        if template == self.tone_requested {
+            return;
+        }
+        self.tone_requested.clone_from(&template);
+        match template {
+            Some(template) => self.send(Command::CoverTone(template)),
+            None => self.cover_tone = None,
         }
     }
 
@@ -431,6 +449,9 @@ impl Player {
                 self.deferred_lyric_seek = None;
                 self.state.status = Playback::Error;
                 self.notice(message);
+            }
+            Event::CoverTone(template, tone) if self.tone_requested.as_ref() == Some(&template) => {
+                self.cover_tone = tone.map(|tone| (template, tone));
             }
             Event::Favorite(result) => {
                 self.favorite_pending = false;
@@ -856,6 +877,7 @@ impl Player {
         };
         self.seek = None;
         self.synced = Instant::now();
+        self.refresh_cover_tone();
         if self.lyrics_open {
             self.refresh_lyrics();
         }

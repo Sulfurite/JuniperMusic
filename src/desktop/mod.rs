@@ -104,6 +104,7 @@ fn App() -> Element {
         let mut player = Player::from_settings(settings, file, engine);
         if player.engine.is_some() {
             player.reconnect();
+            player.refresh_cover_tone();
         }
         CopyValue::new(player)
     });
@@ -202,7 +203,8 @@ fn App() -> Element {
     let mini = settings.mini;
     let lyric_stage = !mini && player.lyrics_stage && settings.extensions.lyric_stage;
     let theme_tokens = themes::tokens(settings.palette);
-    let css = format!("--rail-width:{width}px;--user-accent:rgb({r} {g} {b});{theme_tokens}");
+    let cover_tone = player.cover_tone.as_ref().map_or_else(String::new, |(_, [r, g, b])| format!("--cover-tone:rgb({r} {g} {b});"));
+    let css = format!("--rail-width:{width}px;--user-accent:rgb({r} {g} {b});{cover_tone}{theme_tokens}");
     rsx! {
         div {
             id: "juniper",
