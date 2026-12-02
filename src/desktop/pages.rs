@@ -1447,44 +1447,16 @@ fn LyricsPanel(#[props(default)] stage: bool) -> Element {
                 Some(Ok(lyrics)) => match lyrics.as_ref() {
                     Lyrics::Plain(text) => rsx! { p { class: "plain-lyrics", style: "font-size:{size}px", "{text}" } },
                     Lyrics::Instrumental => rsx! { p { class: "empty", "Инструментальный трек" } },
-                    Lyrics::Timed(lines) => rsx! {
-                      LyricsClock { key: "{version}" }
-                      div { class: "lyric-text", style: "--lyric-size:{size}px",
-                        "data-hide-past": (stage && spicy && options.minimal).to_string(),
-                        for (index, line) in lines.iter().enumerate() {
-                            if line.text.is_empty() {
-                                div { key: "{index}", class: "lyric-break", "data-start": "{line.time}",
-                                    span { class: "lyric-instrumental", "aria-label": "Музыкальное вступление", "• • •" }
-                                }
-                            } else {
-                                button { key: "{index}", class: "lyric-line",
-                                    "data-start": "{line.time}",
-                                    "data-end": line.end.map(|time| time.to_string()),
-                                    disabled: !seekable,
-                                    onclick: {
-                                        let position = line.time.saturating_add_signed(-offset);
-                                        move |_| ui.transport(|p| p.seek_from_lyrics(position))
-                                    },
-                                    if !line.words.is_empty() {
-                                        {lyric_words(&line.words)}
-                                    } else {
-                                        "{line.text}"
-                                    }
-                                    if spicy && !line.background.is_empty() {
-                                        span { class: "lyric-secondary lyric-background",
-                                            {lyric_words(&line.background)}
-                                        }
-                                    }
-                                    if spicy && options.romanization && let Some(text) = &line.romanized {
-                                        span { class: "lyric-secondary", "{text}" }
-                                    }
-                                    if spicy && options.translation && let Some(text) = &line.translated {
-                                        span { class: "lyric-secondary", "{text}" }
-                                    }
-                                }
-                            }
+                    Lyrics::Timed(_) => rsx! {
+                        super::lyric_sync::TimedLines { key: "{version}",
+                            lyrics: super::lyric_sync::SharedLyrics(lyrics.clone()),
+                            size, hide_past: stage && spicy && options.minimal,
+                            options: super::lyric_sync::LineOptions {
+                                seekable, spicy, offset,
+                                romanization: options.romanization,
+                                translation: options.translation,
+                            },
                         }
-                      }
                     },
                 },
             }
@@ -1493,29 +1465,3 @@ fn LyricsPanel(#[props(default)] stage: bool) -> Element {
     }
 }
 
-#[component]
-fn LyricsClock() -> Element {
-    let ui = use_context::<Ui>();
-    let _ = ui.playback.read();
-    let player = ui.player.peek();
-    let position = player.position().saturating_add_signed(i64::from(player.settings.lyrics_offset_ms));
-    let running = player.state.status == Playback::Playing;
-    rsx! {
-        span { class: "lyric-clock", hidden: true, "data-position": "{position}",
-            "data-running": running.to_string(),
-            "data-follow": (player.settings.lyrics_follow && matches!(player.state.status, Playback::Playing | Playback::Paused)).to_string() }
-    }
-}
-
-fn lyric_words(words: &[crate::lyrics::Word]) -> Element {
-    rsx! {
-        for (index, word) in words.iter().enumerate() {
-            {
-                let end = word.end.or_else(|| words.get(index + 1).map(|next| next.time)).unwrap_or(word.time);
-                rsx! {
-                    span { key: "{index}", class: "lyric-word", "data-start": "{word.time}", "data-end": "{end}", "{word.text}" }
-                }
-            }
-        }
-    }
-}
