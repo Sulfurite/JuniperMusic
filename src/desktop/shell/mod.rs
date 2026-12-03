@@ -71,3 +71,34 @@ pub(super) fn system_animations_enabled() -> bool {
     #[cfg(not(windows))]
     true
 }
+
+/// Key of one element in a layout dump: the tag and its sorted classes. Both renderers
+/// build the same tree from the same RSX, so equal paths name the same element.
+pub(super) fn layout_key(tag: &str, class: &str) -> String {
+    let mut classes = class.split_whitespace().collect::<Vec<_>>();
+    classes.sort_unstable();
+    if classes.is_empty() { tag.to_owned() } else { format!("{tag}.{}", classes.join(".")) }
+}
+
+/// The WebView half of the layout dump, the same format as `native::layout_dump`.
+#[cfg(feature = "dioxus-ui")]
+pub(super) const LAYOUT_DUMP_SCRIPT: &str = r#"
+const key = el => {
+  const classes = [...el.classList].sort().join('.');
+  return el.tagName.toLowerCase() + (classes ? '.' + classes : '');
+};
+const out = [];
+const walk = (el, path) => {
+  const own = key(el);
+  let index = 0;
+  for (let s = el.previousElementSibling; s; s = s.previousElementSibling) if (key(s) === own) index++;
+  const here = `${path}/${own}#${index}`;
+  const r = el.getBoundingClientRect();
+  if (r.width > 0 && r.height > 0) out.push([here, r.x.toFixed(1), r.y.toFixed(1), r.width.toFixed(1), r.height.toFixed(1)].join('	'));
+  if (el.tagName.toLowerCase() !== 'svg') for (const child of el.children) walk(child, here);
+};
+walk(document.getElementById('juniper'), '');
+return out.join('
+') + '
+';
+"#;

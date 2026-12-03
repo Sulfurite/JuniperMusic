@@ -45,6 +45,15 @@ pub(in crate::desktop) fn use_window_events(mut handler: impl FnMut(WindowEvent)
 }
 
 impl Window {
+    /// Writes every element box under `#juniper` to `path` (see `super::layout_key`).
+    pub(in crate::desktop) fn dump_layout(&self, path: std::path::PathBuf) {
+        spawn(async move {
+            if let Ok(dump) = document::eval(super::LAYOUT_DUMP_SCRIPT).join::<String>().await {
+                let _ = std::fs::write(path, dump);
+            }
+        });
+    }
+
     pub(in crate::desktop) fn drag(&self) {
         self.0.drag();
     }

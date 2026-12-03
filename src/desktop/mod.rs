@@ -254,6 +254,10 @@ fn App() -> Element {
         #[cfg(feature = "blitz-ui")]
         match event {
             shell::WindowEvent::Shortcut { key, modifiers } => {
+                if key == Key::F9 {
+                    dump_layout();
+                    return;
+                }
                 controls::native_shortcut(ui, key, modifiers);
                 return;
             }
@@ -380,7 +384,21 @@ fn App() -> Element {
     }
 }
 
+/// F9 writes this renderer's layout for a WebView/Blitz comparison (scripts/layout-diff.py),
+/// only when JUNIPER_LAYOUT_DUMP names a folder.
+fn dump_layout() -> bool {
+    let Some(folder) = std::env::var_os("JUNIPER_LAYOUT_DUMP") else {
+        return false;
+    };
+    let name = if cfg!(feature = "blitz-ui") { "native.tsv" } else { "webview.tsv" };
+    shell::window().dump_layout(std::path::Path::new(&folder).join(name));
+    true
+}
+
 fn root_key(event: KeyboardEvent, ui: Ui) {
+    if event.key() == Key::F9 && dump_layout() {
+        return;
+    }
     #[cfg(not(feature = "blitz-ui"))]
     controls::shortcut(event, ui);
     #[cfg(feature = "blitz-ui")]

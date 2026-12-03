@@ -195,6 +195,11 @@ impl Window {
         self.send(Action::Focus(id.into()));
     }
 
+    /// Writes every element box under `#juniper` to `path` (see `super::layout_key`).
+    pub(in crate::desktop) fn dump_layout(&self, path: std::path::PathBuf) {
+        self.send(Action::DumpLayout(path));
+    }
+
     fn send(&self, action: Action) {
         let _ = self
             .proxy
@@ -215,6 +220,7 @@ enum Action {
         smooth: bool,
     },
     Focus(String),
+    DumpLayout(std::path::PathBuf),
 }
 
 struct WindowAction {
@@ -365,6 +371,10 @@ impl Launcher {
                 if let Some(sender) = sender.lock().unwrap().take() {
                     let _ = sender.send(result);
                 }
+            }
+            Action::DumpLayout(path) => {
+                doc.resolve(animation_time);
+                let _ = std::fs::write(path, layout_dump(doc));
             }
             Action::Focus(id) => {
                 if let Some(node) = doc.get_element_by_id(id) {
@@ -683,7 +693,11 @@ fn resize_edge((x, y): (f32, f32), [width, height]: [f32; 2]) -> Option<ResizeDi
 }
 
 fn rect_by_id(doc: &BaseDocument, id: &str) -> Option<ElementRect> {
-    let node = doc.get_node(doc.get_element_by_id(id)?)?;
+    rect_of(doc, doc.get_element_by_id(id)?)
+}
+
+fn rect_of(doc: &BaseDocument, node_id: usize) -> Option<ElementRect> {
+    let node = doc.get_node(node_id)?;
     let size = node.final_layout.size;
     if size.width <= 0.0 || size.height <= 0.0 {
         return None;
@@ -696,6 +710,42 @@ fn rect_by_id(doc: &BaseDocument, id: &str) -> Option<ElementRect> {
         width: size.width.into(),
         height: size.height.into(),
     })
+}
+
+/// One line per element box, keyed like the WebView dump (`super::LAYOUT_DUMP_SCRIPT`).
+fn layout_dump(doc: &BaseDocument) -> String {
+    fn walk(doc: &BaseDocument, node_id: usize, path: &str, out: &mut String) {
+        let Some(node) = doc.get_node(node_id) else { return };
+        let Some(element) = node.element_data() else { return };
+        let key = |element: &blitz_dom::node::ElementData| {
+            super::layout_key(&element.name.local, element.attr(blitz_dom::local_name!("class")).unwrap_or(""))
+        };
+        let own = key(element);
+        let parent = node.parent.and_then(|parent| doc.get_node(parent));
+        let index = parent.map_or(0, |parent| {
+            parent
+                .children
+                .iter()
+                .take_while(|&&child| child != node_id)
+                .filter(|&&child| doc.get_node(child).and_then(|child| child.element_data()).is_some_and(|other| key(other) == own))
+                .count()
+        });
+        let path = format!("{path}/{own}#{index}");
+        if let Some(rect) = rect_of(doc, node_id) {
+            use std::fmt::Write as _;
+            let _ = writeln!(out, "{path}	{:.1}	{:.1}	{:.1}	{:.1}", rect.x, rect.y, rect.width, rect.height);
+        }
+        if &*element.name.local != "svg" {
+            for &child in &node.children {
+                walk(doc, child, &path, out);
+            }
+        }
+    }
+    let mut out = String::new();
+    if let Some(root) = doc.get_element_by_id("juniper") {
+        walk(doc, root, "", &mut out);
+    }
+    out
 }
 
 fn center_target(doc: &BaseDocument, container: &str, target: &str) -> Option<(usize, f64, f64)> {
@@ -780,6 +830,7 @@ fn shortcut(
             Key::Character(value)
         }
         WinitKey::Named(NamedKey::Escape) if mods.is_empty() && !text_input => Key::Escape,
+        WinitKey::Named(NamedKey::F9) if mods.is_empty() => Key::F9,
         _ => return None,
     };
     let mut modifiers = Modifiers::empty();
