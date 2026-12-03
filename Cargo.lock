@@ -213,8 +213,6 @@ dependencies = [
 [[package]]
 name = "anyrender_vello"
 version = "0.6.2"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "6dd9574a872584fa9c7be06ed8be1c4875aeae37e74a567597125f3ec4579bd3"
 dependencies = [
  "anyrender",
  "debug_timer",
@@ -656,8 +654,6 @@ checksum = "6099cdc01846bc367c4e7dd630dc5966dccf36b652fae7a74e17b640411a91b2"
 [[package]]
 name = "blitz-dom"
 version = "0.2.4"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "c81d0f520bad6798a54cc4360bcabd245dc0aba2ce5917217d1d82ac5ee6bfed"
 dependencies = [
  "accesskit",
  "app_units",
@@ -3906,10 +3902,16 @@ name = "juniper-music"
 version = "0.1.0"
 dependencies = [
  "arboard",
+ "blitz-dom",
+ "blitz-shell",
+ "blitz-traits",
  "dioxus",
+ "dioxus-history",
  "eframe",
  "egui",
  "image",
+ "parley",
+ "pollster 0.4.0",
  "quick-xml 0.41.0",
  "rand 0.9.5",
  "reqwest",
@@ -3920,8 +3922,12 @@ dependencies = [
  "tempfile",
  "time",
  "tokio",
+ "unicode-segmentation",
+ "vello",
  "webbrowser",
+ "wgpu 26.0.1",
  "windows 0.62.2",
+ "winit",
  "winresource",
  "wry",
  "zeroize",
