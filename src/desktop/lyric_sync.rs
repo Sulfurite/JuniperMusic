@@ -1,77 +1,143 @@
-//! Timed lyrics: line and word highlighting and follow-scrolling, driven by the
-//! player's position. Replaces lyrics-timing.js.
-//!
-//! One task samples the position while the lyrics are on screen. Only the
-//! singing line subscribes to the position; every other line re-renders only
-//! when its own past/near/active state changes.
+//! Playback-clock driven lyric rows shared by the desktop renderers.
 
-use super::{Ui, player::Player};
+mod animation;
+#[cfg(feature = "blitz-ui")]
+mod background;
+#[cfg(feature = "blitz-ui")]
+mod gpu;
+mod preferences;
+
+use super::Ui;
 use crate::{
-    lyrics::{Line, Lyrics, Word},
-    model::Playback,
+    lyrics::{Line, Lyrics, LyricsContent, Word},
+    model::{LyricsRenderer, LyricsRomanization, Playback},
 };
+use animation::{Cue, Frame, Motion, dot, letters};
 use dioxus::prelude::*;
 use std::{
+    cell::{Cell, RefCell},
     rc::Rc,
     sync::Arc,
     time::{Duration, Instant},
 };
 
-/// Frame interval for the word sweep while music plays.
-const FRAME: Duration = Duration::from_millis(16);
-/// Polling interval while paused, to notice resume and seeks.
-const IDLE: Duration = Duration::from_millis(200);
-/// Manual scrolling pauses follow-scrolling for this long.
-const MANUAL_SCROLL_HOLD: Duration = Duration::from_millis(4500);
+pub(in crate::desktop) use preferences::LyricsPresentationOptions;
+pub(super) use preferences::{Attribution, LyricsBackdrop, TrackOffset, static_lyrics};
 
-/// Which line has started last and whether it is still being sung.
+const IDLE: Duration = Duration::from_millis(100);
+const MANUAL_SCROLL_HOLD: Duration = Duration::from_millis(4500);
+const SETTLE_MILLIS: u64 = 550;
+pub(super) const SCROLL_ID: &str = "juniper-lyric-scroll";
+
+#[cfg(feature = "blitz-ui")]
+fn checked_gpu<T>(device: &wgpu::Device, paint: impl FnOnce() -> T) -> Option<T> {
+    device.push_error_scope(wgpu::ErrorFilter::OutOfMemory);
+    device.push_error_scope(wgpu::ErrorFilter::Internal);
+    device.push_error_scope(wgpu::ErrorFilter::Validation);
+    let result = paint();
+    let errors = [
+        pollster::block_on(device.pop_error_scope()),
+        pollster::block_on(device.pop_error_scope()),
+        pollster::block_on(device.pop_error_scope()),
+    ];
+    if let Some(error) = errors.into_iter().flatten().next() {
+        eprintln!("Juniper Lyrics GPU: {error}");
+        return None;
+    }
+    Some(result)
+}
+
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub(super) struct Cursor {
+struct Cursor {
     started: Option<usize>,
     singing: Option<usize>,
 }
 
 impl Cursor {
-    /// Finds the cursor for `position` in lines sorted by start time.
-    pub(super) fn at(lines: &[Line], position: u64) -> Self {
-        let started = lines.partition_point(|line| line.time <= position).checked_sub(1);
-        let singing = started.filter(|&index| lines[index].end.is_none_or(|end| position < end));
+    fn at(entries: &[Entry], position: u64) -> Self {
+        let started = entries
+            .partition_point(|entry| entry.start <= position)
+            .checked_sub(1);
+        let singing = started.filter(|&index| position < entries[index].end);
         Self { started, singing }
     }
 
-    fn line(self, index: usize) -> LineState {
-        let past = self.started.is_some_and(|started| index < started || (index == started && self.singing.is_none()));
-        let near = self.started.is_none_or(|started| started.abs_diff(index) <= 1);
-        LineState { past, near, active: self.singing == Some(index) }
+    fn line(self, entries: &[Entry], index: usize, position: u64) -> LineState {
+        let entry = entries[index];
+        let active = entry.start <= position && position < entry.end;
+        let past = !active && entry.end <= position;
+        let settling = past && entry.line.is_some() && position - entry.end < SETTLE_MILLIS;
+        let distance = self
+            .started
+            .map_or(index.min(6), |started| started.abs_diff(index).min(6));
+        LineState {
+            active,
+            past,
+            settling,
+            distance,
+        }
     }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 struct LineState {
-    past: bool,
-    near: bool,
     active: bool,
+    past: bool,
+    settling: bool,
+    distance: usize,
 }
 
-/// How a word inside the singing line is drawn at `position`.
-fn word_state(word: &Word, end: u64, position: u64) -> (&'static str, Option<f64>) {
-    if position < word.time {
-        ("waiting", None)
-    } else if position >= end {
-        ("sung", None)
-    } else {
-        // The sweep runs from -20 % to 100 % like Spicy Lyrics' LyricsAnimator.
-        let span = end.saturating_sub(word.time).max(1) as f64;
-        ("singing", Some(-20.0 + 120.0 * (position - word.time) as f64 / span))
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct Entry {
+    start: u64,
+    end: u64,
+    line: Option<usize>,
+}
+
+impl Entry {
+    fn collect(
+        lines: &[Line],
+        duration: u64,
+        synthesize_interludes: bool,
+        minimal: bool,
+    ) -> Vec<Self> {
+        let gap = if minimal { 5000 } else { 3000 };
+        let mut entries = Vec::with_capacity(lines.len());
+        let mut covered_until = 0;
+        for (index, line) in lines.iter().enumerate() {
+            if synthesize_interludes && line.time.saturating_sub(covered_until) >= gap {
+                entries.push(Self {
+                    start: covered_until,
+                    end: line.time,
+                    line: None,
+                });
+            }
+            let next = lines
+                .get(index + 1)
+                .map_or(duration.max(line.time), |line| line.time);
+            let vocal_end = line
+                .background
+                .iter()
+                .flat_map(|group| {
+                    group
+                        .end
+                        .into_iter()
+                        .chain(group.words.iter().filter_map(|word| word.end))
+                })
+                .max()
+                .unwrap_or_default();
+            let end = line.end.unwrap_or(next).max(vocal_end).max(line.time);
+            entries.push(Self {
+                start: line.time,
+                end,
+                line: Some(index).filter(|_| !line.text.is_empty()),
+            });
+            covered_until = covered_until.max(end);
+        }
+        entries
     }
 }
 
-fn word_end(words: &[Word], index: usize) -> u64 {
-    let word = &words[index];
-    word.end.or_else(|| words.get(index + 1).map(|next| next.time)).unwrap_or(word.time)
-}
-
-/// Lyrics shared by reference; equal when they are the same fetch result.
 #[derive(Clone)]
 pub(super) struct SharedLyrics(pub(super) Arc<Lyrics>);
 
@@ -83,8 +149,8 @@ impl PartialEq for SharedLyrics {
 
 impl SharedLyrics {
     fn lines(&self) -> &[Line] {
-        match self.0.as_ref() {
-            Lyrics::Timed(lines) => lines,
+        match &self.0.content {
+            LyricsContent::Timed(lines) => lines,
             _ => &[],
         }
     }
@@ -94,163 +160,544 @@ impl SharedLyrics {
 pub(super) struct LineOptions {
     pub(super) seekable: bool,
     pub(super) spicy: bool,
-    pub(super) romanization: bool,
+    pub(super) romanization: LyricsRomanization,
     pub(super) translation: bool,
-    /// Lyrics offset in milliseconds; positive shows lines earlier.
+    pub(super) renderer: LyricsRenderer,
     pub(super) offset: i64,
+    pub(super) duration: u64,
+    pub(super) animate: bool,
+    pub(super) early_scroll: bool,
+    pub(super) highlight_on_hover: bool,
+    pub(super) frame_rate: u8,
+    pub(super) font_size: f32,
 }
 
-#[derive(Clone, Copy)]
+#[derive(Clone)]
 struct Clock {
-    position: Signal<u64>,
-    cursor: Memo<Cursor>,
-    follow: Signal<bool>,
-    manual_scroll: Signal<Option<Instant>>,
-}
-
-fn lyric_position(player: &Player) -> u64 {
-    player.position().saturating_add_signed(i64::from(player.settings.lyrics_offset_ms))
-}
-
-/// Timed lines with live highlighting. Mount inside the scrolling `.lyric-scroll`.
-#[component]
-pub(super) fn TimedLines(lyrics: SharedLyrics, size: f32, hide_past: bool, options: LineOptions) -> Element {
-    let ui = use_context::<Ui>();
-    let mut position = use_signal(|| lyric_position(&ui.player.peek()));
-    let mut follow = use_signal(|| false);
-    let manual_scroll = use_signal(|| None::<Instant>);
-    let lines = lyrics.clone();
-    let cursor = use_memo(move || Cursor::at(lines.lines(), position()));
-    use_future(move || async move {
-        loop {
-            let (now, playing, following) = {
-                let player = ui.player.peek();
-                let status = player.state.status;
-                (
-                    lyric_position(&player),
-                    status == Playback::Playing,
-                    player.settings.lyrics_follow && matches!(status, Playback::Playing | Playback::Paused),
-                )
-            };
-            if *position.peek() != now {
-                position.set(now);
-            }
-            if *follow.peek() != following {
-                follow.set(following);
-            }
-            tokio::time::sleep(if playing { FRAME } else { IDLE }).await;
-        }
-    });
-    let clock = Clock { position, cursor, follow, manual_scroll };
-    let count = lyrics.lines().len();
-    rsx! {
-        div { class: "lyric-text", style: "--lyric-size:{size}px",
-            "data-hide-past": hide_past.to_string(),
-            onwheel: move |_| { let mut held = clock.manual_scroll; held.set(Some(Instant::now())); },
-            for index in 0..count {
-                LyricLine { key: "{index}", lyrics: lyrics.clone(), index, options, clock }
-            }
-        }
-    }
+    frame: Rc<Cell<Frame>>,
+    wake: Signal<u64>,
+    row_position: Signal<u64>,
+    follow_index: Signal<Option<usize>>,
+    #[cfg(feature = "blitz-ui")]
+    manual_scroll: Signal<bool>,
 }
 
 impl PartialEq for Clock {
     fn eq(&self, other: &Self) -> bool {
-        self.position == other.position && self.cursor == other.cursor
+        self.wake == other.wake
+    }
+}
+
+fn line_id(index: usize) -> String {
+    format!("juniper-lyric-row-{index}")
+}
+
+fn mark_manual(mut deadline: Signal<Option<Instant>>) {
+    deadline.set(Some(Instant::now() + MANUAL_SCROLL_HOLD));
+}
+
+#[component]
+pub(super) fn TimedLines(
+    lyrics: SharedLyrics,
+    size: f32,
+    hide_past: bool,
+    options: LineOptions,
+) -> Element {
+    let ui = use_context::<Ui>();
+    let active_lyrics = lyrics.clone();
+    let rows = use_memo(use_reactive!(|(active_lyrics, options, hide_past)| {
+        Rc::new(Entry::collect(
+            active_lyrics.lines(),
+            options.duration,
+            options.spicy,
+            hide_past,
+        ))
+    }));
+    let boundaries = use_memo(move || {
+        let mut points = rows()
+            .iter()
+            .flat_map(|entry| [entry.start, entry.end, entry.end.saturating_add(SETTLE_MILLIS)])
+            .collect::<Vec<_>>();
+        points.sort_unstable();
+        points.dedup();
+        points
+    });
+    let frame = use_hook(|| Rc::new(Cell::new(Frame::default())));
+    let mut wake = use_signal(|| 0u64);
+    let mut row_position = use_signal(|| 0u64);
+    let mut follow_index = use_signal(|| None);
+    let mut manual_scroll = use_signal(|| false);
+    let mut manual_until = use_signal(|| None::<Instant>);
+    let mut live_options = use_signal(|| options);
+    if *live_options.peek() != options {
+        live_options.set(options);
+    }
+    #[cfg(feature = "blitz-ui")]
+    let window = super::shell::use_window();
+
+    #[cfg(feature = "blitz-ui")]
+    super::shell::use_window_events({
+        let window = window.clone();
+        move |event| {
+            if let super::shell::WindowEvent::Wheel { x, y } = event {
+                let window = window.clone();
+                spawn(async move {
+                    if let Some(rect) = window.measure(SCROLL_ID.to_owned()).await
+                        && x >= rect.x
+                        && x <= rect.x + rect.width
+                        && y >= rect.y
+                        && y <= rect.y + rect.height
+                    {
+                        mark_manual(manual_until);
+                    }
+                });
+            }
+        }
+    });
+    let clock = Clock {
+        frame: frame.clone(),
+        wake,
+        row_position,
+        follow_index,
+        #[cfg(feature = "blitz-ui")]
+        manual_scroll,
+    };
+    #[cfg(feature = "blitz-ui")]
+    let redraw_window = window.clone();
+    use_future(move || {
+        let frame = frame.clone();
+        #[cfg(feature = "blitz-ui")]
+        let window = redraw_window.clone();
+        async move {
+            let mut last_time = Instant::now();
+            let mut last_position = None;
+            let mut last_playing = false;
+            loop {
+                let options = *live_options.peek();
+                let (position, playing, following) = {
+                    let player = ui.player.peek();
+                    let status = player.state.status;
+                    (
+                        player.position().saturating_add_signed(options.offset),
+                        status == Playback::Playing,
+                        player.settings.lyrics_follow
+                            && matches!(status, Playback::Playing | Playback::Paused),
+                    )
+                };
+                let now = Instant::now();
+                let elapsed = now.duration_since(last_time);
+                let held = manual_until.peek().is_some_and(|until| now < until);
+                if *manual_scroll.peek() != held {
+                    manual_scroll.set(held);
+                }
+                let reset = last_position.is_none_or(|last: u64| {
+                    position < last || position.abs_diff(last) > elapsed.as_millis() as u64 + 225
+                });
+                let early =
+                    u64::from(options.early_scroll && options.spicy && options.animate && playing)
+                        * 250;
+                let next = (following && !held)
+                    .then(|| Cursor::at(&rows.peek(), position.saturating_add(early)).singing)
+                    .flatten();
+                if *follow_index.peek() != next {
+                    follow_index.set(next);
+                }
+                if last_position != Some(position) || playing != last_playing {
+                    frame.set(Frame {
+                        position,
+                        dt: elapsed.as_secs_f64().min(0.1),
+                        reset,
+                    });
+                    if *wake.peek() != position {
+                        wake.set(position);
+                    }
+                    let points = boundaries.peek();
+                    let previous = *row_position.peek();
+                    if points.partition_point(|&point| point <= previous)
+                        != points.partition_point(|&point| point <= position)
+                    {
+                        row_position.set(position);
+                    }
+                    #[cfg(feature = "blitz-ui")]
+                    if options.spicy && window.is_visible() {
+                        window.redraw();
+                    }
+                }
+                last_time = now;
+                last_position = Some(position);
+                tokio::time::sleep(if playing {
+                    Duration::from_millis(1000 / u64::from(options.frame_rate.clamp(24, 60)))
+                } else {
+                    IDLE
+                })
+                .await;
+                last_playing = playing;
+            }
+        }
+    });
+
+    let entries = rows();
+    let duet = options.spicy && lyrics.lines().iter().any(|line| line.opposite_aligned);
+    let follow_back = manual_scroll();
+    let renderer = match options.renderer {
+        LyricsRenderer::Spring => "spring",
+        LyricsRenderer::Bloom => "bloom",
+    };
+    rsx! {
+        div { class: "lyric-text", style: "--lyric-size:{size}px",
+            "data-hide-past": hide_past.to_string(),
+            "data-manual-scroll": follow_back.to_string(),
+            "data-duet": duet.to_string(), "data-renderer": renderer,
+            "data-highlight": options.highlight_on_hover.to_string(),
+            onwheel: move |_| mark_manual(manual_until),
+            for (index, entry) in entries.iter().copied().enumerate() {
+                LyricLine { key: "{index}", lyrics: lyrics.clone(), index, entries: entries.clone(), entry, options, clock: clock.clone() }
+            }
+        }
+        if follow_back {
+            button { class: "button lyric-follow", onclick: move |_| {
+                manual_until.set(None);
+                manual_scroll.set(false);
+            }, "К текущей строке" }
+        }
     }
 }
 
 #[component]
-fn LyricLine(lyrics: SharedLyrics, index: usize, options: LineOptions, clock: Clock) -> Element {
+fn LyricLine(
+    lyrics: SharedLyrics,
+    index: usize,
+    entries: Rc<Vec<Entry>>,
+    entry: Entry,
+    options: LineOptions,
+    clock: Clock,
+) -> Element {
     let ui = use_context::<Ui>();
-    let state = use_memo(move || clock.cursor.read().line(index));
+    let id = line_id(index);
+    #[cfg(feature = "dioxus-ui")]
     let mut element = use_signal(|| None::<Rc<MountedData>>);
-    // Centre the singing line unless the listener scrolled in the last few seconds.
+    #[cfg(feature = "blitz-ui")]
+    let window = super::shell::use_window();
+    let follow_index = clock.follow_index;
+    let follow = use_memo(move || follow_index() == Some(index));
     use_effect(move || {
-        let LineState { active, .. } = state();
-        if !active || !(clock.follow)() {
-            return;
-        }
-        let held = clock.manual_scroll.peek().is_some_and(|time| time.elapsed() < MANUAL_SCROLL_HOLD);
-        let smooth = ui.player.peek().settings.animations;
-        if let (false, Some(element)) = (held, element.peek().clone()) {
-            spawn(async move {
-                use dioxus::html::{ScrollBehavior, ScrollLogicalPosition, ScrollToOptions};
-                let _ = element
-                    .scroll_to_with_options(ScrollToOptions {
-                        behavior: if smooth { ScrollBehavior::Smooth } else { ScrollBehavior::Instant },
-                        vertical: ScrollLogicalPosition::Center,
-                        horizontal: ScrollLogicalPosition::Nearest,
-                    })
-                    .await;
-            });
+        if follow() {
+            #[cfg(feature = "blitz-ui")]
+            window.scroll_into_view(SCROLL_ID, &line_id(index), options.animate);
+            #[cfg(feature = "dioxus-ui")]
+            if let Some(element) = element() {
+                spawn(async move {
+                    use dioxus::html::{ScrollBehavior, ScrollLogicalPosition, ScrollToOptions};
+                    let _ = element
+                        .scroll_to_with_options(ScrollToOptions {
+                            behavior: if options.animate {
+                                ScrollBehavior::Smooth
+                            } else {
+                                ScrollBehavior::Instant
+                            },
+                            vertical: ScrollLogicalPosition::Center,
+                            horizontal: ScrollLogicalPosition::Nearest,
+                        })
+                        .await;
+                });
+            }
         }
     });
-    let LineState { past, near, active } = state();
-    let line = &lyrics.lines()[index];
-    let mounted = move |event: MountedEvent| element.set(Some(event.data()));
-    if line.text.is_empty() {
+    let row_position = clock.row_position;
+    let state = use_memo(use_reactive!(|(entries, index)| {
+        let position = row_position();
+        Cursor::at(&entries, position).line(&entries, index, position)
+    }));
+    let state = state();
+    let LineState {
+        past,
+        active,
+        settling,
+        distance,
+    } = state;
+    let mounted = move |_event: MountedEvent| {
+        #[cfg(feature = "dioxus-ui")]
+        element.set(Some(_event.data()));
+    };
+    let Some(line_index) = entry.line else {
         return rsx! {
-            div { class: if active { "lyric-break active" } else { "lyric-break" },
-                "data-past": past.to_string(), "data-near": near.to_string(), onmounted: mounted,
-                span { class: "lyric-instrumental", "aria-label": "Музыкальное вступление", "• • •" }
+            div { id, class: if active { "lyric-break active" } else { "lyric-break" }, onmounted: mounted,
+                if active { Interlude { entry, clock, options } }
             }
         };
-    }
-    let seek = line.time.saturating_add_signed(-options.offset);
+    };
+    let line = &lyrics.lines()[line_index];
+    let seek = entry.start.saturating_add_signed(-options.offset);
+    let class = if active {
+        "lyric-line active"
+    } else {
+        "lyric-line"
+    };
+    let blur = if options.spicy {
+        (distance as f64 * 1.25).min(6.83)
+    } else {
+        0.0
+    };
+    let bilingual = options.spicy && options.romanization != LyricsRomanization::Off;
+    let replace = bilingual
+        && options.romanization == LyricsRomanization::Replace
+        && line.romanized.is_some();
+    let top = vocal(
+        &line.text,
+        &line.words,
+        if replace {
+            line.romanized.as_deref()
+        } else {
+            None
+        },
+        Cue {
+            start: entry.start,
+            end: line.end.unwrap_or(entry.end),
+            letter: None,
+        },
+        options,
+        false,
+    );
     rsx! {
-        button { class: if active { "lyric-line active" } else { "lyric-line" },
-            "data-past": past.to_string(), "data-near": near.to_string(),
-            "aria-current": active.to_string(),
-            disabled: !options.seekable,
-            onmounted: mounted,
-            onclick: move |_| ui.transport(|p| p.seek_from_lyrics(seek)),
-            if line.words.is_empty() {
-                "{line.text}"
-            } else if active {
-                SungWords { lyrics: lyrics.clone(), index, background: false, position: clock.position }
-            } else {
-                {static_words(&line.words)}
+        div { id, class: "lyric-row", onmounted: mounted,
+            "data-past": past.to_string(), "data-active": active.to_string(),
+            "data-settling": settling.to_string(), "data-near": (distance <= 1).to_string(),
+            "data-opposite": (options.spicy && line.opposite_aligned).to_string(),
+            style: "--lyric-blur:{blur:.2}px",
+            button { class, dir: "auto",
+                "data-past": past.to_string(), "data-near": (distance <= 1).to_string(),
+                "aria-current": active.to_string(), disabled: !options.seekable,
+                onclick: move |_| ui.transport(|p| p.seek_from_lyrics(seek)),
+                Vocal { visual: top, options, clock: clock.clone(), state, opposite: line.opposite_aligned, scale: 1.0 }
+                if bilingual && options.romanization == LyricsRomanization::Under && let Some(text) = &line.romanized {
+                    span { class: "lyric-secondary",
+                        Vocal { visual: vocal(&line.text, &line.words, Some(text),
+                            Cue { start: entry.start, end: entry.end, letter: None }, options, false),
+                            options, clock: clock.clone(), state, opposite: line.opposite_aligned, scale: 0.55,
+                        }
+                    }
+                }
+                if options.spicy && options.translation && let Some(text) = &line.translated {
+                    span { class: "lyric-secondary", "{text}" }
+                }
             }
-            if options.spicy && !line.background.is_empty() {
-                span { class: "lyric-secondary lyric-background",
-                    if active {
-                        SungWords { lyrics: lyrics.clone(), index, background: true, position: clock.position }
-                    } else {
-                        {static_words(&line.background)}
+            if options.spicy {
+                for (group_index, group) in line.background.iter().enumerate() {
+                    {
+                        let start = group.time.or_else(|| group.words.first().map(|word| word.time)).unwrap_or(entry.start);
+                        let end = group.end.or_else(|| group.words.last().and_then(|word| word.end)).unwrap_or(entry.end);
+                        let romanized = (bilingual && options.romanization == LyricsRomanization::Replace).then_some(group.romanized.as_deref()).flatten();
+                        rsx! {
+                            div { key: "{group_index}", class: "lyric-bg-line", dir: "auto",
+                                Vocal { visual: vocal(&group.text, &group.words, romanized,
+                                    Cue {start, end, letter: None}, options, true),
+                                    options, clock: clock.clone(), state, opposite: line.opposite_aligned, scale: 0.75,
+                                }
+                                if bilingual && options.romanization == LyricsRomanization::Under && let Some(text) = &group.romanized {
+                                    span { class: "lyric-secondary", "{text}" }
+                                }
+                                if options.translation && let Some(text) = &group.translated {
+                                    span { class: "lyric-secondary", "{text}" }
+                                }
+                            }
+                        }
                     }
                 }
             }
-            if options.spicy && options.romanization && let Some(text) = &line.romanized {
-                span { class: "lyric-secondary", "{text}" }
-            }
-            if options.spicy && options.translation && let Some(text) = &line.translated {
-                span { class: "lyric-secondary", "{text}" }
-            }
         }
     }
 }
 
-fn static_words(words: &[Word]) -> Element {
-    rsx! {
-        for (index, word) in words.iter().enumerate() {
-            span { key: "{index}", class: "lyric-word", "{word.text}" }
-        }
-    }
+#[derive(Clone, PartialEq)]
+struct VocalText(Rc<VocalData>);
+
+#[derive(PartialEq)]
+struct VocalData {
+    text: String,
+    cue: Cue,
+    segments: Vec<Segment>,
+    line_synced: bool,
+    background: bool,
 }
 
-/// Words of the singing line; the only part of the lyrics that follows every frame.
-#[component]
-fn SungWords(lyrics: SharedLyrics, index: usize, background: bool, position: Signal<u64>) -> Element {
-    let position = position();
-    let line = &lyrics.lines()[index];
-    let words = if background { &line.background } else { &line.words };
-    rsx! {
+#[derive(Clone, PartialEq)]
+struct Segment {
+    range: std::ops::Range<usize>,
+    cue: Cue,
+}
+
+fn vocal(
+    text: &str,
+    words: &[Word],
+    romanized: Option<&str>,
+    row: Cue,
+    options: LineOptions,
+    background: bool,
+) -> VocalText {
+    let synced_romanization =
+        romanized.is_some() && words.iter().any(|word| word.romanized.is_some());
+    let mut vocal = VocalData {
+        text: String::new(),
+        cue: row,
+        segments: Vec::new(),
+        line_synced: false,
+        background,
+    };
+    let words = if romanized.is_some() && !synced_romanization {
+        &[]
+    } else {
+        words
+    };
+    if words.is_empty() {
+        vocal.text.push_str(romanized.unwrap_or(text));
+        vocal.segments.push(Segment {
+            range: 0..vocal.text.len(),
+            cue: row,
+        });
+        vocal.line_synced = true;
+    } else {
         for (index, word) in words.iter().enumerate() {
+            let end = word
+                .end
+                .or_else(|| words.get(index + 1).map(|next| next.time))
+                .unwrap_or(row.end)
+                .max(word.time);
+            let cue = Cue {
+                start: word.time,
+                end,
+                letter: None,
+            };
+            let text = if synced_romanization {
+                word.romanized.as_deref().unwrap_or(word.text.as_str())
+            } else {
+                &word.text
+            };
+            let start = vocal.text.len();
+            vocal.text.push_str(text);
+            if synced_romanization
+                && !word.romanized_part_of_word
+                && !text.ends_with(char::is_whitespace)
+                && index + 1 < words.len()
             {
-                let (state, progress) = word_state(word, word_end(words, index), position);
-                let style = progress.map(|progress| format!("--word-progress:{progress:.1}%"));
-                rsx! { span { key: "{index}", class: "lyric-word", "data-word": state, style, "{word.text}" } }
+                vocal.text.push(' ');
+            }
+            let end = vocal.text.len();
+            if let Some(graphemes) = options
+                .spicy
+                .then(|| letters(text, cue, options.renderer, background))
+                .flatten()
+            {
+                let mut from = start;
+                let count = graphemes.len();
+                for (letter, grapheme) in graphemes.into_iter().enumerate() {
+                    let to = if letter + 1 == count {
+                        end
+                    } else {
+                        from + grapheme.len()
+                    };
+                    vocal.segments.push(Segment {
+                        range: from..to,
+                        cue: cue.split(letter, count),
+                    });
+                    from = to;
+                }
+            } else {
+                vocal.segments.push(Segment {
+                    range: start..end,
+                    cue,
+                });
+            }
+        }
+    }
+    VocalText(Rc::new(vocal))
+}
+
+#[component]
+fn Vocal(
+    visual: VocalText,
+    options: LineOptions,
+    clock: Clock,
+    state: LineState,
+    opposite: bool,
+    scale: f32,
+) -> Element {
+    let live = state.active || state.settling && options.spicy;
+    #[cfg(feature = "blitz-ui")]
+    if options.spicy && scale < 0.75 {
+        return rsx! { span { class: "lyric-vocal", "{visual.0.text}" } };
+    }
+    // Every Spicy vocal stays on the same painter, so crossing a line boundary changes only its
+    // state; the painter draws straight into the window scene and Blitz skips rows out of view.
+    #[cfg(feature = "blitz-ui")]
+    if options.spicy {
+        return rsx! { gpu::NativeVocal { visual, options, clock, state, opposite, scale } };
+    }
+    let _ = (opposite, scale);
+    if !live || visual.0.line_synced && !options.spicy {
+        return rsx! { span { class: "lyric-vocal", "{visual.0.text}" } };
+    }
+    rsx! { SingingVocal { visual, options, clock } }
+}
+
+#[component]
+fn SingingVocal(visual: VocalText, options: LineOptions, clock: Clock) -> Element {
+    let _ = (clock.wake)();
+    let frame = clock.frame.get();
+    let motions = use_hook(|| Rc::new(RefCell::new(Vec::<Motion>::new())));
+    let mut motions = motions.borrow_mut();
+    motions.resize_with(visual.0.segments.len(), Motion::default);
+    let bloom = options.spicy && options.renderer == LyricsRenderer::Bloom;
+    let sweep = -50.0 + 150.0 * linear_sweep(&visual.0, frame.position);
+    rsx! {
+        span { class: "lyric-vocal", style: "--line-sweep:{sweep:.2}%",
+            for (index, segment) in visual.0.segments.iter().enumerate() {
+                {
+                    let cue = segment.cue;
+                    let sample = motions[index].sample(cue, frame, options.renderer, options.animate, visual.0.line_synced);
+                    let state = if frame.position < cue.start { "waiting" } else if frame.position >= cue.end { "sung" } else { "singing" };
+                    let sweep = sample.sweep * 100.0;
+                    let glow = sample.glow * if cue.letter.is_some() { 0.8 } else { 0.35 };
+                    let blur = 4.0 + 8.0 * sample.glow;
+                    let (scale, shift, spread) = (sample.scale, sample.lift, sample.spread);
+                    let style = options.spicy.then(|| format!("--word-progress:{sweep:.2}%;--word-shift:{shift:.4}em;--word-scale:{scale:.4};--word-spread:{spread:.4}em;--word-glow:{glow:.4};--word-blur:{blur:.3}px"));
+                    let text = &visual.0.text[segment.range.clone()];
+                    rsx! {
+                        span { key: "{index}", class: "lyric-word", "data-word": state,
+                            "data-bloom": bloom.to_string(), style, "{text}"
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+fn linear_sweep(vocal: &VocalData, position: u64) -> f64 {
+    if vocal.line_synced {
+        return vocal.cue.progress(position);
+    }
+    let len = vocal.text.len().max(1) as f64;
+    let active = vocal
+        .segments
+        .partition_point(|segment| segment.cue.start <= position);
+    let Some(segment) = active.checked_sub(1).map(|index| &vocal.segments[index]) else {
+        return 0.0;
+    };
+    let width = segment.range.len() as f64;
+    ((segment.range.start as f64 + width * segment.cue.progress(position)) / len).clamp(0.0, 1.0)
+}
+
+#[component]
+fn Interlude(entry: Entry, clock: Clock, options: LineOptions) -> Element {
+    let _ = (clock.wake)();
+    let position = clock.frame.get().position;
+    rsx! {
+        span { class: "lyric-instrumental", "aria-label": "Инструментальный фрагмент",
+            for index in 0..3 {
+                {
+                    let (scale, y, opacity) = dot(index, position, entry.start, entry.end, options.renderer, options.animate);
+                    rsx! { span { key: "{index}", "aria-hidden": "true", style: "transform:translateY({y:.4}em) scale({scale:.4});opacity:{opacity:.4}" } }
+                }
             }
         }
     }
@@ -261,38 +708,109 @@ mod tests {
     use super::*;
 
     fn line(time: u64, end: Option<u64>) -> Line {
-        Line { time, end, text: "x".into(), words: Vec::new(), background: Vec::new(), romanized: None, translated: None }
+        Line {
+            time,
+            end,
+            text: "x".into(),
+            ..Default::default()
+        }
     }
 
     #[test]
     fn cursor_tracks_started_and_singing_lines() {
-        let lines = [line(1000, Some(2000)), line(3000, None), line(5000, Some(6000))];
-        assert_eq!(Cursor::at(&lines, 500), Cursor { started: None, singing: None });
-        assert_eq!(Cursor::at(&lines, 1500), Cursor { started: Some(0), singing: Some(0) });
-        // A gap after a line with an end keeps it started but not sung.
-        assert_eq!(Cursor::at(&lines, 2500), Cursor { started: Some(0), singing: None });
-        // A line without an end is sung until the next one starts.
-        assert_eq!(Cursor::at(&lines, 4999), Cursor { started: Some(1), singing: Some(1) });
-        assert_eq!(Cursor::at(&lines, 7000), Cursor { started: Some(2), singing: None });
+        let entries = Entry::collect(
+            &[
+                line(1000, Some(2000)),
+                line(3000, None),
+                line(5000, Some(6000)),
+            ],
+            9000,
+            false,
+            false,
+        );
+        assert_eq!(
+            Cursor::at(&entries, 500),
+            Cursor {
+                started: None,
+                singing: None
+            }
+        );
+        assert_eq!(
+            Cursor::at(&entries, 1500),
+            Cursor {
+                started: Some(0),
+                singing: Some(0)
+            }
+        );
+        assert_eq!(
+            Cursor::at(&entries, 2500),
+            Cursor {
+                started: Some(0),
+                singing: None
+            }
+        );
+        assert_eq!(
+            Cursor::at(&entries, 4999),
+            Cursor {
+                started: Some(1),
+                singing: Some(1)
+            }
+        );
+        assert_eq!(
+            Cursor::at(&entries, 7000),
+            Cursor {
+                started: Some(2),
+                singing: None
+            }
+        );
     }
 
     #[test]
-    fn line_state_marks_past_near_and_active() {
-        let cursor = Cursor { started: Some(2), singing: Some(2) };
-        assert_eq!(cursor.line(0), LineState { past: true, near: false, active: false });
-        assert_eq!(cursor.line(2), LineState { past: false, near: true, active: true });
-        assert_eq!(cursor.line(3), LineState { past: false, near: true, active: false });
-        let gap = Cursor { started: Some(2), singing: None };
-        assert!(gap.line(2).past);
-        assert!(Cursor::default().line(7).near);
+    fn long_gaps_can_be_inserted_without_shortening_existing_vocals() {
+        let entries = Entry::collect(
+            &[line(3100, Some(6000)), line(9000, Some(10_000))],
+            15_000,
+            true,
+            false,
+        );
+        assert_eq!(
+            entries[0],
+            Entry {
+                start: 0,
+                end: 3100,
+                line: None
+            }
+        );
+        assert_eq!(
+            entries[2],
+            Entry {
+                start: 6000,
+                end: 9000,
+                line: None
+            }
+        );
+        assert_eq!(
+            Entry::collect(&[line(4000, None)], 6000, true, true).len(),
+            1
+        );
     }
 
     #[test]
-    fn word_sweep_runs_from_minus_twenty_to_hundred() {
-        let word = Word { time: 1000, end: Some(2000), text: "a".into() };
-        assert_eq!(word_state(&word, 2000, 999), ("waiting", None));
-        assert_eq!(word_state(&word, 2000, 1000), ("singing", Some(-20.0)));
-        assert_eq!(word_state(&word, 2000, 1500), ("singing", Some(40.0)));
-        assert_eq!(word_state(&word, 2000, 2000), ("sung", None));
+    fn overlap_does_not_stop_the_earlier_row_or_its_settle() {
+        let mut first = line(1000, Some(4000));
+        first.background.push(crate::lyrics::VocalGroup {
+            time: Some(3000),
+            end: Some(4500),
+            words: Vec::new(),
+            romanized: None,
+            translated: None,
+            text: "bg".into(),
+        });
+        let entries = Entry::collect(&[first, line(3500, Some(6000))], 7000, true, false);
+        let cursor = Cursor::at(&entries, 4250);
+        assert!(cursor.line(&entries, 0, 4250).active);
+        assert!(cursor.line(&entries, 1, 4250).active);
+        assert!(cursor.line(&entries, 0, 4700).settling);
+        assert!(!cursor.line(&entries, 0, 5100).settling);
     }
 }

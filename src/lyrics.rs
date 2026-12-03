@@ -2,14 +2,116 @@ use crate::{
     catalog::{Catalog, http_client, limited_body},
     model::Track,
 };
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 
+mod romanization;
+#[cfg(any(feature = "dioxus-app", test))]
+pub(crate) mod spicy;
 mod ttml;
 
-pub enum Lyrics {
+pub struct Lyrics {
+    pub content: LyricsContent,
+    pub credits: Credits,
+}
+
+impl Lyrics {
+    pub fn new(content: LyricsContent, provider: Provider) -> Self {
+        Self {
+            content,
+            credits: Credits {
+                provider,
+                ..Credits::default()
+            },
+        }
+    }
+
+    fn precision(&self) -> u8 {
+        match &self.content {
+            LyricsContent::Timed(lines) if lines.iter().any(|line| !line.words.is_empty()) => 3,
+            LyricsContent::Timed(_) => 2,
+            LyricsContent::Plain(_) | LyricsContent::Static(_) => 1,
+            LyricsContent::Instrumental => 0,
+        }
+    }
+
+    fn localization(&self) -> usize {
+        match &self.content {
+            LyricsContent::Timed(lines) => lines
+                .iter()
+                .map(|line| {
+                    usize::from(line.romanized.is_some()) + usize::from(line.translated.is_some())
+                })
+                .sum(),
+            LyricsContent::Static(lines) => lines
+                .iter()
+                .map(|line| {
+                    usize::from(line.romanized.is_some()) + usize::from(line.translated.is_some())
+                })
+                .sum(),
+            _ => 0,
+        }
+    }
+}
+
+pub enum LyricsContent {
     Timed(Vec<Line>),
     Plain(String),
+    Static(Vec<StaticLine>),
     Instrumental,
+}
+
+pub struct StaticLine {
+    pub text: String,
+    pub romanized: Option<String>,
+    pub translated: Option<String>,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Default)]
+#[cfg_attr(not(feature = "dioxus-app"), allow(dead_code))]
+pub enum Provider {
+    AppleMusic,
+    Lrclib,
+    SpicyCommunity,
+    Spotify,
+    #[default]
+    Unknown,
+}
+
+impl Provider {
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::AppleMusic => "Apple Music",
+            Self::Lrclib => "LRCLIB",
+            Self::SpicyCommunity => "Spicy Lyrics",
+            Self::Spotify => "Spotify",
+            Self::Unknown => "Неизвестный источник",
+        }
+    }
+}
+
+#[derive(Default)]
+#[cfg_attr(not(feature = "dioxus-app"), allow(dead_code))]
+pub struct Credits {
+    pub provider: Provider,
+    pub songwriters: Vec<String>,
+    pub uploader: Option<Contributor>,
+    pub maker: Option<Contributor>,
+    pub via_spicy: bool,
+}
+
+#[cfg_attr(not(feature = "dioxus-app"), allow(dead_code))]
+pub struct Contributor {
+    pub name: String,
+    pub url: String,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SpicyMode {
+    #[default]
+    Disabled,
+    CommunityFirst,
+    FillGaps,
 }
 
 #[derive(Default)]
@@ -19,16 +121,32 @@ pub struct Line {
     pub end: Option<u64>,
     pub text: String,
     pub words: Vec<Word>,
-    pub background: Vec<Word>,
+    pub background: Vec<VocalGroup>,
+    pub opposite_aligned: bool,
     pub romanized: Option<String>,
     pub translated: Option<String>,
 }
 
+#[derive(Default)]
+#[cfg_attr(not(feature = "dioxus-app"), allow(dead_code))]
+pub struct VocalGroup {
+    pub time: Option<u64>,
+    pub end: Option<u64>,
+    pub text: String,
+    pub words: Vec<Word>,
+    pub romanized: Option<String>,
+    pub translated: Option<String>,
+}
+
+#[derive(Default)]
 #[cfg_attr(not(feature = "dioxus-app"), allow(dead_code))]
 pub struct Word {
     pub time: u64,
     pub end: Option<u64>,
     pub text: String,
+    pub romanized: Option<String>,
+    pub part_of_word: bool,
+    pub romanized_part_of_word: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -63,10 +181,76 @@ struct Response {
 
 const USER_AGENT: &str = concat!("Juniper Music/", env!("CARGO_PKG_VERSION"));
 
-pub async fn fetch(track: &Track, catalog: Option<&Catalog>) -> Result<Lyrics, LyricsError> {
-    if let Some(catalog) = catalog && let Some(lyrics) = apple_lyrics(track, catalog).await {
+pub async fn fetch(
+    track: &Track,
+    catalog: Option<&Catalog>,
+    mode: SpicyMode,
+) -> Result<Lyrics, LyricsError> {
+    let apple = async {
+        match catalog {
+            Some(catalog) => apple_lyrics(track, catalog).await,
+            None => None,
+        }
+    };
+    #[cfg(not(any(feature = "dioxus-app", test)))]
+    let lyrics = {
+        let _ = mode;
+        apple.await
+    };
+    #[cfg(any(feature = "dioxus-app", test))]
+    let lyrics = match mode {
+        SpicyMode::Disabled => apple.await,
+        SpicyMode::CommunityFirst => {
+            let spicy = spicy::for_track(track);
+            tokio::pin!(apple, spicy);
+            tokio::select! {
+                result = &mut spicy => {
+                    if result.as_ref().is_some_and(|lyrics| lyrics.credits.provider == Provider::SpicyCommunity) {
+                        result
+                    } else {
+                        select_source(apple.await, result, mode)
+                    }
+                }
+                result = &mut apple => select_source(result, spicy.await, mode),
+            }
+        }
+        SpicyMode::FillGaps => {
+            let apple = apple.await;
+            if apple.as_ref().is_some_and(|lyrics| lyrics.precision() == 3) {
+                apple
+            } else {
+                select_source(apple, spicy::for_track(track).await, mode)
+            }
+        }
+    };
+    if let Some(lyrics) = lyrics {
         return Ok(lyrics);
     }
+    lrclib(track, catalog).await
+}
+
+#[cfg(any(feature = "dioxus-app", test))]
+fn select_source(apple: Option<Lyrics>, spicy: Option<Lyrics>, mode: SpicyMode) -> Option<Lyrics> {
+    match (apple, spicy) {
+        (Some(apple), Some(spicy)) => {
+            if mode == SpicyMode::CommunityFirst
+                && spicy.credits.provider == Provider::SpicyCommunity
+            {
+                Some(spicy)
+            } else if apple.precision() == 3
+                || (apple.precision(), apple.localization())
+                    >= (spicy.precision(), spicy.localization())
+            {
+                Some(apple)
+            } else {
+                Some(spicy)
+            }
+        }
+        (apple, spicy) => apple.or(spicy),
+    }
+}
+
+async fn lrclib(track: &Track, catalog: Option<&Catalog>) -> Result<Lyrics, LyricsError> {
     if track.title.is_empty() || track.artist.is_empty() {
         return Err(LyricsError::Missing);
     }
@@ -74,10 +258,7 @@ pub async fn fetch(track: &Track, catalog: Option<&Catalog>) -> Result<Lyrics, L
     let name = [("track_name", &track.title), ("artist_name", &track.artist)];
     let mut request = client
         .get("https://lrclib.net/api/get-cached")
-        .header(
-            "User-Agent",
-            USER_AGENT,
-        )
+        .header("User-Agent", USER_AGENT)
         .query(&name);
     if !track.album.is_empty() {
         request = request.query(&[("album_name", &track.album)]);
@@ -91,19 +272,29 @@ pub async fn fetch(track: &Track, catalog: Option<&Catalog>) -> Result<Lyrics, L
     } else {
         Some(decode::<Response>(response).await?)
     };
-    let complete = |candidate: Option<&Response>| candidate.is_some_and(|entry| entry.instrumental || entry.has_timing());
+    let complete = |candidate: Option<&Response>| {
+        candidate.is_some_and(|entry| entry.instrumental || entry.has_timing())
+    };
     if !complete(text.as_ref()) {
         let mut results = match search(&client, &track.title).await {
             Ok(results) => results,
             Err(error) if text.is_none() => return Err(error),
             Err(_) => Vec::new(),
         };
-        if !results.iter().any(|entry| entry.matches(track) && entry.has_timing())
+        if !results
+            .iter()
+            .any(|entry| entry.matches(track) && entry.has_timing())
             && let Some(catalog) = catalog
         {
-            let aliases = tokio::time::timeout(std::time::Duration::from_secs(5), catalog.lyric_aliases(track))
-                .await.unwrap_or_default();
-            if let Some(alias) = aliases.iter().find(|alias| key(&alias.title) != key(&track.title))
+            let aliases = tokio::time::timeout(
+                std::time::Duration::from_secs(5),
+                catalog.lyric_aliases(track),
+            )
+            .await
+            .unwrap_or_default();
+            if let Some(alias) = aliases
+                .iter()
+                .find(|alias| key(&alias.title) != key(&track.title))
                 && let Ok(localized) = search(&client, &alias.title).await
             {
                 results.extend(localized);
@@ -121,64 +312,112 @@ pub async fn fetch(track: &Track, catalog: Option<&Catalog>) -> Result<Lyrics, L
     }
     let text = text.ok_or(LyricsError::Missing)?;
     if text.instrumental {
-        return Ok(Lyrics::Instrumental);
+        return Ok(Lyrics::new(LyricsContent::Instrumental, Provider::Lrclib));
     }
     let lines = text
         .synced_lyrics
         .as_deref()
         .map_or_else(Vec::new, timed_lines);
     if !lines.is_empty() {
-        return Ok(Lyrics::Timed(lines));
+        return Ok(Lyrics::new(LyricsContent::Timed(lines), Provider::Lrclib));
     }
     let plain = text
         .plain_lyrics
         .filter(|plain| !plain.trim().is_empty())
         .ok_or(LyricsError::Missing)?;
-    Ok(Lyrics::Plain(plain))
+    let japanese = romanization::has_kana(&plain);
+    let lines: Vec<_> = plain
+        .lines()
+        .map(|text| StaticLine {
+            text: text.to_owned(),
+            romanized: romanize(text, japanese),
+            translated: None,
+        })
+        .collect();
+    let content = if lines.iter().any(|line| line.romanized.is_some()) {
+        LyricsContent::Static(lines)
+    } else {
+        LyricsContent::Plain(plain)
+    };
+    Ok(Lyrics::new(content, Provider::Lrclib))
 }
 
 async fn apple_lyrics(track: &Track, catalog: &Catalog) -> Option<Lyrics> {
     let mut plain = None;
     for syllables in [true, false] {
         let request = catalog.lyric_document(track, syllables);
-        let Ok(Some(document)) = tokio::time::timeout(std::time::Duration::from_secs(3), request).await else { continue };
-        match ttml::parse(document.ttml.as_deref(), document.ttml_localizations.as_deref()) {
-            Some(lyrics @ Lyrics::Timed(_)) => return Some(lyrics),
-            Some(lyrics) => plain = Some(lyrics),
-            None => {}
+        let Ok(Some(document)) =
+            tokio::time::timeout(std::time::Duration::from_secs(3), request).await
+        else {
+            continue;
+        };
+        match ttml::parse(
+            document.ttml.as_deref(),
+            document.ttml_localizations.as_deref(),
+        ) {
+            Some(lyrics) if lyrics.precision() == 3 => return Some(lyrics),
+            Some(lyrics)
+                if plain.as_ref().is_none_or(|previous: &Lyrics| {
+                    (lyrics.precision(), lyrics.localization())
+                        > (previous.precision(), previous.localization())
+                }) =>
+            {
+                plain = Some(lyrics)
+            }
+            _ => {}
         }
     }
     plain
 }
 
 async fn search(client: &reqwest::Client, title: &str) -> Result<Vec<Response>, LyricsError> {
-    let response = client.get("https://lrclib.net/api/search")
-        .query(&[("track_name", title)]).header("User-Agent", USER_AGENT)
-        .send().await.map_err(|_| LyricsError::Network)?;
+    let response = client
+        .get("https://lrclib.net/api/search")
+        .query(&[("track_name", title)])
+        .header("User-Agent", USER_AGENT)
+        .send()
+        .await
+        .map_err(|_| LyricsError::Network)?;
     decode(response).await
 }
 
 fn best_candidate<'a>(
-    responses: Vec<Response>, variants: impl IntoIterator<Item = &'a Track>,
+    responses: Vec<Response>,
+    variants: impl IntoIterator<Item = &'a Track>,
 ) -> Option<Response> {
     let variants = variants.into_iter().collect::<Vec<_>>();
-    responses.into_iter()
+    responses
+        .into_iter()
         .filter_map(|response| {
-            let rank = variants.iter().filter(|track| response.matches(track)).map(|track| {
-                let album_matches = response.album_name.as_deref()
-                    .is_some_and(|album| album_key(album) == album_key(&track.album));
-                let distance = response.duration.map_or(u64::MAX, |seconds| {
-                    track.duration.abs_diff((seconds * 1000.0).round() as u64)
-                });
-                (response.has_timing(), album_matches, std::cmp::Reverse(distance))
-            }).max()?;
+            let rank = variants
+                .iter()
+                .filter(|track| response.matches(track))
+                .map(|track| {
+                    let album_matches = response
+                        .album_name
+                        .as_deref()
+                        .is_some_and(|album| album_key(album) == album_key(&track.album));
+                    let distance = response.duration.map_or(u64::MAX, |seconds| {
+                        track.duration.abs_diff((seconds * 1000.0).round() as u64)
+                    });
+                    (
+                        response.has_timing(),
+                        album_matches,
+                        std::cmp::Reverse(distance),
+                    )
+                })
+                .max()?;
             Some((rank, response))
-        }).max_by_key(|(rank, _)| *rank).map(|(_, response)| response)
+        })
+        .max_by_key(|(rank, _)| *rank)
+        .map(|(_, response)| response)
 }
 
 impl Response {
     fn has_timing(&self) -> bool {
-        self.synced_lyrics.as_ref().is_some_and(|text| !text.trim().is_empty())
+        self.synced_lyrics
+            .as_ref()
+            .is_some_and(|text| !text.trim().is_empty())
     }
 
     fn matches(&self, track: &Track) -> bool {
@@ -189,34 +428,48 @@ impl Response {
             key(artist) == key(&track.artist)
                 || (duration_matches && artist_key(artist) == artist_key(&track.artist))
         });
-        self.track_name.as_deref().is_some_and(|title| key(title) == key(&track.title))
-            && artist_matches && (track.duration == 0 || duration_matches)
+        self.track_name
+            .as_deref()
+            .is_some_and(|title| key(title) == key(&track.title))
+            && artist_matches
+            && (track.duration == 0 || duration_matches)
     }
 }
 
 fn key(name: &str) -> String {
-    latin_key(name).split(|ch: char| !ch.is_alphanumeric())
-        .filter(|word| !word.is_empty()).collect::<Vec<_>>().join(" ")
+    latin_key(name)
+        .split(|ch: char| !ch.is_alphanumeric())
+        .filter(|word| !word.is_empty())
+        .collect::<Vec<_>>()
+        .join(" ")
 }
 
 fn artist_key(name: &str) -> String {
     let normalized = key(name);
     let words = normalized.split_whitespace().collect::<Vec<_>>();
-    words.iter().enumerate().filter(|(index, word)| {
-        *index == 0 || *index + 1 == words.len() || !matches!(**word, "and" | "i")
-    }).map(|(_, word)| *word).collect::<Vec<_>>().join(" ")
+    words
+        .iter()
+        .enumerate()
+        .filter(|(index, word)| {
+            *index == 0 || *index + 1 == words.len() || !matches!(**word, "and" | "i")
+        })
+        .map(|(_, word)| *word)
+        .collect::<Vec<_>>()
+        .join(" ")
 }
 
 fn album_key(name: &str) -> String {
     let normalized = key(name);
-    normalized.strip_suffix(" single").or_else(|| normalized.strip_suffix(" ep"))
-        .unwrap_or(&normalized).to_owned()
+    normalized
+        .strip_suffix(" single")
+        .or_else(|| normalized.strip_suffix(" ep"))
+        .unwrap_or(&normalized)
+        .to_owned()
 }
 
 const RUSSIAN: [&str; 32] = [
-    "a", "b", "v", "g", "d", "e", "zh", "z", "i", "y", "k", "l", "m", "n",
-    "o", "p", "r", "s", "t", "u", "f", "kh", "ts", "ch", "sh", "shch", "",
-    "y", "", "e", "yu", "ya",
+    "a", "b", "v", "g", "d", "e", "zh", "z", "i", "y", "k", "l", "m", "n", "o", "p", "r", "s", "t",
+    "u", "f", "kh", "ts", "ch", "sh", "shch", "", "y", "", "e", "yu", "ya",
 ];
 
 pub(crate) fn latin_key(name: &str) -> String {
@@ -239,10 +492,15 @@ fn romanize_russian(text: &str) -> Option<String> {
             'а'..='я' => RUSSIAN[symbol as usize - 'а' as usize],
             'А'..='Я' => RUSSIAN[symbol as usize - 'А' as usize],
             'ё' | 'Ё' => "yo",
-            _ => { romanized.push(symbol); continue; }
+            _ => {
+                romanized.push(symbol);
+                continue;
+            }
         };
         has_cyrillic = true;
-        if symbol.is_uppercase() && let Some((head, tail)) = latin.split_at_checked(1) {
+        if symbol.is_uppercase()
+            && let Some((head, tail)) = latin.split_at_checked(1)
+        {
             romanized.push(head.as_bytes()[0].to_ascii_uppercase() as char);
             romanized.push_str(tail);
         } else {
@@ -250,6 +508,10 @@ fn romanize_russian(text: &str) -> Option<String> {
         }
     }
     has_cyrillic.then_some(romanized)
+}
+
+fn romanize(text: &str, japanese_document: bool) -> Option<String> {
+    romanization::transform(text, japanese_document).or_else(|| romanize_russian(text))
 }
 
 async fn decode<T: serde::de::DeserializeOwned>(
@@ -265,6 +527,7 @@ async fn decode<T: serde::de::DeserializeOwned>(
 }
 
 fn timed_lines(source: &str) -> Vec<Line> {
+    let japanese = romanization::has_kana(source);
     let offset = source
         .lines()
         .find_map(|line| {
@@ -295,11 +558,18 @@ fn timed_lines(source: &str) -> Vec<Line> {
             let mut cursor = rest.trim();
             let mut current = item.time;
             while let Some((prefix, suffix)) = cursor.split_once('<') {
-                let Some((mark, tail)) = suffix.split_once('>') else { break };
+                let Some((mark, tail)) = suffix.split_once('>') else {
+                    break;
+                };
                 let Some(time) = timestamp(mark) else { break };
                 let next = time.saturating_add_signed(offset).max(current);
                 if !prefix.is_empty() {
-                    item.words.push(Word { time: current, end: Some(next), text: prefix.to_owned() });
+                    item.words.push(Word {
+                        time: current,
+                        end: Some(next),
+                        text: prefix.to_owned(),
+                        ..Word::default()
+                    });
                 }
                 current = next;
                 cursor = tail;
@@ -308,11 +578,15 @@ fn timed_lines(source: &str) -> Vec<Line> {
                 rest.trim().clone_into(&mut item.text);
             } else {
                 if !cursor.is_empty() {
-                    item.words.push(Word { time: current, end: None, text: cursor.to_owned() });
+                    item.words.push(Word {
+                        time: current,
+                        text: cursor.to_owned(),
+                        ..Word::default()
+                    });
                 }
                 item.text = item.words.iter().map(|word| word.text.as_str()).collect();
             }
-            item.romanized = romanize_russian(&item.text);
+            item.romanized = romanize(&item.text, japanese);
         }
     }
     result.sort_by_key(|line| line.time);
@@ -327,6 +601,23 @@ fn timestamp(mark: &str) -> Option<u64> {
         .then(|| minutes * 60_000 + (seconds * 1000.0).round() as u64)
 }
 
+#[cfg(all(test, feature = "blitz-ui", windows))]
+pub(crate) fn desktop_fixtures() -> [Lyrics; 3] {
+    let lrc = "[00:00.00]A line kept in time\n[00:04.00]Another line follows\n[00:12.00]Back to the beginning";
+    let ttml = r#"<tt xmlns="http://www.w3.org/ns/ttml" itunes:timing="Word" xmlns:itunes="http://music.apple.com/lyric-ttml-internal">
+      <body><div>
+        <p begin="0s" end="4s"><span begin="0s" end="1.5s">Morn</span><span begin="1.5s" end="2s">ing </span><span begin="2s" end="4s">light</span></p>
+        <p begin="4s" end="9s"><span begin="4s" end="5s">Keep </span><span begin="5s" end="9s">shining</span></p>
+        <p begin="12s" end="17s"><span begin="12s" end="14s">Across </span><span begin="14s" end="17s">the sky</span></p>
+      </div></body>
+    </tt>"#;
+    [
+        Lyrics::new(LyricsContent::Plain("Обычный текст без синхронизации\nВторая строка".into()), Provider::Lrclib),
+        Lyrics::new(LyricsContent::Timed(timed_lines(lrc)), Provider::Lrclib),
+        ttml::parse(Some(ttml), None).expect("Apple TTML fixture"),
+    ]
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -334,8 +625,10 @@ mod tests {
     #[test]
     fn alternate_artist_names_choose_the_same_recording() {
         let track = Track {
-            title: "Песня 404".into(), artist: "Vremya & Steklo".into(),
-            album: "Песня 404 - Single".into(), duration: 213_750,
+            title: "Песня 404".into(),
+            artist: "Vremya & Steklo".into(),
+            album: "Песня 404 - Single".into(),
+            duration: 213_750,
             ..Track::default()
         };
         let candidates: Vec<Response> = serde_json::from_str(r#"[
@@ -367,5 +660,55 @@ mod tests {
         );
         assert!(lines[0].text.is_empty());
         assert_eq!(lines[2].text, "Example");
+    }
+
+    #[test]
+    fn source_mode_prefers_community_or_best_precision() {
+        fn apple() -> Lyrics {
+            Lyrics::new(
+                LyricsContent::Timed(vec![Line {
+                    words: vec![Word::default()],
+                    ..Line::default()
+                }]),
+                Provider::AppleMusic,
+            )
+        }
+        fn other(provider: Provider) -> Lyrics {
+            Lyrics::new(
+                LyricsContent::Timed(vec![Line {
+                    translated: Some("Translated".into()),
+                    ..Line::default()
+                }]),
+                provider,
+            )
+        }
+        let preferred = select_source(
+            Some(apple()),
+            Some(other(Provider::SpicyCommunity)),
+            SpicyMode::CommunityFirst,
+        )
+        .unwrap();
+        assert!(preferred.credits.provider == Provider::SpicyCommunity);
+        let preferred = select_source(
+            Some(apple()),
+            Some(other(Provider::SpicyCommunity)),
+            SpicyMode::FillGaps,
+        )
+        .unwrap();
+        assert!(preferred.credits.provider == Provider::AppleMusic);
+        let preferred = select_source(
+            Some(other(Provider::AppleMusic)),
+            Some(apple()),
+            SpicyMode::FillGaps,
+        )
+        .unwrap();
+        assert_eq!(preferred.precision(), 3);
+        let preferred = select_source(
+            Some(other(Provider::AppleMusic)),
+            None,
+            SpicyMode::CommunityFirst,
+        )
+        .unwrap();
+        assert!(preferred.credits.provider == Provider::AppleMusic);
     }
 }
