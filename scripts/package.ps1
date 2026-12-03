@@ -4,11 +4,15 @@ param(
 
     [string]$OutputDirectory = (Join-Path $PSScriptRoot '..\dist'),
 
-    [ValidateSet('legacy-ui', 'dioxus-ui')]
-    [string]$Ui = 'dioxus-ui'
+    [ValidateSet('legacy-ui', 'dioxus-ui', 'blitz-ui')]
+    [string]$Ui = 'dioxus-ui',
+
+    [switch]$YouTubeVideo
 )
 
 $ErrorActionPreference = 'Stop'
+if ($YouTubeVideo -and $Ui -eq 'legacy-ui') { throw 'The YouTube player requires a Dioxus interface.' }
+$features = if ($YouTubeVideo) { "$Ui,youtube-video" } else { $Ui }
 $project = (Resolve-Path -LiteralPath (Join-Path $PSScriptRoot '..')).Path
 $core = (Resolve-Path -LiteralPath $CoreDirectory).Path
 $output = New-Item -ItemType Directory -Path $OutputDirectory -Force
@@ -21,7 +25,7 @@ New-Item -ItemType Directory -Path $bundledCore -Force | Out-Null
 
 Push-Location $project
 try {
-    & cargo build --release --locked --no-default-features --features $Ui
+    & cargo build --release --locked --no-default-features --features $features
     if ($LASTEXITCODE) { throw 'Juniper build failed.' }
 
     $files = @(
@@ -44,6 +48,9 @@ try {
     Copy-Item -LiteralPath (Join-Path $project 'README.md') -Destination $release
     Copy-Item -LiteralPath (Join-Path $project 'assets\Inter-OFL.txt') -Destination $release
     Copy-Item -LiteralPath (Join-Path $project 'assets\third-party') -Destination $release -Recurse
+    if ($Ui -eq 'blitz-ui') {
+        Copy-Item -LiteralPath (Join-Path $project 'patches\anyrender_vello') -Destination (Join-Path $release 'third-party') -Recurse
+    }
     Copy-Item -LiteralPath (Join-Path $project 'core-auth') -Destination $bundledCore -Recurse
     Compress-Archive -LiteralPath $release -DestinationPath $dist -Force
     Write-Output $dist
