@@ -144,27 +144,69 @@ fn decode(_: &[u8]) -> Option<Clip> {
 
 #[cfg(all(feature = "legacy-ui", windows))]
 fn decode(bytes: &[u8]) -> Option<Clip> {
-    use std::io::Write;
-    let mut file = tempfile::Builder::new().suffix(".mp4").tempfile().ok()?;
-    file.write_all(bytes).ok()?;
-    file.flush().ok()?;
-    let file = file.into_temp_path();
-    decode_file(&file)
+    decode_file(&temporary_clip(bytes)?)
 }
 
 #[cfg(all(feature = "legacy-ui", windows))]
 fn decode_file(path: &std::path::Path) -> Option<Clip> {
+    with_media_foundation(path, |path| {
+        let mut reader = FrameReader::open(path, false)?;
+        let mut frames = Vec::new();
+        let mut last = None;
+        for _ in 0..600 {
+            match reader.read()? {
+                Sample::End => break,
+                Sample::Frame(timestamp, sample) if samples_due(last, timestamp) => {
+                    let frame = reader.pixels(&sample)?;
+                    let pixels = frame
+                        .bgra
+                        .as_chunks::<4>()
+                        .0
+                        .iter()
+                        .map(|pixel| egui::Color32::from_rgb(pixel[2], pixel[1], pixel[0]));
+                    let size = [frame.width as usize, frame.height as usize];
+                    frames.push(Arc::new(ColorImage {
+                        size,
+                        pixels: pixels.collect(),
+                    }));
+                    last = Some(timestamp);
+                    if frames.len() >= 160 {
+                        break;
+                    }
+                }
+                _ => {}
+            }
+        }
+        (frames.len() > 1).then_some(Clip { frames })
+    })
+}
+
+#[cfg(all(windows, any(feature = "legacy-ui", feature = "blitz-ui")))]
+use windows::{Win32::Media::MediaFoundation as mf, core::PCWSTR};
+
+#[cfg(all(windows, any(feature = "legacy-ui", feature = "blitz-ui")))]
+fn temporary_clip(bytes: &[u8]) -> Option<tempfile::TempPath> {
+    use std::io::Write;
+    let mut file = tempfile::Builder::new().suffix(".mp4").tempfile().ok()?;
+    file.write_all(bytes).ok()?;
+    file.flush().ok()?;
+    Some(file.into_temp_path())
+}
+
+#[cfg(all(windows, any(feature = "legacy-ui", feature = "blitz-ui")))]
+fn with_media_foundation<T>(
+    path: &std::path::Path,
+    read: impl FnOnce(PCWSTR) -> Option<T>,
+) -> Option<T> {
     use std::os::windows::ffi::OsStrExt;
-    use windows::{
-        Win32::{Media::MediaFoundation as mf, System::Com::*},
-        core::PCWSTR,
-    };
+    use windows::Win32::System::Com::{COINIT_MULTITHREADED, CoInitializeEx, CoUninitialize};
+
     let path: Vec<_> = path.as_os_str().encode_wide().chain([0]).collect();
-    // The Source Reader and samples are created and released on this COM thread.
+    // All Source Readers and samples are released on the COM thread before shutdown.
     unsafe {
         CoInitializeEx(None, COINIT_MULTITHREADED).ok().ok()?;
         let result = if mf::MFStartup(mf::MF_VERSION, mf::MFSTARTUP_NOSOCKET).is_ok() {
-            let result = read_frames(PCWSTR(path.as_ptr()));
+            let result = read(PCWSTR(path.as_ptr()));
             let _ = mf::MFShutdown();
             result
         } else {
@@ -175,47 +217,97 @@ fn decode_file(path: &std::path::Path) -> Option<Clip> {
     }
 }
 
-#[cfg(all(feature = "legacy-ui", windows))]
-fn read_frames(path: windows::core::PCWSTR) -> Option<Clip> {
-    use windows::Win32::Media::MediaFoundation::*;
+#[cfg(all(windows, any(feature = "legacy-ui", feature = "blitz-ui")))]
+const MIN_SAMPLE_INTERVAL: i64 = 650_000; // Media Foundation uses 100 ns units.
 
-    // COM calls use a valid Source Reader on the current thread.
-    unsafe {
-        let mut attributes = None;
-        MFCreateAttributes(&mut attributes, 1).ok()?;
-        let attributes = attributes?;
-        attributes
-            .SetUINT32(&MF_SOURCE_READER_ENABLE_VIDEO_PROCESSING, 1)
-            .ok()?;
-        let reader = MFCreateSourceReaderFromURL(path, &attributes).ok()?;
-        let video = MF_SOURCE_READER_FIRST_VIDEO_STREAM.0 as u32;
-        reader
-            .SetStreamSelection(MF_SOURCE_READER_ALL_STREAMS.0 as u32, false)
-            .ok()?;
-        reader.SetStreamSelection(video, true).ok()?;
-        let rgb = MFCreateMediaType().ok()?;
-        rgb.SetGUID(&MF_MT_MAJOR_TYPE, &MFMediaType_Video).ok()?;
-        rgb.SetGUID(&MF_MT_SUBTYPE, &MFVideoFormat_RGB32).ok()?;
-        reader.SetCurrentMediaType(video, None, &rgb).ok()?;
-        let current = reader.GetCurrentMediaType(video).ok()?;
-        let dimensions = current.GetUINT64(&MF_MT_FRAME_SIZE).ok()?;
-        let width = (dimensions >> 32) as usize;
-        let height = dimensions as u32 as usize;
-        if !(1..=512).contains(&width) || !(1..=512).contains(&height) {
-            return None;
-        }
-        let stride = current
-            .GetUINT32(&MF_MT_DEFAULT_STRIDE)
-            .map_or(-(width as i32 * 4), |n| n as i32);
-        let mut frames = Vec::new();
-        let mut last = None;
-        for _ in 0..600 {
-            let mut flags = 0;
-            let mut timestamp = 0;
-            let mut sample = None;
+#[cfg(all(windows, any(feature = "legacy-ui", feature = "blitz-ui")))]
+fn samples_due(last: Option<i64>, timestamp: i64) -> bool {
+    last.is_none_or(|last| timestamp.saturating_sub(last) >= MIN_SAMPLE_INTERVAL)
+}
+
+#[cfg(all(windows, any(feature = "legacy-ui", feature = "blitz-ui")))]
+struct FrameReader {
+    reader: mf::IMFSourceReader,
+    video: u32,
+    width: usize,
+    height: usize,
+    stride: i32,
+}
+
+#[cfg(all(windows, any(feature = "legacy-ui", feature = "blitz-ui")))]
+enum Sample {
+    Empty,
+    End,
+    Frame(i64, mf::IMFSample),
+}
+
+#[cfg(all(windows, any(feature = "legacy-ui", feature = "blitz-ui")))]
+pub(crate) struct DecodedFrame {
+    pub(crate) width: u32,
+    pub(crate) height: u32,
+    pub(crate) bgra: Vec<u8>,
+}
+
+#[cfg(all(windows, any(feature = "legacy-ui", feature = "blitz-ui")))]
+impl FrameReader {
+    fn open(path: PCWSTR, hardware: bool) -> Option<Self> {
+        use mf::*;
+
+        // The current thread has initialized COM and Media Foundation.
+        unsafe {
+            let mut attributes = None;
+            MFCreateAttributes(&mut attributes, 4).ok()?;
+            let attributes = attributes?;
+            if hardware {
+                #[cfg(feature = "blitz-ui")]
+                configure_hardware(&attributes)?;
+                #[cfg(not(feature = "blitz-ui"))]
+                return None;
+            } else {
+                attributes
+                    .SetUINT32(&MF_SOURCE_READER_ENABLE_VIDEO_PROCESSING, 1)
+                    .ok()?;
+            }
+            let reader = MFCreateSourceReaderFromURL(path, &attributes).ok()?;
+            let video = MF_SOURCE_READER_FIRST_VIDEO_STREAM.0 as u32;
             reader
+                .SetStreamSelection(MF_SOURCE_READER_ALL_STREAMS.0 as u32, false)
+                .ok()?;
+            reader.SetStreamSelection(video, true).ok()?;
+            let rgb = MFCreateMediaType().ok()?;
+            rgb.SetGUID(&MF_MT_MAJOR_TYPE, &MFMediaType_Video).ok()?;
+            rgb.SetGUID(&MF_MT_SUBTYPE, &MFVideoFormat_RGB32).ok()?;
+            reader.SetCurrentMediaType(video, None, &rgb).ok()?;
+            let format = reader.GetCurrentMediaType(video).ok()?;
+            let dimensions = format.GetUINT64(&MF_MT_FRAME_SIZE).ok()?;
+            let width = (dimensions >> 32) as usize;
+            let height = dimensions as u32 as usize;
+            if !(1..=512).contains(&width) || !(1..=512).contains(&height) {
+                return None;
+            }
+            let stride = format
+                .GetUINT32(&MF_MT_DEFAULT_STRIDE)
+                .map_or(-(width as i32 * 4), |n| n as i32);
+            Some(Self {
+                reader,
+                video,
+                width,
+                height,
+                stride,
+            })
+        }
+    }
+
+    fn read(&mut self) -> Option<Sample> {
+        use mf::*;
+
+        let mut flags = 0;
+        let mut timestamp = 0;
+        let mut sample = None;
+        unsafe {
+            self.reader
                 .ReadSample(
-                    video,
+                    self.video,
                     0,
                     None,
                     Some(&mut flags),
@@ -223,31 +315,157 @@ fn read_frames(path: windows::core::PCWSTR) -> Option<Clip> {
                     Some(&mut sample),
                 )
                 .ok()?;
-            if flags & MF_SOURCE_READERF_ENDOFSTREAM.0 as u32 != 0 || frames.len() >= 160 {
-                break;
-            }
-            if let Some(sample) = sample
-                && last.is_none_or(|last| timestamp - last >= 650_000)
-            {
-                let image = sample_image(&sample, width, height, stride)?;
-                frames.push(Arc::new(image));
-                last = Some(timestamp);
-            }
         }
-        (frames.len() > 1).then_some(Clip { frames })
+        if flags & MF_SOURCE_READERF_ERROR.0 as u32 != 0 {
+            return None;
+        }
+        if flags & MF_SOURCE_READERF_ENDOFSTREAM.0 as u32 != 0 {
+            return Some(Sample::End);
+        }
+        Some(sample.map_or(Sample::Empty, |sample| Sample::Frame(timestamp, sample)))
+    }
+
+    fn pixels(&self, sample: &mf::IMFSample) -> Option<DecodedFrame> {
+        sample_pixels(sample, self.width, self.height, self.stride)
     }
 }
 
-#[cfg(all(feature = "legacy-ui", windows))]
-fn sample_image(
-    sample: &windows::Win32::Media::MediaFoundation::IMFSample,
+#[cfg(all(feature = "blitz-ui", windows))]
+unsafe fn configure_hardware(attributes: &mf::IMFAttributes) -> Option<()> {
+    use mf::*;
+    use windows::{
+        Win32::Graphics::{
+            Direct3D::D3D_DRIVER_TYPE_HARDWARE,
+            Direct3D11::{
+                D3D11_CREATE_DEVICE_BGRA_SUPPORT, D3D11_CREATE_DEVICE_VIDEO_SUPPORT,
+                D3D11_SDK_VERSION, D3D11CreateDevice, ID3D11Multithread,
+            },
+        },
+        core::Interface,
+    };
+
+    unsafe {
+        let mut device = None;
+        let mut context = None;
+        D3D11CreateDevice(
+            None,
+            D3D_DRIVER_TYPE_HARDWARE,
+            Default::default(),
+            D3D11_CREATE_DEVICE_BGRA_SUPPORT | D3D11_CREATE_DEVICE_VIDEO_SUPPORT,
+            None,
+            D3D11_SDK_VERSION,
+            Some(&mut device),
+            None,
+            Some(&mut context),
+        )
+        .ok()?;
+        let device = device?;
+        let protection = context?.cast::<ID3D11Multithread>().ok()?;
+        let _ = protection.SetMultithreadProtected(true);
+        let mut token = 0;
+        let mut manager = None;
+        MFCreateDXGIDeviceManager(&mut token, &mut manager).ok()?;
+        let manager = manager?;
+        manager.ResetDevice(&device, token).ok()?;
+        attributes
+            .SetUnknown(&MF_SOURCE_READER_D3D_MANAGER, &manager)
+            .ok()?;
+        attributes
+            .SetUINT32(&MF_READWRITE_ENABLE_HARDWARE_TRANSFORMS, 1)
+            .ok()?;
+        attributes
+            .SetUINT32(&MF_SOURCE_READER_ENABLE_ADVANCED_VIDEO_PROCESSING, 1)
+            .ok()?;
+    }
+    Some(())
+}
+
+#[cfg(all(feature = "blitz-ui", windows))]
+pub(crate) fn stream_frames(
+    bytes: &[u8],
+    cancelled: impl Fn() -> bool,
+    present: impl FnMut(DecodedFrame),
+) {
+    let Some(file) = temporary_clip(bytes) else {
+        return;
+    };
+    stream_file(&file, cancelled, present);
+}
+
+#[cfg(all(feature = "blitz-ui", windows))]
+fn stream_file(
+    path: &std::path::Path,
+    cancelled: impl Fn() -> bool,
+    mut present: impl FnMut(DecodedFrame),
+) {
+    use std::time::{Duration, Instant};
+
+    // Reopen the buffered fMP4 on loop. Its fragments do not always support seeking.
+    let _ = with_media_foundation(path, |path| {
+        let mut hardware = true;
+        while !cancelled() {
+            let mut first = None;
+            let mut last = None;
+            let mut start = Instant::now();
+            let result = (|| {
+                let mut reader = FrameReader::open(path, hardware)?;
+                for _ in 0..1_200 {
+                    if cancelled() {
+                        return None;
+                    }
+                    let (timestamp, sample) = match reader.read()? {
+                        Sample::End => break,
+                        Sample::Empty => continue,
+                        Sample::Frame(timestamp, sample) => (timestamp, sample),
+                    };
+                    if !samples_due(last, timestamp) {
+                        continue;
+                    }
+                    let first = *first.get_or_insert_with(|| {
+                        start = Instant::now();
+                        timestamp
+                    });
+                    let ticks = timestamp.saturating_sub(first).clamp(0, 60 * 10_000_000);
+                    let wait = Duration::from_nanos(ticks as u64 * 100);
+                    while let Some(remaining) = wait.checked_sub(start.elapsed()) {
+                        if cancelled() {
+                            return None;
+                        }
+                        std::thread::sleep(remaining.min(Duration::from_millis(32)));
+                    }
+
+                    // Skip stale frames if the decoder or thread fell behind its media clock.
+                    if last.is_none() || start.elapsed() <= wait + Duration::from_millis(100) {
+                        present(reader.pixels(&sample)?);
+                    }
+                    last = Some(timestamp);
+                }
+                last
+            })();
+            if cancelled() {
+                break;
+            }
+            match (result, hardware) {
+                (Some(_), _) => std::thread::sleep(Duration::from_millis(32)),
+                (None, true) => hardware = false,
+                (None, false) => break,
+            }
+        }
+        Some(())
+    });
+}
+
+#[cfg(all(windows, any(feature = "legacy-ui", feature = "blitz-ui")))]
+fn sample_pixels(
+    sample: &mf::IMFSample,
     width: usize,
     height: usize,
     stride: i32,
-) -> Option<ColorImage> {
-    use windows::{Win32::Media::MediaFoundation::*, core::Interface};
+) -> Option<DecodedFrame> {
+    use mf::*;
+    use windows::core::Interface;
 
-    // The decoder can align each row independently of the active media type.
+    // Lock sizes are supplied by Media Foundation, and checked row by row below.
     unsafe {
         let buffer = sample.GetBufferByIndex(0).ok()?;
         if let Ok(surface) = buffer.cast::<IMF2DBuffer2>() {
@@ -268,7 +486,7 @@ fn sample_image(
                 let bytes = std::slice::from_raw_parts(base, length as usize);
                 (scanline as usize)
                     .checked_sub(base as usize)
-                    .and_then(|first| bgra_image(bytes, width, height, first, pitch))
+                    .and_then(|first| bgra_frame(bytes, width, height, first, pitch))
             } else {
                 None
             };
@@ -285,7 +503,7 @@ fn sample_image(
             let stride = linear_stride(width, height, stride, bytes.len());
             let pitch = stride.unsigned_abs() as usize;
             let first = if stride < 0 { pitch * (height - 1) } else { 0 };
-            bgra_image(bytes, width, height, first, stride)
+            bgra_frame(bytes, width, height, first, stride)
         } else {
             None
         };
@@ -294,7 +512,7 @@ fn sample_image(
     }
 }
 
-#[cfg(all(feature = "legacy-ui", windows))]
+#[cfg(all(windows, any(feature = "legacy-ui", feature = "blitz-ui")))]
 fn linear_stride(width: usize, height: usize, reported: i32, length: usize) -> i32 {
     // The software AVC decoder may return padded macroblocks in a linear buffer.
     let padded_pitch = width.next_multiple_of(16) * 4;
@@ -306,33 +524,32 @@ fn linear_stride(width: usize, height: usize, reported: i32, length: usize) -> i
     }
 }
 
-#[cfg(all(feature = "legacy-ui", windows))]
-fn bgra_image(
+#[cfg(all(windows, any(feature = "legacy-ui", feature = "blitz-ui")))]
+fn bgra_frame(
     bytes: &[u8],
     width: usize,
     height: usize,
     first: usize,
     stride: i32,
-) -> Option<ColorImage> {
-    use egui::Color32;
-
+) -> Option<DecodedFrame> {
     let stride = stride as isize;
     let row_bytes = width * 4;
     if stride.unsigned_abs() < row_bytes {
         return None;
     }
-    let mut image = ColorImage::new([width, height], Color32::BLACK);
-    for (y, target) in image.pixels.chunks_exact_mut(width).enumerate() {
+    let mut bgra = Vec::with_capacity(row_bytes * height);
+    for y in 0..height {
         let start = first.checked_add_signed(y as isize * stride)?;
-        let pixels = bytes.get(start..start.checked_add(row_bytes)?)?;
-        for (target, bgra) in target.iter_mut().zip(pixels.as_chunks::<4>().0) {
-            *target = Color32::from_rgb(bgra[2], bgra[1], bgra[0]);
-        }
+        bgra.extend_from_slice(bytes.get(start..start.checked_add(row_bytes)?)?);
     }
-    Some(image)
+    Some(DecodedFrame {
+        width: width as u32,
+        height: height as u32,
+        bgra,
+    })
 }
 
-#[cfg(all(feature = "legacy-ui", test, windows))]
+#[cfg(all(test, windows, any(feature = "legacy-ui", feature = "blitz-ui")))]
 mod tests {
     #[test]
     fn padded_rows_follow_the_reported_scanline_and_pitch() {
@@ -340,15 +557,13 @@ mod tests {
         assert_eq!(super::linear_stride(360, 360, -1440, 541696), -1472);
         assert_eq!(super::linear_stride(310, 414, 1240, 1240 * 414), 1240);
         let bgra = [3, 2, 1, 255, 0, 0, 0, 0, 6, 5, 4, 255, 0, 0, 0, 0];
-        let image = super::bgra_image(&bgra, 1, 2, 8, -8).unwrap();
-        let pixels = image
-            .pixels
-            .iter()
-            .map(|pixel| [pixel.r(), pixel.g(), pixel.b()])
-            .collect::<Vec<_>>();
-        assert_eq!(pixels, [[4, 5, 6], [1, 2, 3]]);
+        let frame = super::bgra_frame(&bgra, 1, 2, 8, -8).unwrap();
+        assert_eq!((frame.width, frame.height), (1, 2));
+        assert_eq!(frame.bgra, [6, 5, 4, 255, 3, 2, 1, 255]);
+        assert!(super::bgra_frame(&bgra, 1, 3, 8, -8).is_none());
     }
 
+    #[cfg(feature = "legacy-ui")]
     #[test]
     #[ignore = "requires an Apple motion MP4 and Windows Media Foundation"]
     fn apple_motion_mp4_decodes_distinct_frames() {

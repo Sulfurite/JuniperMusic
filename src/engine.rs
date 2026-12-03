@@ -1,5 +1,8 @@
 #[cfg(feature = "legacy-ui")]
-use crate::{art::{self, Art, Key}, motion};
+use crate::{
+    art::{self, Art, Key},
+    motion,
+};
 use crate::{
     catalog::{self, ApiError, Catalog, Page, Storefront, ViewQuery},
     core::{AuthFields, AuthStage, AuthStatus, Core, CoreError, Doctor, Hello, ResolvedPaths},
@@ -101,7 +104,7 @@ pub enum Command {
     Favorite(Track, String),
     #[cfg(feature = "dioxus-app")]
     FavoriteIds,
-    Lyrics(u64, Option<Track>),
+    Lyrics(u64, Option<Track>, lyrics::SpicyMode),
     /// Dominant colour of an artwork template, answered with `Event::CoverTone`.
     #[cfg(feature = "dioxus-app")]
     CoverTone(String),
@@ -147,7 +150,10 @@ impl Engine {
             .worker_threads(3)
             .enable_all()
             .build()?;
-        let messages = Events { tx, wake: Arc::new(wake) };
+        let messages = Events {
+            tx,
+            wake: Arc::new(wake),
+        };
         let worker = thread::Builder::new()
             .name("juniper-engine".into())
             .spawn(move || {
@@ -403,7 +409,8 @@ impl Actor {
             Command::CollectionTracks(id, collection) => {
                 abort(&mut self.collection_tracks);
                 let Some(catalog) = self.catalog.clone() else {
-                    self.events.send(Event::CollectionTracks(id, Err(ApiError::NoSession)));
+                    self.events
+                        .send(Event::CollectionTracks(id, Err(ApiError::NoSession)));
                     return;
                 };
                 let events = self.events.clone();
@@ -444,8 +451,14 @@ impl Actor {
                 if let Some(lookup) = lookup {
                     let events = self.events.clone();
                     self.yandex = Some(tokio::spawn(async move {
-                        let info = tokio::time::timeout(Duration::from_secs(12), crate::yandex::artist(lookup))
-                            .await.ok().flatten().map(Arc::new);
+                        let info = tokio::time::timeout(
+                            Duration::from_secs(12),
+                            crate::yandex::artist(lookup),
+                        )
+                        .await
+                        .ok()
+                        .flatten()
+                        .map(Arc::new);
                         events.send(Event::Yandex(id, info));
                     }));
                 }
@@ -600,13 +613,16 @@ impl Actor {
                     }
                 }
             }
-            Command::Lyrics(id, track) => {
+            Command::Lyrics(id, track, mode) => {
                 abort(&mut self.lyrics);
                 if let Some(track) = track {
                     let events = self.events.clone();
                     let catalog = self.catalog.clone();
                     self.lyrics = Some(tokio::spawn(async move {
-                        events.send(Event::Lyrics(id, lyrics::fetch(&track, catalog.as_deref()).await.map(Arc::new)));
+                        let result = lyrics::fetch(&track, catalog.as_deref(), mode)
+                            .await
+                            .map(Arc::new);
+                        events.send(Event::Lyrics(id, result));
                     }));
                 }
             }
@@ -615,13 +631,19 @@ impl Actor {
                 abort(&mut self.cover_tone);
                 let events = self.events.clone();
                 self.cover_tone = Some(tokio::spawn(async move {
-                    let key = crate::art::Key { template, pixels: 128, blur: false };
+                    let key = crate::art::Key {
+                        template,
+                        pixels: 128,
+                        blur: false,
+                    };
                     let tone = match catalog::http_client() {
                         Ok(client) => match crate::art::browser_bytes(&client, &key).await {
-                            Some(bytes) => tokio::task::spawn_blocking(move || crate::art::cover_tone(&bytes))
-                                .await
-                                .ok()
-                                .flatten(),
+                            Some(bytes) => {
+                                tokio::task::spawn_blocking(move || crate::art::cover_tone(&bytes))
+                                    .await
+                                    .ok()
+                                    .flatten()
+                            }
                             None => None,
                         },
                         Err(_) => None,
@@ -906,8 +928,7 @@ impl Actor {
                 return;
             }
         };
-        let mut params =
-            json!({ "trackId": track.id, "position": play.position, "quality": play.quality.wire() });
+        let mut params = json!({ "trackId": track.id, "position": play.position, "quality": play.quality.wire() });
         if let Some(next) = play.next_id {
             params["nextTrackId"] = json!(next);
         }
@@ -916,7 +937,11 @@ impl Actor {
             return;
         };
         let rpc = core.rpc.clone();
-        let playback = Active { generation: play.generation, id: track.id, quality: play.quality };
+        let playback = Active {
+            generation: play.generation,
+            id: track.id,
+            quality: play.quality,
+        };
         self.starting_audio = Some(tokio::spawn(async move {
             let result = rpc.call("play", Some(params)).await;
             StartedAudio { playback, result }
@@ -924,12 +949,16 @@ impl Actor {
     }
 
     async fn finish_start_play(&mut self, started: StartedAudio) {
-        if let Err(error) = &started.result && error.connection_lost() {
+        if let Err(error) = &started.result
+            && error.connection_lost()
+        {
             self.handle_control_error(*error).await;
             return;
         }
         if let Some(volume) = self.volume_after_start.take() {
-            if let Err(error) = self.control::<Value>("volume", Some(json!({"percent": volume}))).await
+            if let Err(error) = self
+                .control::<Value>("volume", Some(json!({"percent": volume})))
+                .await
                 && error.connection_lost()
             {
                 return;

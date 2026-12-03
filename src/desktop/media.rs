@@ -1,18 +1,24 @@
 use super::controls::Glyph;
-use crate::{art, catalog, motion};
-use dioxus::{
-    desktop::{
-        Config,
-        wry::http::{Request, Response, header},
-    },
-    prelude::*,
+use crate::catalog;
+#[cfg(feature = "dioxus-ui")]
+use crate::{art, motion};
+#[cfg(feature = "dioxus-ui")]
+use dioxus::desktop::{
+    Config,
+    wry::http::{Request, Response, header},
 };
+use dioxus::prelude::*;
+#[cfg(feature = "dioxus-ui")]
 use std::{borrow::Cow, collections::VecDeque, sync::Arc};
+#[cfg(feature = "dioxus-ui")]
 use tokio::sync::{Mutex, Semaphore};
 
+#[cfg(feature = "dioxus-ui")]
 type VideoCache = Arc<Mutex<VecDeque<(String, Arc<Vec<u8>>)>>>;
+#[cfg(feature = "dioxus-ui")]
 type Body = Cow<'static, [u8]>;
 
+#[cfg(feature = "dioxus-ui")]
 pub(super) fn configure(config: Config) -> Config {
     let client = catalog::http_client().ok();
     let videos = VideoCache::default();
@@ -36,6 +42,7 @@ pub(super) fn configure(config: Config) -> Config {
     })
 }
 
+#[cfg(feature = "dioxus-ui")]
 async fn respond(
     request: Request<Vec<u8>>,
     client: &reqwest::Client,
@@ -134,6 +141,7 @@ async fn respond(
     }
 }
 
+#[cfg(feature = "dioxus-ui")]
 fn byte_range(value: &str, len: usize) -> Option<(usize, usize)> {
     let (start, end) = value.strip_prefix("bytes=")?.split_once('-')?;
     let last = len.checked_sub(1)?;
@@ -150,7 +158,7 @@ fn byte_range(value: &str, len: usize) -> Option<(usize, usize)> {
     (start <= end).then_some((start, end))
 }
 
-#[cfg(test)]
+#[cfg(all(test, feature = "dioxus-ui"))]
 mod tests {
     use super::byte_range;
 
@@ -165,7 +173,7 @@ mod tests {
     }
 }
 
-fn source(path: &str, raw: &str, size: u32) -> String {
+pub(super) fn source(path: &str, raw: &str, size: u32) -> String {
     let base = if cfg!(windows) {
         "http://juniper-media.localhost"
     } else {
@@ -188,13 +196,17 @@ pub(super) fn Cover(
     #[props(default)] eager: bool,
 ) -> Element {
     let art = art.filter(|url| catalog::artwork_url(url, pixels).is_some());
-    let images = mosaic.iter().filter(|url| catalog::artwork_url(url, pixels).is_some()).take(4).collect::<Vec<_>>();
+    let images = mosaic
+        .iter()
+        .filter(|url| catalog::artwork_url(url, pixels).is_some())
+        .take(4)
+        .collect::<Vec<_>>();
     let motion = motion.filter(|url| crate::motion::manifest_url(url).is_some());
     rsx! {
         span { class: "cover {class}", "aria-hidden": "true",
             Glyph { name: "note" }
             if let Some(art) = art {
-                img { src: source("art", &art, pixels), alt: "", loading: if eager { "eager" } else { "lazy" },
+                img { key: "{art}-{pixels}", src: source("art", &art, pixels), alt: "", loading: if eager { "eager" } else { "lazy" },
                     crossorigin: "anonymous", decoding: "async", draggable: "false",
                 }
             } else if images.len() == 4 {
@@ -207,8 +219,26 @@ pub(super) fn Cover(
                 img { src: source("art", url, pixels), alt: "", loading: "lazy", decoding: "async", draggable: "false" }
             }
             if let Some(motion) = motion {
-                video { "data-motion-src": source("video", &motion, 0), muted: true, autoplay: true, r#loop: true, playsinline: true, preload: "none" }
+                MotionCover { key: "{motion}", url: motion }
             }
         }
+    }
+}
+
+#[component]
+fn MotionCover(url: String) -> Element {
+    #[cfg(all(feature = "blitz-ui", windows))]
+    return rsx! { super::artwork::MotionArtwork { url } };
+    #[cfg(all(feature = "dioxus-ui", not(feature = "blitz-ui")))]
+    return rsx! {
+        video { "data-motion-src": source("video", &url, 0), muted: true, autoplay: true, r#loop: true, playsinline: true, preload: "none" }
+    };
+    #[cfg(not(any(
+        all(feature = "blitz-ui", windows),
+        all(feature = "dioxus-ui", not(feature = "blitz-ui"))
+    )))]
+    {
+        let _ = url;
+        None
     }
 }

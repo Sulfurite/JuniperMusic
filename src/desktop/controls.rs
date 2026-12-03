@@ -9,7 +9,94 @@ use crate::{
     engine::Command,
     model::{Playback, Repeat},
 };
-use dioxus::prelude::*;
+use dioxus::{
+    html::{
+        input_data::MouseButton,
+        point_interaction::{InteractionLocation, PointerInteraction},
+    },
+    prelude::*,
+};
+
+#[cfg(feature = "blitz-ui")]
+#[derive(Clone, Copy)]
+struct NativeControls {
+    overlay: Signal<Option<(u64, Element)>>,
+    /// A list opened from a control inside the open panel (a dropdown in a popover).
+    nested: Signal<Option<(u64, Element)>>,
+    drag: CopyValue<Option<SliderDrag>>,
+}
+
+pub(super) fn use_overlay() {
+    #[cfg(feature = "blitz-ui")]
+    use_context_provider(|| NativeControls {
+        overlay: Signal::new(None),
+        nested: Signal::new(None),
+        drag: CopyValue::new(None),
+    });
+}
+
+#[component]
+pub(super) fn Overlay() -> Element {
+    #[cfg(feature = "blitz-ui")]
+    {
+        let ui = use_context::<Ui>();
+        let controls = use_context::<NativeControls>();
+        let menu = (ui.menu)();
+        let overlay = controls.overlay.read();
+        if let Some((id, panel)) = &*overlay
+            && Some(*id) == menu
+        {
+            let nested = controls.nested.read().as_ref().map(|(_, list)| list.clone());
+            return rsx! {
+                {panel.clone()}
+                if let Some(list) = nested { {list} }
+            };
+        }
+    }
+    rsx! {}
+}
+
+#[cfg(feature = "blitz-ui")]
+fn use_native_overlay(id: u64, panel: Option<Element>) {
+    let ui = use_context::<Ui>();
+    let NativeControls { mut overlay, .. } = use_context();
+    use_effect(use_reactive((&panel,), move |(panel,)| {
+        if let Some(panel) = panel
+            && *ui.menu.peek() == Some(id)
+        {
+            overlay.set(Some((id, panel)));
+        } else if overlay
+            .peek()
+            .as_ref()
+            .is_some_and(|(owner, _)| *owner == id)
+        {
+            overlay.set(None);
+        }
+    }));
+    use_drop(move || {
+        if *ui.menu.peek() == Some(id) {
+            close_menu(ui);
+        }
+        if overlay
+            .peek()
+            .as_ref()
+            .is_some_and(|(owner, _)| *owner == id)
+        {
+            overlay.set(None);
+        }
+    });
+}
+
+/// Blitz 0.2 doesn't paint an input's `placeholder`. In the native build this draws it in
+/// the input's place, under the transparent field, while the value is empty.
+#[component]
+pub(super) fn Placeholder(text: &'static str, shown: bool) -> Element {
+    if cfg!(feature = "blitz-ui") && shown {
+        rsx! { span { class: "native-placeholder", "aria-hidden": "true", "{text}" } }
+    } else {
+        rsx! {}
+    }
+}
 
 #[component]
 pub(super) fn Glyph(name: &'static str) -> Element {
@@ -48,11 +135,13 @@ pub(super) fn Glyph(name: &'static str) -> Element {
         "window-maximize" => "M6 6h12v12H6z",
         "window-restore" => "M9 6h9v9M6 9h9v9H6z",
         "share" => "M12 15V3m-4 4 4-4 4 4M8 10H5v10h14V10h-3",
-        "more" => "M5 12h.1m6.9 0h.1m6.9 0h.1",
-        "info" => "M12 11v5m0-8h.1M21 12a9 9 0 1 1-18 0 9 9 0 0 1 18 0Z",
+        "info" => "M12 11v5M21 12a9 9 0 1 1-18 0 9 9 0 0 1 18 0Z",
         _ => "",
     };
+    // Dots are filled circles: Vello draws no round caps on a zero-length stroke.
     let filled = match name {
+        "more" => "M6 12a1 1 0 1 1-2 0 1 1 0 0 1 2 0Zm7 0a1 1 0 1 1-2 0 1 1 0 0 1 2 0Zm7 0a1 1 0 1 1-2 0 1 1 0 0 1 2 0Z",
+        "info" => "M13 8a1 1 0 1 1-2 0 1 1 0 0 1 2 0Z",
         "star-filled" => "m12 3 2.7 5.5 6.1.9-4.4 4.3 1 6.1-5.4-2.9-5.4 2.9 1-6.1-4.4-4.3 6.1-.9z",
         "play" => "M8 4.7a1 1 0 0 1 1.55-.83l11 7.33a1 1 0 0 1 0 1.66l-11 7.33A1 1 0 0 1 8 19.36z",
         "pause" => "M7 5h3.5v14H7zm6.5 0H17v14h-3.5z",
@@ -88,7 +177,8 @@ pub(super) fn IconButton(
             "aria-label": label,
             title: label,
             disabled,
-            onclick: move |event| action.call(event),
+            onmousedown: stop_window_drag,
+            onclick: move |event| if !disabled { action.call(event) },
             if busy { Spinner {} } else { Glyph { name: icon } }
         }
     }
@@ -119,9 +209,8 @@ pub(super) struct MenuScope {
 
 impl MenuScope {
     fn new() -> Self {
-        static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
         Self {
-            id: NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed),
+            id: next_control_id(),
             origin: Signal::new((0.0, 0.0, false)),
         }
     }
@@ -132,16 +221,70 @@ impl MenuScope {
         menu.set(Some(self.id));
     }
 
-    /// Handler for `oncontextmenu` on the element the menu belongs to.
+    /// The WebView emits a dedicated context-menu event (including keyboard activation).
     pub(super) fn on_context(self, ui: Ui) -> impl FnMut(MouseEvent) + 'static {
-        use dioxus::html::point_interaction::InteractionLocation;
         move |event: MouseEvent| {
+            event.prevent_default();
+            if !cfg!(feature = "blitz-ui") {
+                event.stop_propagation();
+                let point = event.client_coordinates();
+                self.open_at(ui, point.x, point.y, false);
+            }
+        }
+    }
+
+    /// Blitz emits secondary mousedown instead of a dedicated context-menu event.
+    pub(super) fn on_context_down(self, ui: Ui) -> impl FnMut(MouseEvent) + 'static {
+        move |event: MouseEvent| {
+            if !cfg!(feature = "blitz-ui") || event.trigger_button() != Some(MouseButton::Secondary)
+            {
+                return;
+            }
             event.prevent_default();
             event.stop_propagation();
             let point = event.client_coordinates();
             self.open_at(ui, point.x, point.y, false);
         }
     }
+
+    #[cfg(feature = "blitz-ui")]
+    fn anchor_id(self) -> String {
+        format!("native-menu-trigger-{}", self.id)
+    }
+
+    #[cfg(feature = "blitz-ui")]
+    fn open_from_trigger(self, ui: Ui, window: shell::Window, event: MouseEvent, flyout: bool) {
+        let point = event.client_coordinates();
+        self.open_measured(ui, window, (point.x, point.y + 5.0, !flyout), flyout);
+    }
+
+    #[cfg(feature = "blitz-ui")]
+    fn open_measured(
+        mut self,
+        ui: Ui,
+        window: shell::Window,
+        fallback: (f64, f64, bool),
+        flyout: bool,
+    ) {
+        self.open_at(ui, fallback.0, fallback.1, fallback.2);
+        spawn(async move {
+            if let Some(rect) = window.measure(self.anchor_id()).await
+                && *ui.menu.peek() == Some(self.id)
+                && *self.origin.peek() == fallback
+            {
+                self.origin.set(if flyout {
+                    (rect.x + rect.width + 8.0, rect.y, false)
+                } else {
+                    (rect.x + rect.width, rect.y + rect.height + 5.0, true)
+                });
+            }
+        });
+    }
+}
+
+fn next_control_id() -> u64 {
+    static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+    NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
 }
 
 /// A menu scope for a row component; pass it to the row's `ContextMenu` and use
@@ -165,9 +308,35 @@ pub(super) fn ContextMenu(
     let ui = use_context::<Ui>();
     let own = use_hook(MenuScope::new);
     let scope = scope.unwrap_or(own);
-    let mut trigger = use_signal(|| None::<std::rc::Rc<MountedData>>);
     let open = (ui.menu)() == Some(scope.id);
     let flyout = class.contains("library-flyout");
+    let panel = open
+        .then(|| rsx! { MenuLayer { label, origin: scope.origin, anchored: !flyout, {children} } });
+    #[cfg(feature = "blitz-ui")]
+    {
+        use_native_overlay(scope.id, panel);
+        let window = shell::use_window();
+        return rsx! {
+            div { class: "context-anchor {class}",
+                button {
+                    id: scope.anchor_id(),
+                    class: "icon-button", "aria-label": label, title: label,
+                    "aria-expanded": open.to_string(), "aria-haspopup": "menu",
+                    onmousedown: stop_window_drag,
+                    onclick: move |event| {
+                        event.stop_propagation();
+                        if open { close_menu(ui); } else {
+                            scope.open_from_trigger(ui, window.clone(), event, flyout);
+                        }
+                    },
+                    Glyph { name: icon }
+                }
+            }
+        };
+    }
+    #[cfg(not(feature = "blitz-ui"))]
+    let mut trigger = use_signal(|| None::<std::rc::Rc<MountedData>>);
+    #[cfg(not(feature = "blitz-ui"))]
     rsx! {
         div { class: "context-anchor {class}",
             button {
@@ -193,14 +362,12 @@ pub(super) fn ContextMenu(
                 },
                 Glyph { name: icon }
             }
-            if open {
-                MenuLayer { label, origin: scope.origin, anchored: !flyout, {children} }
-            }
+            if let Some(panel) = panel { {panel} }
         }
     }
 }
 
-fn close_menu(ui: Ui) {
+pub(super) fn close_menu(ui: Ui) {
     let mut menu = ui.menu;
     if menu.peek().is_some() {
         menu.set(None);
@@ -208,33 +375,74 @@ fn close_menu(ui: Ui) {
 }
 
 #[component]
-fn MenuLayer(label: &'static str, origin: Signal<(f64, f64, bool)>, anchored: bool, children: Element) -> Element {
+fn MenuShade() -> Element {
     let ui = use_context::<Ui>();
-    let [width, height] = super::shell::use_window().viewport();
-    let (x, y, below) = origin();
-    const EDGE: f64 = 8.0;
-    // Open toward the side with more room; the far edge stays inside the window.
-    let horizontal = if anchored && below {
-        format!("right:{:.0}px;", (width - x).max(EDGE))
-    } else if x > width / 2.0 {
-        format!("right:{:.0}px;", (width - x).max(EDGE))
-    } else {
-        format!("left:{:.0}px;", x.max(EDGE))
-    };
-    let (vertical, room) = if y > height * 0.6 {
-        let bottom = if below { height - y + 10.0 } else { height - y };
-        (format!("bottom:{:.0}px;", bottom.max(EDGE)), height - bottom - EDGE)
-    } else {
-        (format!("top:{:.0}px;", y.max(EDGE)), height - y - EDGE)
-    };
+    #[cfg(feature = "blitz-ui")]
+    {
+        return rsx! {
+            div { class: "menu-shade",
+                onmousedown: move |event| {
+                    if event.trigger_button() == Some(MouseButton::Secondary) {
+                        close_menu(ui);
+                    }
+                    event.stop_propagation();
+                },
+                onclick: move |event| { event.stop_propagation(); close_menu(ui); },
+            }
+        };
+    }
+    #[cfg(not(feature = "blitz-ui"))]
     rsx! {
         div { class: "menu-shade",
             onmousedown: move |event| { event.stop_propagation(); close_menu(ui); },
             oncontextmenu: move |event| { event.prevent_default(); event.stop_propagation(); close_menu(ui); },
             onwheel: move |_| close_menu(ui),
         }
+    }
+}
+
+#[component]
+fn MenuLayer(
+    label: &'static str,
+    origin: Signal<(f64, f64, bool)>,
+    anchored: bool,
+    children: Element,
+) -> Element {
+    let ui = use_context::<Ui>();
+    let [width, height] = super::shell::use_window().viewport();
+    let (x, y, below) = origin();
+    const EDGE: f64 = 8.0;
+    // Open toward the side with more room; the far edge stays inside the window.
+    let horizontal = if (anchored && below) || x > width / 2.0 {
+        let right = (width - x).clamp(EDGE, (width - 206.0 - EDGE).max(EDGE));
+        format!("right:{right:.0}px;")
+    } else {
+        format!("left:{:.0}px;", x.max(EDGE))
+    };
+    let (vertical, room) = if y > height * 0.6 {
+        let bottom = if below { height - y + 10.0 } else { height - y };
+        (
+            format!("bottom:{:.0}px;", bottom.max(EDGE)),
+            height - bottom - EDGE,
+        )
+    } else {
+        (format!("top:{:.0}px;", y.max(EDGE)), height - y - EDGE)
+    };
+    let max_height = room.max(1.0);
+    #[cfg(feature = "blitz-ui")]
+    return rsx! {
+        MenuShade {}
         div { class: "context-menu", role: "menu", "aria-label": label,
-            style: "{horizontal}{vertical}max-height:{room.max(120.0):.0}px",
+            style: "{horizontal}{vertical}max-height:{max_height:.0}px",
+            onclick: move |_| close_menu(ui),
+            {children}
+        }
+    };
+    #[cfg(not(feature = "blitz-ui"))]
+    rsx! {
+        MenuShade {}
+        div { class: "context-menu", role: "menu", "aria-label": label,
+            style: "{horizontal}{vertical}max-height:{max_height:.0}px",
             onmounted: move |event| { spawn(async move { let _ = event.data().set_focus(true).await; }); },
             tabindex: "-1",
             // Item buttons run first; the click then bubbles here and closes the menu.
@@ -278,6 +486,33 @@ pub(super) fn Popover(
     let ui = use_context::<Ui>();
     let own = use_hook(MenuScope::new);
     let open = (ui.menu)() == Some(own.id);
+    #[cfg(feature = "blitz-ui")]
+    {
+        let window = shell::use_window();
+        use_native_overlay(
+            own.id,
+            open.then(|| {
+                rsx! {
+                    NativePopover { body, origin: own.origin, {children} }
+                }
+            }),
+        );
+        return rsx! {
+            div { class: "popover {class}", "data-open": open.to_string(),
+                button { id: own.anchor_id(), class: "icon-button", title: label, "aria-label": label,
+                    "aria-expanded": open.to_string(),
+                    onmousedown: stop_window_drag,
+                    onclick: move |event| {
+                        if open { close_menu(ui); } else {
+                            own.open_from_trigger(ui, window.clone(), event, false);
+                        }
+                    },
+                    Glyph { name: icon }
+                }
+            }
+        };
+    }
+    #[cfg(not(feature = "blitz-ui"))]
     rsx! {
         div { class: "popover {class}", "data-open": open.to_string(),
             button { class: "icon-button", title: label, "aria-label": label, "aria-expanded": open.to_string(),
@@ -285,9 +520,7 @@ pub(super) fn Popover(
                 Glyph { name: icon }
             }
             if open {
-                div { class: "menu-shade",
-                    onmousedown: move |event| { event.stop_propagation(); close_menu(ui); },
-                }
+                MenuShade {}
                 div { class: "popover-body {body}",
                     onkeydown: move |event| if event.key() == Key::Escape { close_menu(ui) },
                     {children}
@@ -295,6 +528,263 @@ pub(super) fn Popover(
             }
         }
     }
+}
+
+#[cfg(feature = "blitz-ui")]
+#[component]
+fn NativePopover(
+    body: &'static str,
+    origin: Signal<(f64, f64, bool)>,
+    children: Element,
+) -> Element {
+    use_context_provider(|| InPopover(Signal::new(None)));
+    let [width, height] = shell::use_window().viewport();
+    let (x, y, _) = origin();
+    let panel_width = if body == "volume-body" { 228.0 } else { 320.0 };
+    let right = (width - x).clamp(8.0, (width - panel_width - 8.0).max(8.0));
+    let (vertical, room) = if y > height * 0.6 {
+        (
+            format!("bottom:{:.0}px", (height - y + 36.0).max(8.0)),
+            y - 44.0,
+        )
+    } else {
+        (format!("top:{:.0}px", y.max(8.0)), height - y - 8.0)
+    };
+    rsx! {
+        MenuShade {}
+        div { class: "popover-body native-popover {body}", style: "right:{right:.0}px;{vertical};max-height:{room.max(1.0):.0}px",
+            {children}
+        }
+    }
+}
+
+#[cfg(feature = "blitz-ui")]
+#[derive(Clone, Copy)]
+struct InPopover(Signal<Option<u64>>);
+
+#[cfg(feature = "blitz-ui")]
+fn use_nested_list(id: u64, list: Option<Element>) {
+    let NativeControls { mut nested, .. } = use_context();
+    use_effect(use_reactive((&list,), move |(list,)| {
+        if let Some(list) = list {
+            nested.set(Some((id, list)));
+        } else if nested.peek().as_ref().is_some_and(|(owner, _)| *owner == id) {
+            nested.set(None);
+        }
+    }));
+    use_drop(move || {
+        if nested.peek().as_ref().is_some_and(|(owner, _)| *owner == id) {
+            nested.set(None);
+        }
+    });
+}
+
+/// The option list of a dropdown, placed under (or above) its select like the WebView's
+/// `select` list. Inside a popover it closes on its own and leaves the popover open.
+#[cfg(feature = "blitz-ui")]
+#[component]
+fn DropdownList(
+    label: &'static str,
+    anchor: shell::ElementRect,
+    count: usize,
+    close: EventHandler<()>,
+    children: Element,
+) -> Element {
+    const EDGE: f64 = 8.0;
+    const GAP: f64 = 4.0;
+    let [width, height] = shell::use_window().viewport();
+    // `.dropdown-item` is 34 px tall with a 1 px gap; 5 px padding and a 1 px border per side.
+    let wanted = count as f64 * 35.0 + 12.0;
+    let below = height - (anchor.y + anchor.height) - GAP - EDGE;
+    let above = anchor.y - GAP - EDGE;
+    let (vertical, room) = if below >= wanted.min(240.0) || below >= above {
+        (format!("top:{:.0}px;", anchor.y + anchor.height + GAP), below)
+    } else {
+        (format!("bottom:{:.0}px;", height - anchor.y + GAP), above)
+    };
+    let list_width = anchor.width.max(120.0);
+    let left = anchor.x.clamp(EDGE, (width - list_width - EDGE).max(EDGE));
+    rsx! {
+        div { class: "menu-shade",
+            onmousedown: move |event| {
+                event.stop_propagation();
+                if event.trigger_button() == Some(MouseButton::Secondary) { close.call(()); }
+            },
+            onclick: move |event| { event.stop_propagation(); close.call(()); },
+        }
+        div { class: "context-menu dropdown-list", role: "menu", "aria-label": label,
+            style: "left:{left:.0}px;{vertical}min-width:{list_width:.0}px;max-height:{room.max(1.0):.0}px",
+            onclick: move |event| { event.stop_propagation(); close.call(()); },
+            {children}
+        }
+    }
+}
+
+#[derive(PartialEq, Clone)]
+pub(super) struct DropdownOption {
+    value: String,
+    label: String,
+    disabled: bool,
+}
+
+impl DropdownOption {
+    pub(super) fn new(value: impl Into<String>, label: impl Into<String>) -> Self {
+        Self {
+            value: value.into(),
+            label: label.into(),
+            disabled: false,
+        }
+    }
+
+    pub(super) fn disabled(mut self, disabled: bool) -> Self {
+        self.disabled = disabled;
+        self
+    }
+}
+
+#[component]
+pub(super) fn Dropdown(
+    label: &'static str,
+    #[props(into)] value: String,
+    options: Vec<DropdownOption>,
+    change: EventHandler<String>,
+    #[props(default)] disabled: bool,
+) -> Element {
+    #[cfg(feature = "blitz-ui")]
+    {
+        let ui = use_context::<Ui>();
+        let scope = use_hook(MenuScope::new);
+        let inline_menu = try_consume_context::<InPopover>().map(|popover| popover.0);
+        let inline = inline_menu.is_some();
+        let active = inline_menu.unwrap_or(ui.menu)() == Some(scope.id);
+        let window = shell::use_window();
+        let options_len = options.len();
+        let selected = options
+            .iter()
+            .find(|item| item.value == value)
+            .map_or_else(|| "—".to_owned(), |item| item.label.clone());
+        let keyboard_options = options.clone();
+        let keyboard_value = value.clone();
+        // The list opens from the measured select, like a WebView `select`: inside a popover it is
+        // a nested list that keeps the popover open, elsewhere it is the window's open menu.
+        let menu = inline_menu.unwrap_or(ui.menu);
+        let mut anchor = use_signal(|| None::<shell::ElementRect>);
+        let toggle = move || {
+            let mut menu = menu;
+            if active {
+                menu.set(None);
+                return;
+            }
+            anchor.set(None);
+            menu.set(Some(scope.id));
+            let window = window.clone();
+            spawn(async move {
+                if let Some(rect) = window.measure(scope.anchor_id()).await
+                    && *menu.peek() == Some(scope.id)
+                {
+                    anchor.set(Some(rect));
+                }
+            });
+        };
+        let mut click_toggle = toggle.clone();
+        let mut key_toggle = toggle;
+        let close = move |_: ()| {
+            let mut menu = menu;
+            if *menu.peek() == Some(scope.id) {
+                menu.set(None);
+            }
+        };
+        let panel = rsx! {
+            for item in options {
+                {
+                    let chosen = item.value == value;
+                    let keyboard_value = item.value.clone();
+                    let mouse_value = item.value.clone();
+                    rsx! {
+                        button {
+                            key: "{item.value}",
+                            class: "dropdown-item", role: "menuitemradio", "aria-checked": chosen.to_string(),
+                            "data-selected": chosen.to_string(), disabled: item.disabled,
+                            onclick: move |event| {
+                                event.stop_propagation();
+                                if !item.disabled {
+                                    change.call(mouse_value.clone());
+                                    close(());
+                                }
+                            },
+                            onkeydown: move |event| if !item.disabled && activation_key(&event) {
+                                change.call(keyboard_value.clone());
+                                close(());
+                            },
+                            "{item.label}"
+                        }
+                    }
+                }
+            }
+        };
+        let list = anchor().filter(|_| active).map(|rect| {
+            rsx! {
+                DropdownList { label, anchor: rect, count: options_len, close, {panel} }
+            }
+        });
+        if inline {
+            use_nested_list(scope.id, list);
+        } else {
+            use_native_overlay(scope.id, list);
+        }
+        return rsx! {
+            div { class: if inline { "inline-dropdown" } else { "native-dropdown" },
+                button {
+                    id: scope.anchor_id(), class: "native-select", "aria-label": label, title: label, disabled,
+                    "aria-haspopup": "menu", "aria-expanded": active.to_string(),
+                    onmousedown: stop_window_drag,
+                    onclick: move |event| {
+                        event.stop_propagation();
+                        if !disabled { click_toggle(); }
+                    },
+                    onkeydown: move |event| {
+                        if disabled { return; }
+                        if activation_key(&event) {
+                            key_toggle();
+                            return;
+                        }
+                        if matches!(event.key(), Key::ArrowUp | Key::ArrowDown) {
+                            let mut available = keyboard_options.iter().filter(|item| !item.disabled).collect::<Vec<_>>();
+                            if event.key() == Key::ArrowUp { available.reverse(); }
+                            let current = available.iter().position(|item| item.value == keyboard_value);
+                            let item = current.and_then(|index| available.get(index + 1)).or_else(|| available.first());
+                            if let Some(item) = item {
+                                event.prevent_default();
+                                event.stop_propagation();
+                                change.call(item.value.clone());
+                            }
+                        }
+                    },
+                    span { "{selected}" }
+                    Glyph { name: "down" }
+                }
+            }
+        };
+    }
+    #[cfg(not(feature = "blitz-ui"))]
+    rsx! {
+        select { "aria-label": label, value, disabled,
+            onchange: move |event| change.call(event.value()),
+            for item in options {
+                option { key: "{item.value}", value: "{item.value}", disabled: item.disabled, "{item.label}" }
+            }
+        }
+    }
+}
+
+pub(super) fn activation_key(event: &KeyboardEvent) -> bool {
+    let active =
+        event.key() == Key::Enter || matches!(event.key(), Key::Character(key) if key == " ");
+    if active {
+        event.prevent_default();
+        event.stop_propagation();
+    }
+    active
 }
 
 #[component]
@@ -366,14 +856,24 @@ pub(super) fn Transport() -> Element {
     };
     let mini_window = window.clone();
     let expansion_window = window.clone();
-    let expansion_label = if player.mini_expanded { "Компактный мини-плеер" } else { "Расширить мини-плеер" };
+    #[cfg(feature = "blitz-ui")]
+    let title_drag = use_native_window_drag(ui, window.clone());
+    #[cfg(not(feature = "blitz-ui"))]
+    let title_drag = |_: MouseEvent| {};
+    let expansion_label = if player.mini_expanded {
+        "Компактный мини-плеер"
+    } else {
+        "Расширить мини-плеер"
+    };
     rsx! {
-        header { class: "titlebar",
+        header { class: "titlebar", onmousedown: title_drag,
             if mini && player.mini_expanded {
                 Cover { art: player.settings.queue.current.as_ref().and_then(|track| track.art.clone()), pixels: 720, class: "mini-backdrop" }
             }
-            WindowDrag { class: "titlebar-drag" }
-            WindowDrag { class: "window-drag-band" }
+            if !cfg!(feature = "blitz-ui") {
+                WindowDrag { class: "titlebar-drag" }
+                WindowDrag { class: "window-drag-band" }
+            }
             if mini { NowPlaying {} }
             div { class: "transport-start",
                 if !mini {
@@ -428,12 +928,18 @@ fn WindowButtons(mini: bool) -> Element {
     shell::use_window_events(move |event| {
         if event == shell::WindowEvent::Resized {
             let value = resized.is_maximized();
-            if *maximized.peek() != value { maximized.set(value); }
+            if *maximized.peek() != value {
+                maximized.set(value);
+            }
         }
     });
     let minimize = window.clone();
     let maximize = window.clone();
-    let (icon, label) = if maximized() { ("window-restore", "Восстановить окно") } else { ("window-maximize", "Развернуть окно") };
+    let (icon, label) = if maximized() {
+        ("window-restore", "Восстановить окно")
+    } else {
+        ("window-maximize", "Развернуть окно")
+    };
     rsx! {
         div { class: "window-actions",
             WindowDrag { class: "window-drag" }
@@ -458,10 +964,16 @@ fn WindowButtons(mini: bool) -> Element {
 /// playback updates for seconds at a time.
 #[component]
 pub(super) fn WindowDrag(class: &'static str) -> Element {
-    use dioxus::html::{input_data::MouseButton, point_interaction::PointerInteraction};
     let ui = use_context::<Ui>();
     let window = shell::use_window();
+    #[cfg(feature = "blitz-ui")]
+    {
+        let drag = use_native_window_drag(ui, window);
+        return rsx! { div { class, title: "Перетащить окно", onmousedown: drag } };
+    }
+    #[cfg(not(feature = "blitz-ui"))]
     let maximize = window.clone();
+    #[cfg(not(feature = "blitz-ui"))]
     rsx! {
         div { class, title: "Перетащить окно",
             onmousedown: move |event| {
@@ -479,6 +991,37 @@ pub(super) fn WindowDrag(class: &'static str) -> Element {
     }
 }
 
+#[cfg(feature = "blitz-ui")]
+fn use_native_window_drag(ui: Ui, window: shell::Window) -> impl FnMut(MouseEvent) + 'static {
+    let mut previous = use_signal(|| None::<(std::time::Instant, f64, f64)>);
+    move |event: MouseEvent| {
+        if event.trigger_button() != Some(MouseButton::Primary) {
+            return;
+        }
+        event.prevent_default();
+        event.stop_propagation();
+        let point = event.client_coordinates();
+        let now = std::time::Instant::now();
+        let double = previous.peek().is_some_and(|(time, x, y)| {
+            now.duration_since(time).as_millis() <= 500
+                && (x - point.x).abs() <= 5.0
+                && (y - point.y).abs() <= 5.0
+        });
+        if double && !ui.player.peek().settings.mini {
+            previous.set(None);
+            shell::later(window.clone(), |window| window.toggle_maximized());
+        } else {
+            previous.set(Some((now, point.x, point.y)));
+            window.drag();
+        }
+    }
+}
+
+fn stop_window_drag(event: MouseEvent) {
+    if cfg!(feature = "blitz-ui") && event.trigger_button() == Some(MouseButton::Primary) {
+        event.stop_propagation();
+    }
+}
 #[component]
 pub(super) fn PlayerControls() -> Element {
     let ui = use_context::<Ui>();
@@ -489,7 +1032,9 @@ pub(super) fn PlayerControls() -> Element {
     let available = player.playable();
     let current = player.settings.queue.current.is_some();
     let next = !player.settings.queue.upcoming.is_empty()
-        || (current && (repeat == Repeat::All || player.settings.extensions.wave_mode != crate::model::WaveMode::Off));
+        || (current
+            && (repeat == Repeat::All
+                || player.settings.extensions.wave_mode != crate::model::WaveMode::Off));
     let buffering = player.state.status == Playback::Buffering;
     let (play_icon, play_label) = if buffering {
         ("pause", "Буферизация. Нажмите для паузы")
@@ -515,6 +1060,199 @@ pub(super) fn PlayerControls() -> Element {
 }
 
 #[component]
+pub(super) fn Slider(
+    value: f64,
+    min: f64,
+    max: f64,
+    step: f64,
+    label: &'static str,
+    change: EventHandler<f64>,
+    #[props(default)] commit: Option<EventHandler<f64>>,
+    #[props(default)] disabled: bool,
+    #[props(default = "")] class: &'static str,
+    #[props(into)] value_text: Option<String>,
+) -> Element {
+    let percent = if max > min {
+        ((value - min) / (max - min)).clamp(0.0, 1.0) * 100.0
+    } else {
+        0.0
+    };
+    #[cfg(feature = "blitz-ui")]
+    {
+        let slider_id = use_hook(next_control_id);
+        let id = format!("native-slider-{slider_id}");
+        let anchor = id.clone();
+        let window = shell::use_window();
+        let NativeControls { mut drag, .. } = use_context();
+        use_drop(move || {
+            if drag
+                .peek()
+                .as_ref()
+                .is_some_and(|active| active.slider_id == slider_id)
+            {
+                drag.set(None);
+            }
+        });
+        return rsx! {
+            div { id, class: "native-slider {class}", role: "slider", tabindex: if disabled { "-1" } else { "0" },
+                "data-disabled": disabled.to_string(), "aria-disabled": disabled.to_string(),
+                "aria-label": label, "aria-valuemin": "{min}", "aria-valuemax": "{max}", "aria-valuenow": "{value}", "aria-valuetext": value_text,
+                style: "--level:{percent:.4}%",
+                onmousedown: move |event| {
+                    if disabled || max <= min || event.trigger_button() != Some(MouseButton::Primary) { return; }
+                    event.stop_propagation();
+                    let sequence = next_control_id();
+                    drag.set(Some(SliderDrag {
+                        slider_id, sequence, x: event.client_coordinates().x, released: false,
+                        bounds: None, last: None, min, max, step, change, commit,
+                    }));
+                    let anchor = anchor.clone();
+                    let window = window.clone();
+                    spawn(async move {
+                        let bounds = window.measure(anchor).await
+                            .filter(|rect| rect.width > 0.0)
+                            .map(|rect| (rect.x, rect.width));
+                        if let Some(active) = drag.write().as_mut().filter(|active| active.sequence == sequence) {
+                            active.bounds = bounds;
+                        } else {
+                            return;
+                        }
+                        if bounds.is_some() {
+                            update_slider_drag(drag);
+                        } else {
+                            drag.set(None);
+                        }
+                    });
+                },
+                onkeydown: move |event| {
+                    if disabled { return; }
+                    let target = match event.key() {
+                        Key::ArrowLeft | Key::ArrowDown => value - step,
+                        Key::ArrowRight | Key::ArrowUp => value + step,
+                        Key::Home => min,
+                        Key::End => max,
+                        Key::PageDown => value - (max - min) / 10.0,
+                        Key::PageUp => value + (max - min) / 10.0,
+                        _ => return,
+                    }.clamp(min, max);
+                    event.prevent_default();
+                    event.stop_propagation();
+                    change.call(target);
+                    if let Some(commit) = commit { commit.call(target); }
+                },
+                div { class: "native-slider-track",
+                    div { class: "native-slider-fill" }
+                }
+                div { class: "native-slider-thumb" }
+            }
+        };
+    }
+    #[cfg(not(feature = "blitz-ui"))]
+    rsx! {
+        input {
+            class: "slider {class}", r#type: "range", min: "{min}", max: "{max}", step: "{step}", value: "{value}",
+            disabled, style: "--level:{percent:.4}%", "aria-label": label, "aria-valuetext": value_text,
+            oninput: move |event| if let Ok(value) = event.value().parse() { change.call(value); },
+            onchange: move |event| if let Some(commit) = commit && let Ok(value) = event.value().parse() { commit.call(value); },
+        }
+    }
+}
+
+#[cfg(feature = "blitz-ui")]
+struct SliderDrag {
+    slider_id: u64,
+    sequence: u64,
+    x: f64,
+    released: bool,
+    bounds: Option<(f64, f64)>,
+    last: Option<f64>,
+    min: f64,
+    max: f64,
+    step: f64,
+    change: EventHandler<f64>,
+    commit: Option<EventHandler<f64>>,
+}
+
+#[cfg(feature = "blitz-ui")]
+fn update_slider_drag(mut drag: CopyValue<Option<SliderDrag>>) {
+    let (value, change, commit) = {
+        let mut state = drag.write();
+        let Some(active) = state.as_mut() else { return };
+        let Some((left, width)) = active.bounds else {
+            return;
+        };
+        let value = slider_value(active.x, left, width, active.min, active.max, active.step);
+        let change = (active.last != Some(value)).then_some(active.change);
+        active.last = Some(value);
+        let commit = active.released.then_some(active.commit).flatten();
+        if active.released {
+            *state = None;
+        }
+        (value, change, commit)
+    };
+    if let Some(change) = change {
+        change.call(value);
+    }
+    if let Some(commit) = commit {
+        commit.call(value);
+    }
+}
+
+#[cfg(any(feature = "blitz-ui", test))]
+fn slider_value(x: f64, left: f64, width: f64, min: f64, max: f64, step: f64) -> f64 {
+    let portion = ((x - left) / width).clamp(0.0, 1.0);
+    if portion == 1.0 {
+        return max;
+    }
+    let offset = portion * (max - min);
+    let scaled = if step > 0.0 {
+        (offset / step).round() * step
+    } else {
+        offset
+    };
+    (min + scaled).clamp(min, max)
+}
+
+pub(super) fn native_slider_move(event: MouseEvent) {
+    #[cfg(feature = "blitz-ui")]
+    if let Some(NativeControls { mut drag, .. }) = try_consume_context() {
+        let active = drag.peek().as_ref().is_some_and(|active| !active.released);
+        if !active {
+            return;
+        }
+        if let Some(active) = drag.write().as_mut() {
+            if event.held_buttons().contains(MouseButton::Primary) {
+                active.x = event.client_coordinates().x;
+            } else {
+                active.released = true;
+            }
+        }
+        update_slider_drag(drag);
+    }
+    #[cfg(not(feature = "blitz-ui"))]
+    let _ = event;
+}
+
+pub(super) fn native_slider_end(event: MouseEvent) {
+    #[cfg(feature = "blitz-ui")]
+    if event.trigger_button() == Some(MouseButton::Primary)
+        && let Some(NativeControls { mut drag, .. }) = try_consume_context()
+    {
+        if let Some(active) = drag.write().as_mut() {
+            // Blitz otherwise clicks whichever control is under the release point.
+            event.prevent_default();
+            active.x = event.client_coordinates().x;
+            active.released = true;
+        } else {
+            return;
+        }
+        update_slider_drag(drag);
+    }
+    #[cfg(not(feature = "blitz-ui"))]
+    let _ = event;
+}
+
+#[component]
 fn NowPlaying() -> Element {
     let ui = use_context::<Ui>();
     let _ = ui.playback.read();
@@ -533,11 +1271,6 @@ fn NowPlaying() -> Element {
     let position = player
         .seek
         .map_or_else(|| player.position(), |value| value as u64);
-    let percent = if duration > 0 {
-        position as f64 * 100.0 / duration as f64
-    } else {
-        0.0
-    };
     let quality = player.state.format.as_ref().and_then(|format| {
         let quality = format.quality()?;
         Some(format!(
@@ -547,14 +1280,21 @@ fn NowPlaying() -> Element {
         ))
     });
     let art = track.as_ref().and_then(|track| track.art.clone());
-    let release_date = track.as_ref().filter(|_| player.settings.extensions.release_date)
+    let release_date = track
+        .as_ref()
+        .filter(|_| player.settings.extensions.release_date)
         .and_then(|track| {
             let date = super::pages::localized_release_date(&track.release_date)?;
             let age = release_age(&track.release_date);
             Some(age.map_or(date.clone(), |age| format!("{date} · {age}")))
         });
-    let title_action = track.as_ref().is_some_and(|track| track.playable() && !album.is_empty()) && catalog;
-    let artist_action = track.clone().filter(|_| catalog && !artist.trim().is_empty());
+    let title_action = track
+        .as_ref()
+        .is_some_and(|track| track.playable() && !album.is_empty())
+        && catalog;
+    let artist_action = track
+        .clone()
+        .filter(|_| catalog && !artist.trim().is_empty());
     let album_window = window.clone();
     rsx! {
         div { class: "now",
@@ -565,7 +1305,7 @@ fn NowPlaying() -> Element {
             div { class: "now-meta",
                 div { class: "now-heading",
                     if title_action {
-                        button { class: "now-title", title: "{title}", onclick: move |_| {
+                        button { class: "now-title", title: "{title}", onmousedown: stop_window_drag, onclick: move |_| {
                             if mini { shell::later(album_window.clone(), move |window| toggle_mini(ui, window)); }
                             ui.update(Player::open_current_album);
                         }, "{title}" }
@@ -579,7 +1319,7 @@ fn NowPlaying() -> Element {
                 }
                 div { class: "now-subtitle",
                     if let Some(artist_track) = artist_action {
-                        button { class: "artist-link", title: "Открыть артиста — {artist}", onclick: move |_| {
+                        button { class: "artist-link", title: "Открыть артиста — {artist}", onmousedown: stop_window_drag, onclick: move |_| {
                             if mini { shell::later(window.clone(), move |window| toggle_mini(ui, window)); }
                             ui.update(|player| player.open_artist_for(&artist_track));
                         }, "{artist}" }
@@ -600,25 +1340,20 @@ fn NowPlaying() -> Element {
                         time { "{time_text(position)}" }
                         time { "{time_text(duration)}" }
                     }
-                    input {
-                            class: "slider", r#type: "range", min: "0", max: "{duration}", step: "100", value: "{position}",
-                            disabled: !available || !matches!(player.state.status, Playback::Playing | Playback::Paused),
-                            style: "--level:{percent}%", "aria-label": "Позиция воспроизведения",
-                            "aria-valuetext": "{time_text(position)} из {time_text(duration)}",
-                            oninput: move |event| {
-                                let mut state = ui.player;
-                                state.write().seek = event.value().parse().ok();
-                                ui.changed(false);
-                            },
-                            onchange: move |event| {
-                                if let Ok(position) = event.value().parse() {
-                                    let mut state = ui.player;
-                                    let mut player = state.write();
-                                    player.seek = None;
-                                    player.seek_to(position);
-                                    ui.changed(false);
-                                }
-                            },
+                    Slider {
+                        min: 0.0, max: duration as f64, step: 100.0, value: position as f64,
+                        disabled: !available || !matches!(player.state.status, Playback::Playing | Playback::Paused),
+                        label: "Позиция воспроизведения",
+                        value_text: format!("{} из {}", time_text(position), time_text(duration)),
+                        change: move |position| {
+                            let mut state = ui.player;
+                            state.write().seek = Some(position);
+                            ui.changed(false);
+                        },
+                        commit: move |position| ui.transport(|player| {
+                            player.seek = None;
+                            player.seek_to(position as u64);
+                        }),
                     }
                 }
             }
@@ -642,9 +1377,12 @@ fn NowPlaying() -> Element {
 
 // Month-based age adapted from Beautiful Release Date (MIT).
 fn release_age(raw: &str) -> Option<String> {
-    let date = time::Date::parse(raw, &time::format_description::well_known::Iso8601::DEFAULT).ok()?;
+    let date =
+        time::Date::parse(raw, &time::format_description::well_known::Iso8601::DEFAULT).ok()?;
     let now = time::OffsetDateTime::now_utc().date();
-    if date > now { return None; }
+    if date > now {
+        return None;
+    }
     let year_delta = now.year() - date.year();
     let month_delta = i32::from(u8::from(now.month())) - i32::from(u8::from(date.month()));
     let months = (year_delta * 12 + month_delta - i32::from(now.day() < date.day())).max(0);
@@ -681,15 +1419,12 @@ fn Volume() -> Element {
                         ui.changed(false);
                     }
                 }
-                input {
-                    class: "slider", r#type: "range", min: "0", max: "100", value: "{volume}",
-                    style: "--level:{volume}%", "aria-label": "Уровень громкости",
-                    oninput: move |event| {
-                        if let Ok(volume) = event.value().parse() {
-                            let mut state = ui.player;
-                            state.write().set_volume(volume);
-                            ui.changed(false);
-                        }
+                Slider {
+                    min: 0.0, max: 100.0, step: 1.0, value: f64::from(volume), label: "Уровень громкости",
+                    change: move |volume| {
+                        let mut state = ui.player;
+                        state.write().set_volume(volume as f32);
+                        ui.changed(false);
                     },
                 }
                 output { "{volume:.0}%" }
@@ -709,7 +1444,8 @@ pub(super) fn TrackMenu(
     let playable = track.playable();
     let catalog = player.has_catalog();
     let available = playable && player.playable();
-    let remote_favorite = playable && catalog && !player.favorite_pending && !player.remote_favorite(&track);
+    let remote_favorite =
+        playable && catalog && !player.favorite_pending && !player.remote_favorite(&track);
     let local_label = if player
         .settings
         .local_favorites
@@ -743,8 +1479,8 @@ pub(super) fn TrackMenu(
     if let Some(index) = queue_index {
         options.push((TrackAction::Remove(index), "Убрать из очереди", true));
     }
-    let clip = (!track.artist.trim().is_empty() && !track.title.trim().is_empty())
-        .then(|| (track.artist.clone(), track.title.clone()));
+    let clip =
+        (!track.artist.trim().is_empty() && !track.title.trim().is_empty()).then(|| track.clone());
     rsx! {
         for (action, label, enabled) in options {
             {
@@ -777,10 +1513,10 @@ pub(super) fn TrackMenu(
                 }
             }
         }
-        if let Some((artist, title)) = clip {
+        if let Some(track) = clip {
             div { class: "menu-row",
                 hr {}
-                button { onclick: move |_| super::video::watch_clip(ui, artist.clone(), title.clone()),
+                button { onclick: move |_| super::video::watch_clip(ui, track.clone()),
                     "Смотреть клип на YouTube"
                 }
             }
@@ -790,7 +1526,9 @@ pub(super) fn TrackMenu(
 
 fn toggle_mini(ui: Ui, window: &shell::Window) {
     let enable = !ui.player.peek().settings.mini;
-    if enable { super::save_window(ui, window); }
+    if enable {
+        super::save_window(ui, window);
+    }
     ui.settings(|settings| settings.mini = enable);
     ui.update(|p| p.mini_expanded = false);
     window.set_always_on_top(enable && ui.player.peek().settings.mini_on_top);
@@ -804,12 +1542,41 @@ fn toggle_mini(ui: Ui, window: &shell::Window) {
     }
 }
 
+#[cfg(not(feature = "blitz-ui"))]
 pub(super) fn shortcut(event: KeyboardEvent, ui: Ui) {
-    let modifiers = event.modifiers();
+    if run_shortcut(ui, event.key(), event.modifiers()) {
+        event.prevent_default();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::slider_value;
+
+    #[test]
+    fn slider_geometry_clamps_and_preserves_a_partial_final_step() {
+        assert_eq!(slider_value(8.0, 10.0, 80.0, 0.0, 230.0, 100.0), 0.0);
+        assert_eq!(slider_value(55.0, 10.0, 80.0, 0.0, 230.0, 100.0), 100.0);
+        assert_eq!(slider_value(90.0, 10.0, 80.0, 0.0, 230.0, 100.0), 230.0);
+        assert_eq!(slider_value(96.0, 10.0, 80.0, 0.0, 230.0, 100.0), 230.0);
+    }
+
+    #[test]
+    fn slider_geometry_steps_relative_to_negative_minimum() {
+        assert_eq!(slider_value(60.0, 10.0, 100.0, -5000.0, 5000.0, 100.0), 0.0);
+        assert_eq!(slider_value(37.0, 10.0, 100.0, 16.0, 36.0, 1.0), 21.0);
+    }
+}
+
+#[cfg(feature = "blitz-ui")]
+pub(super) fn native_shortcut(ui: Ui, key: Key, modifiers: Modifiers) {
+    run_shortcut(ui, key, modifiers);
+}
+
+fn run_shortcut(ui: Ui, key: Key, modifiers: Modifiers) -> bool {
     let control = modifiers.contains(Modifiers::CONTROL);
     let shift = modifiers.contains(Modifiers::SHIFT);
     let alt = modifiers.contains(Modifiers::ALT);
-    let key = event.key();
     if control
         && shift
         && !alt
@@ -819,10 +1586,13 @@ pub(super) fn shortcut(event: KeyboardEvent, ui: Ui) {
         match character.to_ascii_lowercase().as_str() {
             "m" => shell::later(window, move |window| toggle_mini(ui, window)),
             "f" => shell::later(window, |window| window.toggle_fullscreen()),
-            _ => return,
+            _ => return false,
         }
-        event.prevent_default();
-        return;
+        return true;
+    }
+    if key == Key::Escape && ui.menu.peek().is_some() {
+        close_menu(ui);
+        return true;
     }
     let action: fn(&mut Player) = match (control, alt, shift, &key) {
         (false, true, false, Key::ArrowLeft) | (_, _, _, Key::BrowserBack) => Player::go_back,
@@ -838,16 +1608,32 @@ pub(super) fn shortcut(event: KeyboardEvent, ui: Ui) {
             |p| p.set_volume((p.effective_volume() - 5.0).max(0.0))
         }
         (false, false, false, Key::Character(key)) if key == " " => Player::toggle,
-        (false, false, false, Key::Escape) if ui.player.peek().lyrics_stage => |p| p.lyrics_stage = false,
+        (_, _, _, Key::MediaPlayPause) => Player::toggle,
+        (_, _, _, Key::MediaPlay) => |p| {
+            if !p.playback_running() {
+                p.toggle();
+            }
+        },
+        (_, _, _, Key::MediaPause) => |p| {
+            if p.playback_running() {
+                p.toggle();
+            }
+        },
+        (_, _, _, Key::MediaTrackPrevious) => Player::previous,
+        (_, _, _, Key::MediaTrackNext) => |p| p.next(false),
+        (_, _, _, Key::MediaStop) => |p| p.send(Command::Stop(p.generation)),
+        (false, false, false, Key::Escape) if ui.player.peek().lyrics_stage => {
+            |p| p.lyrics_stage = false
+        }
         (true, false, false, Key::Character(key)) => match key.as_str() {
             "." => |p| p.send(Command::Stop(p.generation)),
             "," => |p| p.navigate(View::Settings),
             "f" => |p| p.navigate(View::Search),
             "l" => Player::open_current_album,
-            _ => return,
+            _ => return false,
         },
-        _ => return,
+        _ => return false,
     };
-    event.prevent_default();
     ui.update(action);
+    true
 }

@@ -5,8 +5,13 @@
 
 #[cfg(feature = "blitz-ui")]
 mod native;
+#[cfg(feature = "blitz-ui")]
+mod resources;
 #[cfg(feature = "dioxus-ui")]
 mod webview;
+
+#[cfg(all(test, feature = "blitz-ui", windows))]
+pub(super) use native::launch_fixture;
 
 #[cfg(all(feature = "blitz-ui", not(feature = "dioxus-ui")))]
 pub(super) use native::{Window, launch, use_window, use_window_events, window};
@@ -14,10 +19,29 @@ pub(super) use native::{Window, launch, use_window, use_window_events, window};
 pub(super) use webview::{Window, launch, use_window, use_window_events, window};
 
 /// Window events the interface reacts to.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq)]
 pub(super) enum WindowEvent {
     Resized,
     CloseRequested,
+    #[cfg(feature = "blitz-ui")]
+    Shortcut {
+        key: dioxus::prelude::Key,
+        modifiers: dioxus::prelude::Modifiers,
+    },
+    #[cfg(feature = "blitz-ui")]
+    Wheel {
+        x: f64,
+        y: f64,
+    },
+}
+
+#[cfg(feature = "blitz-ui")]
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(super) struct ElementRect {
+    pub x: f64,
+    pub y: f64,
+    pub width: f64,
+    pub height: f64,
 }
 
 /// Runs `action` after the current event handler returns.
@@ -30,4 +54,20 @@ pub(super) fn later(window: Window, action: impl FnOnce(&Window) + 'static) {
         tokio::task::yield_now().await;
         action(&window);
     });
+}
+
+pub(super) fn system_animations_enabled() -> bool {
+    #[cfg(windows)]
+    {
+        #[link(name = "user32")]
+        unsafe extern "system" {
+            fn SystemParametersInfoW(action: u32, param: u32, data: *mut i32, flags: u32) -> i32;
+        }
+        const SPI_GETCLIENTAREAANIMATION: u32 = 0x1042;
+        let mut enabled = 1;
+        unsafe { SystemParametersInfoW(SPI_GETCLIENTAREAANIMATION, 0, &mut enabled, 0) };
+        enabled != 0
+    }
+    #[cfg(not(windows))]
+    true
 }

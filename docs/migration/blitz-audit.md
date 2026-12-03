@@ -1,6 +1,8 @@
 # Blitz / Dioxus Native audit for JuniperMusic (dioxus 0.7.10)
 
-Status: research only, nothing in the app was changed. Date: 2026-12-03.
+Research snapshot: 2026-12-03. The implementation status below reflects the migration that followed.
+
+The project now contains the custom launcher and resource provider in `src/desktop/shell`, renderer-specific controls and styles, and managed canvases for stars, lyrics and artwork. A managed canvas receives its paint source through the launcher and its producer requests frames on demand. The local AnyRender patch handles texture release and swapchain acquisition failures. [Current status](progress.md)
 
 All claims below are taken from the crate sources that Cargo resolved for
 `dioxus = { version = "=0.7.10", default-features = false, features = ["native", "minimal", "document"] }`.

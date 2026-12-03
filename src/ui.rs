@@ -4,7 +4,7 @@ use crate::{
     discord::{Presence, valid_application_id},
     engine::{Command, Connection, Engine, Event},
     login::Login,
-    lyrics::{Lyrics, LyricsError},
+    lyrics::{Lyrics, LyricsContent, LyricsError, SpicyMode},
     model::{EndGate, Playback, Quality, Repeat, Settings, StartPage, State, Track},
     motion,
     skin::{self, Icon, Palette, icon_button},
@@ -2642,9 +2642,9 @@ impl Juniper {
                 .filter(|(created, _)| created.elapsed() < Duration::from_secs(1800))
         {
             self.lyrics = Some(Ok(lyrics.clone()));
-            self.send(Command::Lyrics(self.lyrics_id, None));
+            self.send(Command::Lyrics(self.lyrics_id, None, SpicyMode::Disabled));
         } else {
-            self.send(Command::Lyrics(self.lyrics_id, track));
+            self.send(Command::Lyrics(self.lyrics_id, track, SpicyMode::Disabled));
         }
     }
 
@@ -2733,61 +2733,80 @@ impl Juniper {
                 egui::ScrollArea::vertical()
                     .id_salt(self.lyrics_id)
                     .auto_shrink([false, true])
-                    .show(ui, |ui| match lyrics.as_ref() {
-                        Lyrics::Instrumental => {
-                            ui.label("Инструментальный трек");
-                        }
-                        Lyrics::Plain(text) => {
-                            ui.label(RichText::new(text).size(self.settings.lyrics_size));
-                        }
-                        Lyrics::Timed(lines) => {
-                            let pos = self
-                                .position()
-                                .saturating_add_signed(i64::from(self.settings.lyrics_offset_ms));
-                            let index = lines
-                                .partition_point(|line| line.time <= pos)
-                                .checked_sub(1);
-                            let moved = self.lyric_focus != index;
-                            self.lyric_focus = index;
-                            let seekable =
-                                matches!(self.state.status, Playback::Playing | Playback::Paused);
-                            ui.add_space(15.);
-                            for (i, line) in lines.iter().enumerate() {
-                                if line.text.is_empty() {
-                                    ui.add_space(12.);
-                                    continue;
+                    .show(ui, |ui| {
+                        match &lyrics.content {
+                            LyricsContent::Instrumental => {
+                                ui.label("Инструментальный трек");
+                            }
+                            LyricsContent::Plain(text) => {
+                                ui.label(RichText::new(text).size(self.settings.lyrics_size));
+                            }
+                            LyricsContent::Static(lines) => {
+                                for line in lines {
+                                    ui.label(
+                                        RichText::new(&line.text).size(self.settings.lyrics_size),
+                                    );
                                 }
-                                let style = skin::heading(&line.text, self.settings.lyrics_size)
-                                    .color(if Some(i) == index { p.text } else { p.dim });
-                                let response = ui.add(
-                                    egui::Label::new(style).wrap().sense(egui::Sense::click()),
+                            }
+                            LyricsContent::Timed(lines) => {
+                                let pos = self.position().saturating_add_signed(i64::from(
+                                    self.settings.lyrics_offset_ms,
+                                ));
+                                let index = lines
+                                    .partition_point(|line| line.time <= pos)
+                                    .checked_sub(1);
+                                let moved = self.lyric_focus != index;
+                                self.lyric_focus = index;
+                                let seekable = matches!(
+                                    self.state.status,
+                                    Playback::Playing | Playback::Paused
                                 );
-                                if self.settings.lyrics_follow
-                                    && moved
-                                    && Some(i) == index
-                                    && matches!(
-                                        self.state.status,
-                                        Playback::Playing | Playback::Paused
-                                    )
-                                {
-                                    response.scroll_to_me(Some(egui::Align::Center));
+                                ui.add_space(15.);
+                                for (i, line) in lines.iter().enumerate() {
+                                    if line.text.is_empty() {
+                                        ui.add_space(12.);
+                                        continue;
+                                    }
+                                    let style =
+                                        skin::heading(&line.text, self.settings.lyrics_size)
+                                            .color(if Some(i) == index { p.text } else { p.dim });
+                                    let response = ui.add(
+                                        egui::Label::new(style).wrap().sense(egui::Sense::click()),
+                                    );
+                                    if self.settings.lyrics_follow
+                                        && moved
+                                        && Some(i) == index
+                                        && matches!(
+                                            self.state.status,
+                                            Playback::Playing | Playback::Paused
+                                        )
+                                    {
+                                        response.scroll_to_me(Some(egui::Align::Center));
+                                    }
+                                    if seekable && response.clicked() {
+                                        self.send(Command::Seek {
+                                            position: line
+                                                .time
+                                                .saturating_add_signed(-i64::from(
+                                                    self.settings.lyrics_offset_ms,
+                                                ))
+                                                .min(self.duration()),
+                                            quality: self.settings.quality,
+                                        });
+                                    }
+                                    ui.add_space(18.);
                                 }
-                                if seekable && response.clicked() {
-                                    self.send(Command::Seek {
-                                        position: line
-                                            .time
-                                            .saturating_add_signed(-i64::from(
-                                                self.settings.lyrics_offset_ms,
-                                            ))
-                                            .min(self.duration()),
-                                        quality: self.settings.quality,
-                                    });
-                                }
-                                ui.add_space(18.);
                             }
                         }
+                        ui.label(
+                            RichText::new(lyrics.credits.provider.label())
+                                .size(11.)
+                                .color(p.dim),
+                        );
+                        if !lyrics.credits.songwriters.is_empty() {
+                            ui.label(lyrics.credits.songwriters.join(", "));
+                        }
                     });
-                ui.label(RichText::new("Тексты · LRCLIB").size(11.).color(p.dim));
             }
             Err(error) => {
                 self.empty(ui, p, error.label());

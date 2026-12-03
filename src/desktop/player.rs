@@ -150,6 +150,7 @@ pub(super) struct Player {
     pub(super) engine: Option<Engine>,
     pub(super) connection: Connection,
     pub(super) settings: Settings,
+    pub(super) youtube: super::video::YoutubeState,
     pub(super) file: PathBuf,
     pub(super) dirty: Option<Instant>,
     settings_write: Option<std::sync::mpsc::Receiver<bool>>,
@@ -220,6 +221,7 @@ impl Player {
             engine,
             connection,
             settings,
+            youtube: super::video::YoutubeState::default(),
             file,
             dirty: None,
             settings_write: None,
@@ -276,7 +278,12 @@ impl Player {
 
     /// Requests the current artwork's colour once per artwork.
     pub(super) fn refresh_cover_tone(&mut self) {
-        let template = self.settings.queue.current.as_ref().and_then(|track| track.art.clone());
+        let template = self
+            .settings
+            .queue
+            .current
+            .as_ref()
+            .and_then(|track| track.art.clone());
         if template == self.tone_requested {
             return;
         }
@@ -455,7 +462,9 @@ impl Player {
             }
             Event::Favorite(result) => {
                 self.favorite_pending = false;
-                if let Some(id) = self.favorite_requested.take() && matches!(result, Ok(true)) {
+                if let Some(id) = self.favorite_requested.take()
+                    && matches!(result, Ok(true))
+                {
                     self.recent_favorites.insert(id, Instant::now());
                 }
                 self.send(Command::FavoriteIds);
@@ -469,13 +478,16 @@ impl Player {
                 }
             }
             Event::FavoriteIds(ids) => {
-                self.recent_favorites.retain(|id, added| added.elapsed() < Duration::from_secs(90) && !ids.contains(id));
+                self.recent_favorites.retain(|id, added| {
+                    added.elapsed() < Duration::from_secs(90) && !ids.contains(id)
+                });
                 self.favorite_ids = Some(ids);
             }
             Event::Wave(id, mode, result) if id == self.generation && self.wave_pending => {
                 self.wave_pending = false;
                 if self.settings.extensions.wave_mode != mode
-                    || self.state.status == Playback::Idle || !self.settings.queue.upcoming.is_empty()
+                    || self.state.status == Playback::Idle
+                    || !self.settings.queue.upcoming.is_empty()
                 {
                     return;
                 }
@@ -490,8 +502,11 @@ impl Player {
             }
             Event::Yandex(id, info) if id == self.yandex_request => {
                 if let Some(artist) = &self.yandex_artist {
-                    if self.yandex_cache.len() >= 48 { self.yandex_cache.clear(); }
-                    self.yandex_cache.insert(artist.clone(), (Instant::now(), info.clone()));
+                    if self.yandex_cache.len() >= 48 {
+                        self.yandex_cache.clear();
+                    }
+                    self.yandex_cache
+                        .insert(artist.clone(), (Instant::now(), info.clone()));
                     self.yandex_info = info;
                 }
             }
@@ -727,19 +742,26 @@ impl Player {
     }
 
     pub(super) fn poll_settings_write(&mut self) -> bool {
-        let Some(write) = &self.settings_write else { return false; };
+        let Some(write) = &self.settings_write else {
+            return false;
+        };
         let result = match write.try_recv() {
             Ok(result) => result,
             Err(std::sync::mpsc::TryRecvError::Empty) => return false,
             Err(std::sync::mpsc::TryRecvError::Disconnected) => false,
         };
         self.settings_write = None;
-        if !result { self.notice("Не удалось сохранить настройки и очередь."); }
+        if !result {
+            self.notice("Не удалось сохранить настройки и очередь.");
+        }
         !result
     }
 
     pub(super) fn flush_settings(&mut self) {
-        let failed = self.settings_write.take().is_some_and(|write| write.recv() != Ok(true));
+        let failed = self
+            .settings_write
+            .take()
+            .is_some_and(|write| write.recv() != Ok(true));
         if (failed || self.dirty.take().is_some()) && self.settings.save(&self.file).is_err() {
             self.notice("Не удалось сохранить настройки и очередь.");
         }
@@ -865,6 +887,7 @@ impl Player {
     }
 
     fn launch_at(&mut self, track: Track, position: u64) {
+        self.youtube.stop();
         self.pending_collection = None;
         self.deferred_lyric_seek = None;
         self.wave_pending = false;
@@ -902,6 +925,11 @@ impl Player {
             self.notice("Подключите Apple Music в настройках.");
             return;
         }
+        let pending_pause = self.youtube.was_waiting() && self.playback_running();
+        self.youtube.stop();
+        if pending_pause {
+            return;
+        }
         match self.state.status {
             Playback::Playing | Playback::Paused | Playback::Buffering => {
                 self.send(Command::Toggle)
@@ -924,33 +952,65 @@ impl Player {
                     .next(ended, self.settings.repeat, self.settings.shuffle)
         {
             self.launch(track);
-        } else if self.playable() && self.settings.extensions.wave_mode != WaveMode::Off && !self.wave_pending
+        } else if self.playable()
+            && self.settings.extensions.wave_mode != WaveMode::Off
+            && !self.wave_pending
             && let Some(seed) = self.settings.queue.current.clone()
         {
             self.wave_pending = true;
-            let recent = self.settings.queue.recent().take(16).map(|track| track.id.clone()).collect();
-            self.send(Command::Wave(self.generation, self.settings.extensions.wave_mode, seed, recent));
+            let recent = self
+                .settings
+                .queue
+                .recent()
+                .take(16)
+                .map(|track| track.id.clone())
+                .collect();
+            self.send(Command::Wave(
+                self.generation,
+                self.settings.extensions.wave_mode,
+                seed,
+                recent,
+            ));
         }
     }
 
     pub(super) fn refresh_yandex(&mut self) {
         let page = self.page.as_ref().and_then(|result| result.as_ref().ok());
-        let artist = page.and_then(|page| page.collection.as_ref())
-            .filter(|item| self.view == View::Collection && item.kind == "artists" && self.settings.extensions.yandex_artist);
-        if self.yandex_artist.as_deref() == artist.map(|item| item.id.as_str()) { return; }
+        let artist = page
+            .and_then(|page| page.collection.as_ref())
+            .filter(|item| {
+                self.view == View::Collection
+                    && item.kind == "artists"
+                    && self.settings.extensions.yandex_artist
+            });
+        if self.yandex_artist.as_deref() == artist.map(|item| item.id.as_str()) {
+            return;
+        }
         self.yandex_request += 1;
         self.yandex_info = None;
         self.yandex_artist = artist.map(|item| item.id.clone());
         let lookup = artist.and_then(|artist| {
-            if let Some((_, info)) = self.yandex_cache.get(&artist.id)
+            if let Some((_, info)) = self
+                .yandex_cache
+                .get(&artist.id)
                 .filter(|(loaded, _)| loaded.elapsed() < Duration::from_secs(10 * 60))
             {
                 self.yandex_info = info.clone();
                 return None;
             }
-            let songs = page?.groups.iter().find(|group| group.title == ArtistSection::TopSongs.title())?
-                .tracks.iter().take(20).map(|track| track.title.clone()).collect();
-            Some(crate::yandex::Lookup { name: artist.name.clone(), songs })
+            let songs = page?
+                .groups
+                .iter()
+                .find(|group| group.title == ArtistSection::TopSongs.title())?
+                .tracks
+                .iter()
+                .take(20)
+                .map(|track| track.title.clone())
+                .collect();
+            Some(crate::yandex::Lookup {
+                name: artist.name.clone(),
+                songs,
+            })
         });
         self.send(Command::Yandex(self.yandex_request, lookup));
     }
@@ -977,7 +1037,11 @@ impl Player {
                 self.notice("Трек добавлен в очередь.");
             }
             TrackAction::Favorite => {
-                if self.favorite_pending || !track.playable() || !self.has_catalog() || self.remote_favorite(track) {
+                if self.favorite_pending
+                    || !track.playable()
+                    || !self.has_catalog()
+                    || self.remote_favorite(track)
+                {
                     return;
                 }
                 self.favorite_pending = true;
@@ -1028,10 +1092,16 @@ impl Player {
         if matches!(&self.connection, Connection::Ready { store: Some(store), .. }
             if store == &track.store || track.store.is_empty())
         {
-            if self.recent_favorites.get(&track.id).is_some_and(|added| added.elapsed() < Duration::from_secs(90)) {
+            if self
+                .recent_favorites
+                .get(&track.id)
+                .is_some_and(|added| added.elapsed() < Duration::from_secs(90))
+            {
                 return true;
             }
-            if let Some(ids) = &self.favorite_ids { return ids.contains(&track.id); }
+            if let Some(ids) = &self.favorite_ids {
+                return ids.contains(&track.id);
+            }
         }
         track.in_favorites == Some(true)
     }
@@ -1048,14 +1118,20 @@ impl Player {
     }
 
     pub(super) fn play_library_from(&mut self, ordered: &[Track], index: usize) {
-        let Some(current) = ordered.get(index).filter(|track| track.playable() && self.playable()) else {
+        let Some(current) = ordered
+            .get(index)
+            .filter(|track| track.playable() && self.playable())
+        else {
             return;
         };
         let shuffle = self.settings.shuffle;
         let start = if shuffle { 0 } else { index + 1 };
-        let mut tracks = ordered[start..].iter().enumerate()
+        let mut tracks = ordered[start..]
+            .iter()
+            .enumerate()
             .filter(|(offset, track)| start + offset != index && track.playable())
-            .map(|(_, track)| track.clone()).collect::<Vec<_>>();
+            .map(|(_, track)| track.clone())
+            .collect::<Vec<_>>();
         if shuffle {
             use rand::seq::SliceRandom;
             tracks.shuffle(&mut rand::rng());
@@ -1098,15 +1174,25 @@ impl Player {
                 .filter(|(created, _)| created.elapsed() < Duration::from_secs(1800))
         {
             self.lyrics = Some(Ok(lyrics.clone()));
-            self.send(Command::Lyrics(self.lyrics_id, None));
+            self.send(Command::Lyrics(
+                self.lyrics_id,
+                None,
+                self.settings.spicy_lyrics,
+            ));
         } else {
-            self.send(Command::Lyrics(self.lyrics_id, track));
+            self.send(Command::Lyrics(
+                self.lyrics_id,
+                track,
+                self.settings.spicy_lyrics,
+            ));
         }
     }
 
     pub(super) fn toggle_lyrics(&mut self) {
         self.lyrics_open = !self.lyrics_open;
-        if !self.lyrics_open { self.lyrics_stage = false; }
+        if !self.lyrics_open {
+            self.lyrics_stage = false;
+        }
         if self.lyrics_open {
             self.queue_panel_open = false;
         }
@@ -1236,6 +1322,7 @@ impl Player {
     }
 
     pub(super) fn seek_to(&mut self, position: u64) {
+        self.youtube.suppress_resume();
         let position = position.min(self.duration());
         self.state.position = position;
         self.synced = Instant::now();
@@ -1250,8 +1337,14 @@ impl Player {
             Playback::Playing | Playback::Paused => self.seek_to(position),
             Playback::Buffering => self.deferred_lyric_seek = Some(position),
             _ => {
-                if self.playable() && let Some(track) = self.settings.queue.current.clone().filter(Track::playable) {
-                    let position = if track.duration > 0 { position.min(track.duration) } else { position };
+                if self.playable()
+                    && let Some(track) = self.settings.queue.current.clone().filter(Track::playable)
+                {
+                    let position = if track.duration > 0 {
+                        position.min(track.duration)
+                    } else {
+                        position
+                    };
                     self.launch_at(track, position);
                 }
             }

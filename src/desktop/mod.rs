@@ -1,12 +1,18 @@
+#[cfg(all(feature = "blitz-ui", windows))]
+mod artwork;
 mod controls;
 mod lyric_sync;
 mod media;
 mod pages;
 mod player;
 mod preferences;
+#[cfg(all(test, feature = "blitz-ui", windows))]
+mod qa;
 mod shell;
-mod video;
+#[cfg(feature = "blitz-ui")]
+mod starfield;
 mod themes;
+mod video;
 
 use crate::{
     engine::{Engine, Event as CoreEvent},
@@ -44,9 +50,32 @@ fn window_sizes(settings: &Settings) -> ([f32; 2], [f32; 2]) {
 const MINI_MIN_SIZE: [f32; 2] = [470.0, 92.0];
 const FULL_MIN_SIZE: [f32; 2] = [650.0, 500.0];
 
+#[cfg(feature = "blitz-ui")]
+fn native_content_width(outer: f64, rail: f64, lyrics: bool, queue: bool, artist: bool) -> (f64, f64) {
+    let panel = if lyrics {
+        (outer * 0.34).clamp(274.0, 420.0)
+    } else if queue {
+        (outer * 0.28).clamp(253.0, 354.0)
+    } else {
+        0.0
+    };
+    let overlay = outer <= 805.0;
+    let gutter = if artist {
+        0.0
+    } else if overlay {
+        19.0
+    } else {
+        (outer * 0.03).clamp(19.0, 39.0)
+    };
+    let reserved = if overlay { 0.0 } else { panel };
+    ((outer - rail - reserved - 2.0 * gutter).max(1.0), panel)
+}
+
 /// The window icon as RGBA pixels with its width and height.
 fn window_icon() -> Option<(Vec<u8>, u32, u32)> {
-    let rgba = image::load_from_memory(include_bytes!("../../assets/juniper.png")).ok()?.into_rgba8();
+    let rgba = image::load_from_memory(include_bytes!("../../assets/juniper.png"))
+        .ok()?
+        .into_rgba8();
     let (width, height) = rgba.dimensions();
     Some((rgba.into_raw(), width, height))
 }
@@ -80,7 +109,11 @@ impl RailDrag {
             return;
         }
         let raw = x + self.offset;
-        self.width = Some(if raw < 152.0 { Self::COLLAPSED } else { raw.clamp(160.0, 340.0).round() as f32 });
+        self.width = Some(if raw < 152.0 {
+            Self::COLLAPSED
+        } else {
+            raw.clamp(160.0, 340.0).round() as f32
+        });
     }
 }
 
@@ -102,13 +135,22 @@ impl Ui {
 
     fn transport(mut self, action: impl FnOnce(&mut Player)) {
         let mut player = self.player.write();
-        let queue_state = |p: &Player| (p.generation, p.confirmation.is_some(), p.notice, p.wave_pending);
+        let queue_state = |p: &Player| {
+            (
+                p.generation,
+                p.confirmation.is_some(),
+                p.notice,
+                p.wave_pending,
+            )
+        };
         let before = queue_state(&player);
         action(&mut player);
         player.update_presence();
         let queue_changed = before != queue_state(&player);
         drop(player);
-        if queue_changed { *self.queue.write() += 1; }
+        if queue_changed {
+            *self.queue.write() += 1;
+        }
         self.changed(false);
     }
 
@@ -143,6 +185,7 @@ fn App() -> Element {
         rail: Signal::new(None),
         menu: Signal::new(None),
     });
+    controls::use_overlay();
     use_future(move || {
         let wake = wake.clone();
         async move {
@@ -164,7 +207,7 @@ fn App() -> Element {
                 {
                     let previous = (player.generation, player.logged_playback);
                     match &event {
-                        CoreEvent::Playback(..) | CoreEvent::Lyrics(..) => {},
+                        CoreEvent::Playback(..) | CoreEvent::Lyrics(..) => {}
                         CoreEvent::PlayFailed(..) | CoreEvent::Wave(..) => queue = true,
                         _ => structural = true,
                     }
@@ -173,6 +216,9 @@ fn App() -> Element {
                     queue |= previous != (player.generation, player.logged_playback);
                 }
                 structural |= player.poll_settings_write();
+                let youtube_changed = player.poll_youtube_player();
+                structural |= youtube_changed;
+                playback |= youtube_changed;
                 if player
                     .dirty
                     .is_some_and(|time| time.elapsed() >= Duration::from_millis(400))
@@ -202,7 +248,18 @@ fn App() -> Element {
     });
 
     let window = shell::use_window();
+    #[cfg(feature = "blitz-ui")]
+    let mut viewport = use_signal(|| window.viewport());
     shell::use_window_events(move |event| {
+        #[cfg(feature = "blitz-ui")]
+        match event {
+            shell::WindowEvent::Shortcut { key, modifiers } => {
+                controls::native_shortcut(ui, key, modifiers);
+                return;
+            }
+            shell::WindowEvent::Resized => viewport.set(window.viewport()),
+            _ => {}
+        }
         if event == shell::WindowEvent::CloseRequested {
             save_window(ui, &window);
             if ui.player.peek().settings.confirm_exit {
@@ -234,14 +291,48 @@ fn App() -> Element {
     let panel_open = player.queue_panel_open || player.lyrics_open;
     let mini = settings.mini;
     let lyric_stage = !mini && player.lyrics_stage && settings.extensions.lyric_stage;
+    let animations = settings.animations && shell::system_animations_enabled();
     let theme_tokens = themes::tokens(settings.palette);
-    let cover_tone = player.cover_tone.as_ref().map_or_else(String::new, |(_, [r, g, b])| format!("--cover-tone:rgb({r} {g} {b});"));
-    let css = format!("--rail-width:{width}px;--user-accent:rgb({r} {g} {b});{cover_tone}{theme_tokens}");
+    let cover_tone = player
+        .cover_tone
+        .as_ref()
+        .map_or_else(String::new, |(_, [r, g, b])| {
+            format!("--cover-tone:rgb({r} {g} {b});")
+        });
+    let css =
+        format!("--rail-width:{width}px;--user-accent:rgb({r} {g} {b});{cover_tone}{theme_tokens}");
+    #[cfg(feature = "blitz-ui")]
+    let (css, breakpoints) = {
+        let mut css = css;
+        let [outer, height] = viewport();
+        let artist = player.view == View::Collection
+            && player
+                .collection
+                .as_ref()
+                .is_some_and(|item| matches!(item.kind.as_str(), "artists" | "library-artists"));
+        let (content, panel) = native_content_width(outer, f64::from(width), player.lyrics_open, player.queue_panel_open, artist);
+        use std::fmt::Write as _;
+        let _ = write!(css, "--cq:{}px;--listen-panel-width:{panel}px;--window-width:{outer}px;--window-height:{height}px;", content / 100.0);
+        let breakpoints = [430, 515, 525, 640, 690]
+            .into_iter()
+            .filter(|n| content <= f64::from(*n))
+            .map(|n| n.to_string())
+            .collect::<Vec<_>>()
+            .join(" ");
+        (css, breakpoints)
+    };
+    #[cfg(not(feature = "blitz-ui"))]
+    let breakpoints = "";
     rsx! {
+        if cfg!(feature = "blitz-ui") {
+            NativeBackground { enabled: settings.extensions.cosmic_sky, animated: animations, fast: settings.extensions.cosmic_motion, resizing: rail.is_some() }
+        }
         div {
             id: "juniper",
             class: if mini { "app mini" } else { "app" },
             "data-theme": theme,
+            "data-renderer": if cfg!(feature = "blitz-ui") { "native" } else { "webview" },
+            "data-content-width": breakpoints,
             "data-palette": settings.palette.key(),
             "data-stars": settings.extensions.cosmic_sky.to_string(),
             "data-stars-motion": (settings.extensions.cosmic_motion && settings.animations).to_string(),
@@ -250,7 +341,7 @@ fn App() -> Element {
             "data-lyrics-style": settings.extensions.lyrics_style.key(),
             "data-spicy-simple": settings.extensions.spicy_lyrics.simple.to_string(),
             "data-spicy-artwork": settings.extensions.spicy_lyrics.artwork_background.to_string(),
-            "data-motion": settings.animations.to_string(),
+            "data-motion": animations.to_string(),
             "data-glass": settings.glass.to_string(),
             "data-cover-accent": settings.cover_accent.to_string(),
             "data-compact": settings.compact.to_string(),
@@ -265,7 +356,9 @@ fn App() -> Element {
                     _ => {}
                 }
             },
-            onkeydown: move |event| controls::shortcut(event, ui),
+            onkeydown: move |event| root_key(event, ui),
+            onmousemove: controls::native_slider_move,
+            onmouseup: controls::native_slider_end,
             if lyric_stage {
                 pages::LyricsStage {}
             } else {
@@ -282,7 +375,29 @@ fn App() -> Element {
             PlaybackFeedback {}
             if player.artist_info { pages::ArtistInfo {} }
             if player.login.visible { preferences::SignIn {} }
+            controls::Overlay {}
         }
+    }
+}
+
+fn root_key(event: KeyboardEvent, ui: Ui) {
+    #[cfg(not(feature = "blitz-ui"))]
+    controls::shortcut(event, ui);
+    #[cfg(feature = "blitz-ui")]
+    if event.key() == Key::Escape && ui.menu.peek().is_some() {
+        controls::native_shortcut(ui, Key::Escape, event.modifiers());
+        event.prevent_default();
+    }
+}
+
+#[component]
+fn NativeBackground(enabled: bool, animated: bool, fast: bool, resizing: bool) -> Element {
+    #[cfg(feature = "blitz-ui")]
+    return rsx! { starfield::CosmicSky { enabled, animated, fast, resizing } };
+    #[cfg(not(feature = "blitz-ui"))]
+    {
+        let _ = (enabled, animated, fast, resizing);
+        rsx! {}
     }
 }
 
@@ -301,6 +416,7 @@ fn PlaybackFeedback() -> Element {
             div { class: "toast", controls::Loading { label: "Подбираем треки для волны…", inline: true } }
         }
         if player.confirmation.is_some() { Confirm {} }
+        if player.youtube.choices.is_some() { video::YoutubeChoices {} }
     }
 }
 
@@ -477,6 +593,7 @@ fn save_window(ui: Ui, window: &shell::Window) {
 fn finish_close(ui: Ui, window: &shell::Window) {
     save_window(ui, window);
     let mut state = ui.player;
+    state.write().youtube.stop();
     state.write().flush_settings();
     window.close();
 }
@@ -496,7 +613,9 @@ fn Confirm() -> Element {
     let item = ui.player.peek().confirmation.clone();
     let (title, label) = match item {
         Some(Confirmation::ClearQueue) => ("Очистить очередь?", "Очистить"),
-        Some(Confirmation::ReplaceQueue { .. } | Confirmation::ReplaceLibraryQueue { .. }) => ("Заменить очередь?", "Заменить"),
+        Some(Confirmation::ReplaceQueue { .. } | Confirmation::ReplaceLibraryQueue { .. }) => {
+            ("Заменить очередь?", "Заменить")
+        }
         Some(Confirmation::Exit) => ("Закрыть Juniper Music?", "Закрыть"),
         None => return rsx! {},
     };
