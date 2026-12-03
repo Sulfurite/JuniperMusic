@@ -3,6 +3,10 @@
 mod art;
 mod catalog;
 mod core;
+#[cfg(any(feature = "dioxus-app", test))]
+mod credentials;
+#[cfg(all(feature = "blitz-ui", feature = "dioxus-ui"))]
+compile_error!("Select either blitz-ui or dioxus-ui as the desktop renderer");
 #[cfg(feature = "dioxus-app")]
 mod desktop;
 mod discord;
@@ -14,12 +18,12 @@ mod model;
 mod motion;
 mod release;
 mod session;
-#[cfg(feature = "dioxus-app")]
-mod yandex;
 #[cfg(feature = "legacy-ui")]
 mod skin;
 #[cfg(feature = "legacy-ui")]
 mod ui;
+#[cfg(feature = "dioxus-app")]
+mod yandex;
 #[cfg(feature = "dioxus-app")]
 mod youtube;
 

@@ -24,7 +24,9 @@ pub(in crate::desktop) fn use_window_events(mut handler: impl FnMut(WindowEvent)
     let context = native::use_window();
     let id = context.id();
     native::use_wry_event_handler(move |event, _| {
-        if let Event::WindowEvent { window_id, event, .. } = event
+        if let Event::WindowEvent {
+            window_id, event, ..
+        } = event
             && *window_id == id
         {
             match event {
@@ -76,7 +78,8 @@ impl Window {
     }
 
     pub(in crate::desktop) fn set_min_size(&self, [width, height]: [f32; 2]) {
-        self.0.set_min_inner_size(Some(LogicalSize::new(width, height)));
+        self.0
+            .set_min_inner_size(Some(LogicalSize::new(width, height)));
     }
 
     /// The logical inner size while the window is neither maximized nor minimized.
@@ -100,15 +103,16 @@ impl Window {
 
     /// Closes the window and ends the application.
     pub(in crate::desktop) fn close(&self) {
-        self.0.set_close_behavior(WindowCloseBehaviour::WindowCloses);
+        self.0
+            .set_close_behavior(WindowCloseBehaviour::WindowCloses);
         self.0.close();
     }
 }
 
 pub(in crate::desktop) fn launch(app: fn() -> Element, settings: &crate::model::Settings) {
+    use crate::model::{APP_NAME, Theme, app_data, settings_path};
     #[cfg(windows)]
     use native::tao::platform::windows::WindowBuilderExtWindows;
-    use crate::model::{APP_NAME, Theme, app_data, settings_path};
 
     let frame_theme = match settings.appearance {
         Theme::Dark => Some(native::tao::window::Theme::Dark),
@@ -116,8 +120,9 @@ pub(in crate::desktop) fn launch(app: fn() -> Element, settings: &crate::model::
         Theme::System => None,
     };
     let (size, min) = super::super::window_sizes(settings);
-    let icon = super::super::window_icon()
-        .and_then(|(rgba, width, height)| native::tao::window::Icon::from_rgba(rgba, width, height).ok());
+    let icon = super::super::window_icon().and_then(|(rgba, width, height)| {
+        native::tao::window::Icon::from_rgba(rgba, width, height).ok()
+    });
     let builder = native::WindowBuilder::new()
         .with_title(APP_NAME)
         .with_theme(frame_theme)
@@ -142,10 +147,14 @@ pub(in crate::desktop) fn launch(app: fn() -> Element, settings: &crate::model::
         })
         .with_custom_head(format!(
             r#"<meta name="color-scheme" content="dark light"><meta name="referrer" content="no-referrer"><meta http-equiv="Content-Security-Policy" content="frame-src 'none'"><style>{}
+{}
 {}</style><script>{}
 {}</script>"#,
-            include_str!("../style.css"), include_str!("../spicy-lyrics.css"),
+            include_str!("../style.css"), include_str!("../spicy-lyrics.css"), include_str!("../native.css"),
             include_str!("../events.js"), include_str!("../cosmic-sky.js")
         ));
-    native::launch::launch_virtual_dom_blocking(VirtualDom::new(app), super::super::media::configure(config));
+    native::launch::launch_virtual_dom_blocking(
+        VirtualDom::new(app),
+        super::super::media::configure(config),
+    );
 }

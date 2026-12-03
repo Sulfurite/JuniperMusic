@@ -1,6 +1,8 @@
 use super::{
     Modal, Ui,
-    controls::{CollectionMenu, CollectionPlaybackMenu, ContextMenu, Glyph, IconButton, Loading, TrackMenu},
+    controls::{
+        CollectionMenu, CollectionPlaybackMenu, ContextMenu, Glyph, IconButton, Loading, TrackMenu,
+    },
     media::Cover,
     player::{
         CollectionAction, Confirmation, LibraryTab, Player, TrackAction, View,
@@ -12,7 +14,7 @@ use super::{
 use crate::{
     catalog::{ArtistSection, Collection, Page, public_music_url},
     engine::Connection,
-    lyrics::Lyrics,
+    lyrics::LyricsContent,
     model::{LyricsStyle, Playback, Track},
 };
 use dioxus::prelude::*;
@@ -149,7 +151,7 @@ fn ArtistListRow(item: Collection, selected: bool) -> Element {
     let menu = super::controls::use_menu_scope();
     let open = item.clone();
     rsx! {
-        div { class: "artist-list-row", oncontextmenu: menu.on_context(ui),
+        div { class: "artist-list-row", onmousedown: menu.on_context_down(ui), oncontextmenu: menu.on_context(ui),
             "data-selected": selected.to_string(),
             button { title: "{item.name}",
                 "aria-current": if selected { "page" } else { "false" },
@@ -222,15 +224,27 @@ fn Search() -> Element {
     let ui = use_context::<Ui>();
     let _ = ui.structure.read();
     let player = ui.player.peek();
+    #[cfg(feature = "blitz-ui")]
+    {
+        let window = super::shell::use_window();
+        use_effect(move || window.focus("music-search"));
+    }
     rsx! {
         form { class: "search-form",
             onsubmit: move |event| { event.prevent_default(); ui.update(Player::refresh); },
             label { class: "search-field",
                 Glyph { name: "search" }
+                super::controls::Placeholder { text: "Песни, альбомы, артисты", shown: player.query.is_empty() }
                 input {
-                    r#type: "search", autofocus: true, value: "{player.query}",
+                    id: "music-search", r#type: "search", autofocus: true, value: "{player.query}",
                     placeholder: "Песни, альбомы, артисты", "aria-label": "Поиск музыки",
-                    onkeydown: move |event| event.stop_propagation(),
+                    onkeydown: move |event| {
+                        event.stop_propagation();
+                        if cfg!(feature = "blitz-ui") && event.key() == Key::Enter {
+                            event.prevent_default();
+                            ui.update(Player::refresh);
+                        }
+                    },
                     oninput: move |event| {
                         let query = event.value();
                         ui.update(|p| {
@@ -305,9 +319,9 @@ fn PageBody(page: VisiblePage, view: View, tab: LibraryTab) -> Element {
     } else {
         Vec::new()
     };
-    let motion_index = picks
-        .iter()
-        .position(|item| item.motion_tall.is_some() || item.motion_square.is_some() || item.motion_wide.is_some());
+    let motion_index = picks.iter().position(|item| {
+        item.motion_tall.is_some() || item.motion_square.is_some() || item.motion_wide.is_some()
+    });
     let recent = if view == View::ForYou || view == View::Recent {
         player.settings.queue.recent().cloned().collect::<Vec<_>>()
     } else {
@@ -483,16 +497,33 @@ fn Card(
     let motion = animated
         .then(|| {
             let wide = view == View::Browse;
-            if wide { item.motion_wide.clone().or_else(|| item.motion_square.clone()) }
-            else if featured { item.motion_tall.clone().or_else(|| item.motion_square.clone()) }
-            else { item.motion_square.clone().or_else(|| item.motion_tall.clone()) }
+            if wide {
+                item.motion_wide
+                    .clone()
+                    .or_else(|| item.motion_square.clone())
+            } else if featured {
+                item.motion_tall
+                    .clone()
+                    .or_else(|| item.motion_square.clone())
+            } else {
+                item.motion_square
+                    .clone()
+                    .or_else(|| item.motion_tall.clone())
+            }
         })
         .flatten();
     let title = item.name.clone();
-    let subtitle = if release_year && !item.year.is_empty() { item.year.clone() }
-    else if video && !item.year.is_empty() {
-        if item.artist.is_empty() { item.year.clone() } else { format!("{} · {}", item.artist, item.year) }
-    } else { item.artist.clone() };
+    let subtitle = if release_year && !item.year.is_empty() {
+        item.year.clone()
+    } else if video && !item.year.is_empty() {
+        if item.artist.is_empty() {
+            item.year.clone()
+        } else {
+            format!("{} · {}", item.artist, item.year)
+        }
+    } else {
+        item.artist.clone()
+    };
     let editorial = if featured && matches!(view, View::ForYou | View::Browse) {
         item.editorial_summary.as_deref()
     } else {
@@ -502,12 +533,16 @@ fn Card(
     let open = item.clone();
     let play = item.clone();
     rsx! {
-        article { class: "card-tile", class: if featured { "featured" }, class: if artist { "artist-card" }, class: if video { "video-card" }, oncontextmenu: menu.on_context(ui),
+        article { class: "card-tile", class: if featured { "featured" }, class: if artist { "artist-card" }, class: if video { "video-card" }, onmousedown: menu.on_context_down(ui), oncontextmenu: menu.on_context(ui),
             button { class: "music-card",
                 onclick: move |_| ui.update(|p| p.open_collection(open.clone())),
                 Cover { art, motion, mosaic: item.mosaic.clone(), pixels: if featured { 720 } else { 400 }, eager: featured }
                 span { class: "card-copy",
-                    strong { title: "{title}", "{title}" }
+                    if cfg!(feature = "blitz-ui") && featured && view == View::ForYou {
+                        PosterTitle { title }
+                    } else {
+                        strong { title: "{title}", "{title}" }
+                    }
                     if let Some(editorial) = editorial {
                         span { class: "card-editorial", title: "{editorial}", "{editorial}" }
                     } else if !subtitle.is_empty() {
@@ -525,6 +560,99 @@ fn Card(
             }
         }
     }
+}
+
+#[component]
+fn PosterTitle(title: String) -> Element {
+    #[cfg(feature = "blitz-ui")]
+    {
+        use super::shell::{self, WindowEvent};
+
+        let ui = use_context::<Ui>();
+        let window = shell::use_window();
+        let id = format!("juniper-poster-title-{}", dioxus::core::current_scope_id().0);
+        let mut width = use_signal(|| None::<f32>);
+        let measure = use_callback({
+            let id = id.clone();
+            move |()| {
+                let id = id.clone();
+                let window = window.clone();
+                spawn(async move {
+                    if let Some(rect) = window.measure(id).await {
+                        let new_width = Some(rect.width as f32);
+                        if *width.peek() != new_width {
+                            width.set(new_width);
+                        }
+                    }
+                });
+            }
+        });
+        use_effect(move || {
+            let _ = ui.rail.read();
+            let _ = ui.structure.read();
+            measure.call(());
+        });
+        shell::use_window_events(move |event| {
+            if event == WindowEvent::Resized {
+                measure.call(());
+            }
+        });
+        let full_title = title.clone();
+        let label = use_memo(use_reactive!(|(title,)| {
+            width().map_or_else(|| title.clone(), |width| fit_poster_title(&title, width))
+        }));
+        rsx! { strong { id, title: "{full_title}", "{label}" } }
+    }
+    #[cfg(not(feature = "blitz-ui"))]
+    rsx! { strong { title: "{title}", "{title}" } }
+}
+
+#[cfg(feature = "blitz-ui")]
+fn fit_poster_title(title: &str, width: f32) -> String {
+    use parley::{FontContext, LayoutContext, StyleProperty};
+    use std::cell::RefCell;
+    use unicode_segmentation::UnicodeSegmentation;
+
+    thread_local! {
+        static TEXT: RefCell<(FontContext, LayoutContext<()>)> = RefCell::new({
+            let mut fonts = FontContext::new();
+            fonts.collection.register_fonts(parley::fontique::Blob::new(Arc::new(
+                include_bytes!("../../assets/Inter.ttf").as_slice(),
+            )), None);
+            (fonts, LayoutContext::new())
+        });
+    }
+
+    TEXT.with_borrow_mut(|(fonts, context)| {
+        let mut fits = |text: &str| {
+            let mut builder = context.ranged_builder(fonts, text, 1.0, true);
+            builder.push_default(StyleProperty::FontStack("Inter, Segoe UI, sans-serif".into()));
+            builder.push_default(StyleProperty::FontSize(13.0));
+            builder.push_default(StyleProperty::FontWeight(parley::FontWeight::new(700.0)));
+            builder.build(text).calculate_content_widths().max <= width.floor()
+        };
+        if fits(title) {
+            return title.to_owned();
+        }
+        let boundaries: Vec<_> = title.grapheme_indices(true).map(|(index, _)| index).collect();
+        let count = boundaries.partition_point(|&end| fits(&format!("{}…", title[..end].trim_end())));
+        let end = count.checked_sub(1).map_or(0, |index| boundaries[index]);
+        format!("{}…", title[..end].trim_end())
+    })
+}
+
+#[cfg(all(test, feature = "blitz-ui"))]
+#[test]
+fn poster_titles_preserve_fitting_text_and_whole_graphemes() {
+    use unicode_segmentation::UnicodeSegmentation;
+
+    let title = "Су́пердлинное название плейлиста";
+    assert_eq!(fit_poster_title(title, 400.0), title);
+    let short = fit_poster_title(title, 44.0);
+    let prefix = short.strip_suffix('…').unwrap();
+    assert!(!prefix.is_empty());
+    assert!(title.grapheme_indices(true).any(|(index, _)| index == prefix.len()));
+    assert!(title.starts_with(prefix));
 }
 
 #[component]
@@ -559,16 +687,48 @@ fn AlbumShelf(title: String, items: Vec<Collection>, artist: Option<Collection>)
 
 #[component]
 fn CardStrip(label: String, #[props(default)] videos: bool, children: Element) -> Element {
+    use std::sync::atomic::{AtomicU64, Ordering};
+    static NEXT_STRIP: AtomicU64 = AtomicU64::new(0);
+    let id = use_hook(|| format!("card-strip-{}", NEXT_STRIP.fetch_add(1, Ordering::Relaxed)));
     rsx! {
-        div { class: "card-strip",
-            div { class: "cards one-row", class: if videos { "video-cards" },
+        div { class: "card-strip", "data-kind": if videos { "video" } else { "music" },
+            div { id: "{id}", class: "cards one-row", class: if videos { "video-cards" },
                 tabindex: "0", role: "region", "aria-label": "{label}",
                 {children}
             }
-            button { class: "strip-step strip-back", "data-strip-step": "-1",
-                "aria-label": "Прокрутить влево", title: "Прокрутить влево", hidden: true, Glyph { name: "back" } }
-            button { class: "strip-step strip-forward", "data-strip-step": "1",
-                "aria-label": "Прокрутить вправо", title: "Прокрутить вправо", hidden: true, Glyph { name: "forward" } }
+            StripStep { target: id.clone(), previous: true }
+            StripStep { target: id.clone(), previous: false }
+        }
+    }
+}
+
+#[component]
+fn StripStep(target: String, previous: bool) -> Element {
+    let (direction, class, label, icon) = if previous {
+        (-1, "strip-back", "Прокрутить влево", "back")
+    } else {
+        (1, "strip-forward", "Прокрутить вправо", "forward")
+    };
+    #[cfg(feature = "blitz-ui")]
+    let window = super::shell::use_window();
+    rsx! {
+        button { class: "strip-step {class}", "data-strip-step": "{direction}",
+            "aria-label": label, title: label, hidden: !cfg!(feature = "blitz-ui"),
+            onclick: move |_| {
+                #[cfg(feature = "blitz-ui")]
+                {
+                    let window = window.clone();
+                    let target = target.clone();
+                    spawn(async move {
+                        if let Some(rect) = window.measure(target.clone()).await {
+                            window.scroll_by(&target, f64::from(direction) * (rect.width * 0.83).max(120.0), 0.0);
+                        }
+                    });
+                }
+                #[cfg(not(feature = "blitz-ui"))]
+                let _ = &target;
+            },
+            Glyph { name: icon }
         }
     }
 }
@@ -630,8 +790,16 @@ fn ArtistHero(item: Collection, tracks: Vec<Track>) -> Element {
     } else {
         "artist-portrait"
     };
-    let motion = player.settings.motion_artwork.then(|| item.motion_wide.clone()
-        .or_else(|| item.motion_square.clone()).or_else(|| item.motion_tall.clone())).flatten();
+    let motion = player
+        .settings
+        .motion_artwork
+        .then(|| {
+            item.motion_wide
+                .clone()
+                .or_else(|| item.motion_square.clone())
+                .or_else(|| item.motion_tall.clone())
+        })
+        .flatten();
     let share = item.url.as_deref().and_then(public_music_url);
     let menu_link = share.clone();
     let quick_save = item.clone();
@@ -690,12 +858,18 @@ fn ArtistListeners() -> Element {
     let ui = use_context::<Ui>();
     let _ = ui.structure.read();
     let player = ui.player.peek();
-    let Some(info) = player.yandex_info.as_ref() else { return rsx! {}; };
-    let Some(count) = info.monthly_listeners else { return rsx! {}; };
+    let Some(info) = player.yandex_info.as_ref() else {
+        return rsx! {};
+    };
+    let Some(count) = info.monthly_listeners else {
+        return rsx! {};
+    };
     let count = count.to_string();
     let mut formatted = String::new();
     for (index, digit) in count.bytes().enumerate() {
-        if index > 0 && (count.len() - index) % 3 == 0 { formatted.push('\u{202f}'); }
+        if index > 0 && (count.len() - index) % 3 == 0 {
+            formatted.push('\u{202f}');
+        }
         formatted.push(char::from(digit));
     }
     rsx! {
@@ -708,10 +882,10 @@ fn ArtistListeners() -> Element {
 fn upcoming_release(release: &crate::yandex::Upcoming) -> Element {
     let date = localized_release_date(&release.date);
     rsx! {
-        div { class: "artist-release-layout",
+        div { class: "artist-release-layout", "data-cover": release.cover.is_some().to_string(),
             if let Some(cover) = release.cover.as_deref() {
                 span { class: "cover",
-                    img { src: "{cover}", alt: "", loading: "lazy", referrerpolicy: "no-referrer" }
+                    img { key: "{cover}", src: super::media::source("art", cover, 400), alt: "", loading: "lazy", referrerpolicy: "no-referrer" }
                 }
             }
             div { class: "artist-release-copy",
@@ -748,10 +922,18 @@ fn ArtistHighlights(
     let ui = use_context::<Ui>();
     let _ = ui.structure.read();
     let player = ui.player.peek();
-    let upcoming = player.yandex_info.as_ref().and_then(|info| info.upcoming.as_ref());
+    let upcoming = player
+        .yandex_info
+        .as_ref()
+        .and_then(|info| info.upcoming.as_ref());
     let tracks_empty = tracks.is_empty();
-    let release_date = latest_release.as_ref().and_then(|item| localized_release_date(&item.release_date));
-    let release_tracks = latest_release.as_ref().and_then(|item| item.track_count).map(track_count_text);
+    let release_date = latest_release
+        .as_ref()
+        .and_then(|item| localized_release_date(&item.release_date));
+    let release_tracks = latest_release
+        .as_ref()
+        .and_then(|item| item.track_count)
+        .map(track_count_text);
     let columns = if tracks.len() > 3 {
         "artist-top-grid two-columns"
     } else {
@@ -820,12 +1002,32 @@ pub(super) fn localized_release_date(raw: &str) -> Option<String> {
     };
     let month = time::Month::try_from(month.parse::<u8>().ok()?).ok()?;
     const MONTHS: [&str; 12] = [
-        "январь", "февраль", "март", "апрель", "май", "июнь",
-        "июль", "август", "сентябрь", "октябрь", "ноябрь", "декабрь",
+        "январь",
+        "февраль",
+        "март",
+        "апрель",
+        "май",
+        "июнь",
+        "июль",
+        "август",
+        "сентябрь",
+        "октябрь",
+        "ноябрь",
+        "декабрь",
     ];
     const MONTHS_WITH_DAY: [&str; 12] = [
-        "января", "февраля", "марта", "апреля", "мая", "июня",
-        "июля", "августа", "сентября", "октября", "ноября", "декабря",
+        "января",
+        "февраля",
+        "марта",
+        "апреля",
+        "мая",
+        "июня",
+        "июля",
+        "августа",
+        "сентября",
+        "октября",
+        "ноября",
+        "декабря",
     ];
     let index = usize::from(u8::from(month)) - 1;
     let Some(day) = parts.next() else {
@@ -878,7 +1080,7 @@ fn ArtistTopTrack(track: Track) -> Element {
     };
     let play = track.clone();
     rsx! {
-        div { class: "artist-track", oncontextmenu: menu.on_context(ui), "data-active": active.to_string(),
+        div { class: "artist-track", onmousedown: menu.on_context_down(ui), oncontextmenu: menu.on_context(ui), "data-active": active.to_string(),
             button { class: "artist-track-play", disabled: !enabled, "aria-label": "{label} — {track.title}",
                 onclick: move |_| ui.transport(|p| {
                     if active && matches!(p.state.status, Playback::Playing | Playback::Paused | Playback::Buffering) {
@@ -965,14 +1167,19 @@ fn AlbumCredits(item: Collection) -> Element {
     let ui = use_context::<Ui>();
     let menu = super::controls::use_menu_scope();
     let mut credits = item.artist_credits.clone();
-    if credits.is_empty() && let Some(id) = &item.artist_id {
-        credits.push(crate::catalog::ArtistCredit { id: id.clone(), name: item.artist.clone() });
+    if credits.is_empty()
+        && let Some(id) = &item.artist_id
+    {
+        credits.push(crate::catalog::ArtistCredit {
+            id: id.clone(),
+            name: item.artist.clone(),
+        });
     }
     rsx! {
         if credits.is_empty() {
             if !item.artist.is_empty() { p { class: "subtle", "{item.artist}" } }
         } else {
-            div { class: "album-credits", oncontextmenu: menu.on_context(ui),
+            div { class: "album-credits", onmousedown: menu.on_context_down(ui), oncontextmenu: menu.on_context(ui),
                 for (index, credit) in credits.iter().enumerate() {
                     span { key: "{credit.id}", class: "credit",
                         if index > 0 { span { " & " } }
@@ -1003,9 +1210,16 @@ fn AlbumCredits(item: Collection) -> Element {
 
 fn credited_artist(album: &Collection, id: &str, name: &str) -> Collection {
     Collection {
-        id: id.to_owned(), kind: "artists".to_owned(), name: name.to_owned(),
-        art: None, portrait_art: None, mosaic: Vec::new(), motion_square: None,
-        motion_tall: None, motion_wide: None, artist_credits: Vec::new(),
+        id: id.to_owned(),
+        kind: "artists".to_owned(),
+        name: name.to_owned(),
+        art: None,
+        portrait_art: None,
+        mosaic: Vec::new(),
+        motion_square: None,
+        motion_tall: None,
+        motion_wide: None,
+        artist_credits: Vec::new(),
         ..album.clone()
     }
 }
@@ -1056,8 +1270,20 @@ fn Tracks(
         let _ = ui.queue.read();
     }
     let player = ui.player.peek();
-    let plays = |track: &Track| track.play_count.or_else(|| player.settings.queue.play_count(track));
-    let columns = ["Название", "Время", "Артист", "Альбом", "Дата добавления", "Жанр", "Прослушивания"];
+    let plays = |track: &Track| {
+        track
+            .play_count
+            .or_else(|| player.settings.queue.play_count(track))
+    };
+    let columns = [
+        "Название",
+        "Время",
+        "Артист",
+        "Альбом",
+        "Дата добавления",
+        "Жанр",
+        "Прослушивания",
+    ];
     let dates_available = tracks.iter().any(|track| track.date_added.is_some());
     let total = tracks.len();
     let count = limit().min(total);
@@ -1070,13 +1296,26 @@ fn Tracks(
                 3 => left.album.cmp(&right.album),
                 4 => return compare_added(left.date_added, right.date_added, reversed),
                 5 => left.genre.cmp(&right.genre),
-                6 => return compare_added(plays(left).map(i64::from), plays(right).map(i64::from), reversed),
+                6 => {
+                    return compare_added(
+                        plays(left).map(i64::from),
+                        plays(right).map(i64::from),
+                        reversed,
+                    );
+                }
                 _ => left.title.cmp(&right.title),
             };
             if reversed { order.reverse() } else { order }
         });
     }
-    let library_order = table.then(|| Arc::new(order.iter().map(|(_, track)| (*track).clone()).collect::<Vec<_>>()));
+    let library_order = table.then(|| {
+        Arc::new(
+            order
+                .iter()
+                .map(|(_, track)| (*track).clone())
+                .collect::<Vec<_>>(),
+        )
+    });
     rsx! {
         div { class: "track-list", class: if table { "song-table" }, class: if album { "album-tracks" },
             if table {
@@ -1127,11 +1366,24 @@ fn compare_added(left: Option<i64>, right: Option<i64>, descending: bool) -> std
 
 fn date_added(timestamp: i64) -> Option<String> {
     let date = time::OffsetDateTime::from_unix_timestamp(timestamp).ok()?;
-    Some(format!("{:02}.{:02}.{}", date.day(), u8::from(date.month()), date.year()))
+    Some(format!(
+        "{:02}.{:02}.{}",
+        date.day(),
+        u8::from(date.month()),
+        date.year()
+    ))
 }
 
 #[component]
-fn TrackRow(index: usize, position: usize, track: Track, queue: bool, table: bool, album: bool, library_order: Option<Arc<Vec<Track>>>) -> Element {
+fn TrackRow(
+    index: usize,
+    position: usize,
+    track: Track,
+    queue: bool,
+    table: bool,
+    album: bool,
+    library_order: Option<Arc<Vec<Track>>>,
+) -> Element {
     let ui = use_context::<Ui>();
     let menu = super::controls::use_menu_scope();
     let _ = ui.structure.read();
@@ -1139,8 +1391,15 @@ fn TrackRow(index: usize, position: usize, track: Track, queue: bool, table: boo
         let _ = ui.queue.read();
         let _ = ui.structure.read();
         let player = ui.player.peek();
-        (player.settings.queue.current.as_ref().is_some_and(|song| song.same_song(&track)),
-            player.settings.queue.play_count(&track))
+        (
+            player
+                .settings
+                .queue
+                .current
+                .as_ref()
+                .is_some_and(|song| song.same_song(&track)),
+            player.settings.queue.play_count(&track),
+        )
     }));
     let (active, local_plays) = playback_row();
     let player = ui.player.peek();
@@ -1150,13 +1409,25 @@ fn TrackRow(index: usize, position: usize, track: Track, queue: bool, table: boo
     let enabled = track.playable() && player.playable();
     let artist_enabled = !track.artist.trim().is_empty() && player.has_catalog();
     let apple_favorite = (album || table) && player.remote_favorite(&track);
-    let local_favorite = (album || table) && player.settings.local_favorites.iter().any(|song| song.same_song(&track));
+    let local_favorite = (album || table)
+        && player
+            .settings
+            .local_favorites
+            .iter()
+            .any(|song| song.same_song(&track));
     let date = track.date_added.and_then(date_added);
-    let plays = track.play_count.or(local_plays).map_or_else(|| "—".to_owned(), |value| value.to_string());
-    let source = if track.play_count.is_some() { "Apple Music" } else { "Прослушивания в Juniper" };
+    let plays = track
+        .play_count
+        .or(local_plays)
+        .map_or_else(|| "—".to_owned(), |value| value.to_string());
+    let source = if track.play_count.is_some() {
+        "Apple Music"
+    } else {
+        "Прослушивания в Juniper"
+    };
     let menu_order = library_order.clone();
     rsx! {
-        div { class: "track-row track-grid", "data-active": active.to_string(), oncontextmenu: menu.on_context(ui),
+        div { class: "track-row track-grid", "data-active": active.to_string(), onmousedown: menu.on_context_down(ui), oncontextmenu: menu.on_context(ui),
             span { class: "track-index", "{position + 1}" }
             button { class: "track-name", disabled: !enabled, onclick: move |_| ui.transport(|p| {
                 if queue { p.track_action(&play, TrackAction::Jump(index)); }
@@ -1219,7 +1490,9 @@ fn Queue(#[props(default)] panel: bool) -> Element {
     } else {
         player.settings.queue.upcoming.clone()
     };
-    let remaining = tracks.iter().fold(0_u64, |total, track| total.saturating_add(track.duration));
+    let remaining = tracks
+        .iter()
+        .fold(0_u64, |total, track| total.saturating_add(track.duration));
     rsx! {
         div { class: "queue-header",
             if !panel { h1 { "Очередь" } }
@@ -1296,6 +1569,12 @@ pub(super) fn LyricsStage() -> Element {
 
 #[component]
 fn LyricsPanel(#[props(default)] stage: bool) -> Element {
+    use super::lyric_sync::{
+        Attribution, LineOptions, LyricsBackdrop, SCROLL_ID, SharedLyrics, TimedLines, TrackOffset,
+        static_lyrics,
+    };
+    use crate::model::{LyricsBackground, LyricsRomanization};
+
     let ui = use_context::<Ui>();
     let _ = ui.structure.read();
     let lyric_version = use_memo(move || {
@@ -1307,18 +1586,91 @@ fn LyricsPanel(#[props(default)] stage: bool) -> Element {
     let player = ui.player.peek();
     let track = player.settings.queue.current.clone();
     let stage_icon = if stage { "mini" } else { "expand" };
-    let stage_label = if stage { "Вернуть боковую панель" } else { "Развернуть текст песни" };
-    let offset = i64::from(player.settings.lyrics_offset_ms);
+    let stage_label = if stage {
+        "Вернуть боковую панель"
+    } else {
+        "Развернуть текст песни"
+    };
     let size = player.settings.lyrics_size;
     let spicy = player.settings.extensions.lyrics_style == LyricsStyle::Spicy;
     let options = &player.settings.extensions.spicy_lyrics;
     let seekable = player.playable() && track.as_ref().is_some_and(Track::playable);
-    let timed = player.lyrics.as_ref().is_some_and(|result| matches!(result.as_deref(), Ok(Lyrics::Timed(_))));
-    let has_romanization = player.lyrics.as_ref().and_then(|result| result.as_ref().ok())
-        .and_then(|lyrics| match lyrics.as_ref() { Lyrics::Timed(lines) => Some(lines.iter().any(|line| line.romanized.is_some())), _ => None });
-    let has_translation = player.lyrics.as_ref().and_then(|result| result.as_ref().ok())
-        .and_then(|lyrics| match lyrics.as_ref() { Lyrics::Timed(lines) => Some(lines.iter().any(|line| line.translated.is_some())), _ => None });
+    let timed = player.lyrics.as_ref().is_some_and(|result| {
+        matches!(
+            result.as_deref().map(|lyrics| &lyrics.content),
+            Ok(LyricsContent::Timed(_))
+        )
+    });
+    let has_romanization = player
+        .lyrics
+        .as_ref()
+        .and_then(|result| result.as_ref().ok())
+        .and_then(|lyrics| match &lyrics.content {
+            LyricsContent::Timed(lines) => Some(lines.iter().any(|line| line.romanized.is_some())),
+            LyricsContent::Static(lines) => Some(lines.iter().any(|line| line.romanized.is_some())),
+            _ => None,
+        });
+    let has_translation = player
+        .lyrics
+        .as_ref()
+        .and_then(|result| result.as_ref().ok())
+        .and_then(|lyrics| match &lyrics.content {
+            LyricsContent::Timed(lines) => Some(lines.iter().any(|line| line.translated.is_some())),
+            LyricsContent::Static(lines) => {
+                Some(lines.iter().any(|line| line.translated.is_some()))
+            }
+            _ => None,
+        });
+    let track_key = track
+        .as_ref()
+        .map(|track| format!("{}/{}", track.store, track.id));
+    let track_offset = track_key
+        .as_ref()
+        .and_then(|key| options.track_offsets.get(key))
+        .copied()
+        .unwrap_or_default()
+        .clamp(-5000, 5000);
+    let animate = player.settings.animations && super::shell::system_animations_enabled();
+    let background = if spicy && options.artwork_background {
+        options.background
+    } else {
+        LyricsBackground::None
+    };
+    let art = track.as_ref().and_then(|track| track.art.clone());
+    let artist = track.as_ref().and_then(|track| {
+        player
+            .collection
+            .as_ref()
+            .filter(|item| item.kind == "artists" && item.name.eq_ignore_ascii_case(&track.artist))
+            .and_then(|item| item.art.clone())
+    });
+    let line_options = LineOptions {
+        seekable,
+        spicy,
+        offset: i64::from(player.settings.lyrics_offset_ms) + i64::from(track_offset),
+        duration: player.duration(),
+        romanization: if options.romanization {
+            options.romanization_display
+        } else {
+            LyricsRomanization::Off
+        },
+        translation: options.translation,
+        renderer: options.renderer,
+        animate,
+        early_scroll: options.early_scroll,
+        highlight_on_hover: options.highlight_on_hover,
+        frame_rate: options.frame_rate,
+        font_size: if stage {
+            (size * if spicy { 1.65 } else { 1.38 }).clamp(21.0, 56.0)
+        } else {
+            size
+        },
+    };
     rsx! {
+        if spicy {
+            LyricsBackdrop { mode: background, art, artist, animated: animate && options.animate_background,
+                blur: options.background_blur.clamp(0.0, 48.0), fps: options.frame_rate }
+        }
         header { class: if stage { "lyrics-stage-actions" } else { "lyrics-head" },
           if !stage {
             if let Some(track) = track.as_ref() {
@@ -1339,8 +1691,9 @@ fn LyricsPanel(#[props(default)] stage: bool) -> Element {
           }
             div { class: "lyrics-actions",
                 if spicy {
-                    super::controls::Popover { icon: "settings", label: "Настройки Spicy Lyrics", class: "lyrics-options",
+                    super::controls::Popover { icon: "settings", label: "Настройки Spicy Lyrics", class: "lyrics-options", body: "lyrics-options-body",
                         super::preferences::SpicyOptions { has_romanization, has_translation }
+                        if let Some(track) = track_key { TrackOffset { track, offset: track_offset } }
                     }
                 }
                 if player.settings.extensions.lyric_stage {
@@ -1351,7 +1704,7 @@ fn LyricsPanel(#[props(default)] stage: bool) -> Element {
                 IconButton { icon: "close", label: "Закрыть текст песни", action: move |_| ui.update(Player::toggle_lyrics) }
             }
         }
-        div { class: "lyric-scroll", "data-timed": timed.to_string(), tabindex: "0", "aria-label": "Строки песни",
+        div { id: SCROLL_ID, class: "lyric-scroll", "data-timed": timed.to_string(), tabindex: "0", "aria-label": "Строки песни",
           if track.is_none() {
             p { class: "empty", "Выберите песню." }
           } else {
@@ -1361,24 +1714,28 @@ fn LyricsPanel(#[props(default)] stage: bool) -> Element {
                     p { class: "empty", "{error.label()}" }
                     button { class: "button", onclick: move |_| ui.update(Player::refresh_lyrics), "Повторить" }
                 },
-                Some(Ok(lyrics)) => match lyrics.as_ref() {
-                    Lyrics::Plain(text) => rsx! { p { class: "plain-lyrics", style: "font-size:{size}px", "{text}" } },
-                    Lyrics::Instrumental => rsx! { p { class: "empty", "Инструментальный трек" } },
-                    Lyrics::Timed(_) => rsx! {
-                        super::lyric_sync::TimedLines { key: "{version}",
-                            lyrics: super::lyric_sync::SharedLyrics(lyrics.clone()),
+                Some(Ok(lyrics)) => rsx! {
+                    match &lyrics.content {
+                        LyricsContent::Plain(text) => static_lyrics(text, size, None, None, line_options),
+                        LyricsContent::Static(lines) => rsx! {
+                            for (index, line) in lines.iter().enumerate() {
+                                div { key: "{index}", class: "lyric-static-row",
+                                    {static_lyrics(&line.text, size, line.romanized.as_deref(), line.translated.as_deref(), line_options)}
+                                }
+                            }
+                        },
+                        LyricsContent::Instrumental => rsx! { p { class: "empty", "Инструментальный трек" } },
+                        LyricsContent::Timed(_) => rsx! {
+                            TimedLines { key: "{version}", lyrics: SharedLyrics(lyrics.clone()),
                             size, hide_past: stage && spicy && options.minimal,
-                            options: super::lyric_sync::LineOptions {
-                                seekable, spicy, offset,
-                                romanization: options.romanization,
-                                translation: options.translation,
+                                options: line_options,
                             },
-                        }
-                    },
+                        },
+                    }
+                    Attribution { lyrics: SharedLyrics(lyrics.clone()) }
                 },
             }
           }
         }
     }
 }
-

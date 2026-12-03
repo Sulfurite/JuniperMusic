@@ -1,6 +1,6 @@
 # Juniper Music
 
-Juniper Music is an independent Apple Music desktop player for Windows 11 x64. The main interface runs on Rust, Dioxus Desktop, and Microsoft Edge WebView2. Audio uses the bundled Apple Music Native Core 0.2.0 with Juniper's sign-in and startup patches.
+Juniper Music is an independent Apple Music desktop player for Windows 11 x64. The native interface uses Rust, Dioxus Native, Blitz, and Vello. Audio uses the bundled Apple Music Native Core 0.2.0 with Juniper's sign-in and startup patches.
 
 ## Getting started
 
@@ -8,7 +8,7 @@ Juniper Music is an independent Apple Music desktop player for Windows 11 x64. T
 2. Open **Settings → Connections** and sign in to Apple Music. Juniper reuses the saved session on the next launch.
 3. Use an active Apple Music subscription for full-track playback. The core downloads its required runtime files during the first setup.
 
-The app requires Edge WebView2 Runtime. Session storage requires a Windows installation and NTFS volume that support EFS. Juniper creates and protects the session directory during setup.
+Edge WebView2 Runtime is required for the fallback desktop interface and the optional YouTube player window. Session storage requires a Windows installation and NTFS volume that support EFS. Juniper creates and protects the session directory during setup.
 
 ## Features
 
@@ -20,9 +20,9 @@ The app requires Edge WebView2 Runtime. Session storage requires a Windows insta
 | Library | Browse artists, songs, albums, and playlists. Sort songs by name, artist, album, duration, date added, genre, or play count. Selecting a library song queues the following songs in the current order. |
 | Favorites | Add songs to Apple Music favorites for account sync, or keep separate local song and artist favorites. Play counts use catalog data where available and Juniper's local count otherwise. |
 | Playback | Play, pause, seek, volume, previous and next, shuffle, repeat, persistent queue, and listening history. Audio supports Lossless, Hi-Res Lossless, and AAC where the core provides it. |
-| Lyrics | Apple Music TTML with syllable timing where available, with LRCLIB as a fallback. Click a timed line to seek. Adjust text size, synchronization offset, and automatic scrolling. |
-| Lyrics presets | Beautiful Lyrics and Spicy Lyrics styles, a full-window view, and options for glow, artwork colors, transliteration, and supplied translations. Source data controls timing and language availability. |
-| Music videos | Catalog previews and a full-video action using Apple's embedded player. Full playback depends on Apple Music authorization and protected-media support in WebView2. Each video also has an Apple Music link. |
+| Lyrics | Apple Music TTML and LRCLIB work without a key. An optional Spicy Lyrics Developer API key adds community synchronization and credits. Click a timed line to seek or adjust global and individual timing. |
+| Lyrics presets | Beautiful Lyrics and an unofficial Spicy-style adaptation with Spring and Bloom an­imations, a full-window view, transliteration, and supplied translations. Source data controls timing and language availability. |
+| Music videos | YouTube Data API search with an optional user key. The `youtube-video` feature opens the official IFrame player in an isolated window on demand. When available, YouTube links also open in the browser. |
 | Themes and extensions | System, dark, and light themes, Nord Dark, Catppuccin Mocha, Sleek Cherry, Sleek Deep, and SharkBlue. Optional Black Cosmic Sky, Liquid Glass, release date, queue duration, and Smart Wave continuation. |
 | Window controls | Resizable sidebar with a compact mode, an always-on-top mini-player, and keyboard and mouse navigation. |
 | Discord | Optional Rich Presence through the local Discord desktop client. Enter a Discord Application ID under **Settings → Connections** to show the current track and listening progress. |
@@ -44,9 +44,11 @@ The app requires Edge WebView2 Runtime. Session storage requires a Windows insta
 
 ## Build from source
 
-Install Rust for `x86_64-pc-windows-msvc`, Visual Studio C++ Build Tools, the Windows SDK, and Edge WebView2 Runtime.
+Install Rust for `x86_64-pc-windows-msvc`, Visual Studio C++ Build Tools, the Windows SDK, and Python 3 for Stylo. Set `PYTHON3` to the real Python executable if the Windows Store alias takes precedence on PATH.
 
 ```powershell
+cargo build --release --locked --no-default-features --features blitz-ui
+cargo build --release --locked --no-default-features --features blitz-ui,youtube-video
 cargo build --release --locked --no-default-features --features dioxus-ui
 ```
 
@@ -57,15 +59,15 @@ The executable is `target\release\juniper-music.exe`. To use an existing portabl
 Install Go, Python, Git, and MinGW-w64 UCRT with `gcc`, `g++`, and `ar` on `PATH`. Pass the extracted Windows x64 distribution of Apple Music Native Core 0.2.0 to the packager.
 
 ```powershell
-.\scripts\package.ps1 -CoreDirectory 'C:\path\to\apple-music-native-core'
+.\scripts\package.ps1 -CoreDirectory 'C:\path\to\apple-music-native-core' -Ui blitz-ui -YouTubeVideo -OutputDirectory '.\dist\blitz-package'
 ```
 
 The script builds the Dioxus player and patches the core from its corresponding-source archive. It creates `dist\JuniperMusic-windows-x64.zip` with both executables, runtime libraries, source patches, and third-party notices. Pass `-Ui legacy-ui` to package the egui version.
 
 ## Local data and services
 
-Settings, the saved queue, and caches use `%LOCALAPPDATA%\JuniperMusic` by default. An existing `juniper-settings.json` beside the executable selects portable settings. Playback resumes when you choose a track or press Play.
+Settings, the saved queue, and caches use `%LOCALAPPDATA%\JuniperMusic` by default. An existing `juniper-settings.json` beside the executable selects portable settings. For isolated testing, set the process variable `JUNIPER_APP_DATA` to a separate data directory. Playback resumes when you choose a track or press Play.
 
-Juniper relays Apple Music sign-in fields to the bundled core over its standard input. The core session stays on the PC in an EFS-protected directory. The embedded video player uses Apple's own sign-in. Song metadata goes to LRCLIB when Apple Music lyrics are unavailable. The optional artist data extension uses Yandex Music for monthly listener counts and upcoming releases.
+Juniper relays Apple Music sign-in fields to the bundled core over its standard input. The core session stays on the PC in an EFS-protected directory. The YouTube and Spicy Lyrics keys are optional and stored in Windows Credential Manager. YouTube playback uses YouTube's controls and available quality settings. Song metadata goes to LRCLIB when other lyrics sources are unavailable. The optional artist data extension uses Yandex Music for monthly listener counts and upcoming releases.
 
 [Native Core release](https://github.com/InkCitrus/apple-music-native-core/releases/tag/v0.2.0) · [Native Core protocol](https://github.com/InkCitrus/apple-music-native-core/blob/v0.2.0/docs/PROTOCOL.md) · [Third-party sources and licenses](assets/third-party/SOURCES.md) · [Inter license](assets/Inter-OFL.txt)

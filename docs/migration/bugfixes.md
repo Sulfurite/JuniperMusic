@@ -42,6 +42,5 @@ through to the drag layer; controls keep `pointer-events: auto`.
 
 Files: `src/desktop/controls.rs`, `src/desktop/style.css`.
 
-**Status.** Builds (`cargo build --release --locked --no-default-features
---features dioxus-ui`). Needs live confirmation on the user's machine.
-The Blitz migration removes WebView2 from the main UI entirely.
+**Status.** Resolved and confirmed by the user. The WebView2 fix remains in the
+fallback build. The native Blitz interface uses the winit window for dragging.

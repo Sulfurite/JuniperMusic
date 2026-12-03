@@ -1,0 +1,203 @@
+use blitz_dom::{BaseDocument, net::Resource};
+use blitz_shell::BlitzShellEvent;
+use blitz_traits::net::{BoxedHandler, Bytes, Method, NetProvider, Request, Url};
+use std::{
+    collections::HashMap,
+    io::Cursor,
+    sync::{Arc, Mutex, Weak},
+};
+use tokio::sync::{OnceCell, Semaphore};
+use winit::event_loop::EventLoopProxy;
+
+use crate::{art, catalog};
+
+struct Fetches {
+    pending: Mutex<HashMap<art::Key, Weak<OnceCell<Option<Bytes>>>>>,
+    slots: Semaphore,
+    client: Option<reqwest::Client>,
+}
+
+pub(super) struct Assets {
+    fetches: Arc<Fetches>,
+    proxy: EventLoopProxy<BlitzShellEvent>,
+}
+
+pub(super) struct Load {
+    pub doc_id: usize,
+    pub data: Resource,
+    url: Url,
+}
+
+impl Load {
+    pub fn is_current(&self, doc: &BaseDocument) -> bool {
+        match &self.data {
+            Resource::Image(id, ..) | Resource::Svg(id, ..) => doc
+                .get_node(*id)
+                .and_then(|node| node.attr(blitz_dom::local_name!("src")))
+                .is_some_and(|src| src == self.url.as_str()),
+            _ => true,
+        }
+    }
+}
+
+impl Assets {
+    pub fn new(proxy: EventLoopProxy<BlitzShellEvent>) -> Self {
+        Self {
+            proxy,
+            fetches: Arc::new(Fetches {
+                pending: Mutex::new(HashMap::new()),
+                slots: Semaphore::new(6),
+                client: catalog::http_client().ok(),
+            }),
+        }
+    }
+}
+
+enum Route {
+    Font,
+    Art(art::Key),
+}
+
+fn route(url: &Url) -> Option<Route> {
+    if !matches!(
+        (url.scheme(), url.host_str()),
+        ("http", Some("juniper-media.localhost")) | ("juniper-media", Some("localhost"))
+    ) || !url.username().is_empty()
+        || url.password().is_some()
+        || url.port().is_some()
+        || url.fragment().is_some()
+    {
+        return None;
+    }
+
+    match url.path() {
+        "/font" if url.query().is_none() => Some(Route::Font),
+        "/art" => {
+            let mut template = None;
+            let mut pixels = None;
+            for (name, value) in url.query_pairs() {
+                match name.as_ref() {
+                    "url" if template.is_none() => template = Some(value.into_owned()),
+                    "size" if pixels.is_none() => pixels = Some(value.parse::<u32>().ok()?),
+                    _ => return None,
+                }
+            }
+            let (template, pixels) = (template?, pixels?);
+            if template.len() > 2_048 || !matches!(pixels, 96 | 128 | 400 | 720 | 1200) {
+                return None;
+            }
+            catalog::artwork_url(&template, pixels)?;
+            Some(Route::Art(art::Key {
+                template,
+                pixels,
+                blur: false,
+            }))
+        }
+        _ => None,
+    }
+}
+
+impl Fetches {
+    async fn artwork(&self, key: art::Key) -> Option<Bytes> {
+        let client = self.client.as_ref()?;
+        let pending = {
+            let mut pending = self.pending.lock().unwrap();
+            if let Some(fetch) = pending.get(&key).and_then(Weak::upgrade) {
+                fetch
+            } else {
+                pending.retain(|_, entry| entry.strong_count() > 0);
+                let fetch = Arc::new(OnceCell::new());
+                pending.insert(key.clone(), Arc::downgrade(&fetch));
+                fetch
+            }
+        };
+        pending
+            .get_or_init(|| async {
+                let _slot = self.slots.acquire().await.ok()?;
+                let bytes = art::browser_bytes(client, &key).await?;
+                tokio::task::spawn_blocking(move || {
+                    let (width, height) = image::ImageReader::new(Cursor::new(&bytes))
+                        .with_guessed_format()
+                        .ok()?
+                        .into_dimensions()
+                        .ok()?;
+                    (width <= key.pixels && height <= key.pixels).then(|| Bytes::from(bytes))
+                })
+                .await
+                .ok()?
+            })
+            .await
+            .clone()
+    }
+}
+
+impl NetProvider<Resource> for Assets {
+    fn fetch(&self, doc_id: usize, request: Request, handler: BoxedHandler<Resource>) {
+        if request.method != Method::GET {
+            return;
+        }
+        let Some(route) = route(&request.url) else {
+            return;
+        };
+        let proxy = self.proxy.clone();
+        let url = request.url;
+        let fetches = self.fetches.clone();
+        tokio::spawn(async move {
+            let bytes = match route {
+                Route::Font => Some(Bytes::from_static(include_bytes!(
+                    "../../../assets/Inter.ttf"
+                ))),
+                Route::Art(key) => fetches.artwork(key).await,
+            };
+            if let Some(bytes) = bytes {
+                let Ok(_slot) = fetches.slots.acquire().await else {
+                    return;
+                };
+                let _ = tokio::task::spawn_blocking(move || {
+                    handler.bytes(
+                        doc_id,
+                        bytes,
+                        Arc::new(move |doc_id, result| {
+                            if let Ok(data) = result {
+                                let _ = proxy.send_event(BlitzShellEvent::embedder_event(Load {
+                                    doc_id,
+                                    data,
+                                    url: url.clone(),
+                                }));
+                            }
+                        }),
+                    );
+                })
+                .await;
+            }
+        });
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_known_embedded_and_artwork_resources_are_allowed() {
+        let parse = |value| Url::parse(value).unwrap();
+        assert!(matches!(
+            route(&parse("http://juniper-media.localhost/font")),
+            Some(Route::Font)
+        ));
+        assert!(route(&parse("file:///C:/Windows/win.ini")).is_none());
+        assert!(route(&parse("http://juniper-media.localhost/%2f..%2fAppData")).is_none());
+        assert!(route(&parse("http://juniper-media.localhost:123/font")).is_none());
+        assert!(route(&parse("http://juniper-media.localhost.evil/font")).is_none());
+        let mut art = parse("http://juniper-media.localhost/art");
+        art.query_pairs_mut()
+            .append_pair(
+                "url",
+                "https://is1-ssl.mzstatic.com/image/thumb/Music/v4/a/b/c/{w}x{h}bb.jpg",
+            )
+            .append_pair("size", "128");
+        assert!(matches!(route(&art), Some(Route::Art(key)) if key.pixels == 128));
+        art.query_pairs_mut().append_pair("size", "400");
+        assert!(route(&art).is_none());
+    }
+}

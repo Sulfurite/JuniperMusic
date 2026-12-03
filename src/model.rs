@@ -1,6 +1,9 @@
 use rand::seq::SliceRandom;
 use serde::{Deserialize, Serialize};
-use std::{collections::HashMap, path::{Path, PathBuf}};
+use std::{
+    collections::HashMap,
+    path::{Path, PathBuf},
+};
 
 pub const APP_NAME: &str = "Juniper Music";
 
@@ -150,8 +153,13 @@ impl Queue {
         self.restore_play_counts();
         if let Some(track) = &self.current {
             if track.playable() {
-                let count = self.play_counts.get_or_insert_with(Default::default)
-                    .entry(track.store.clone()).or_default().entry(track.id.clone()).or_default();
+                let count = self
+                    .play_counts
+                    .get_or_insert_with(Default::default)
+                    .entry(track.store.clone())
+                    .or_default()
+                    .entry(track.id.clone())
+                    .or_default();
                 *count = count.saturating_add(1);
             }
             self.played.push(track.clone());
@@ -165,7 +173,11 @@ impl Queue {
         self.play_counts.get_or_insert_with(|| {
             let mut counts = HashMap::<String, HashMap<String, u32>>::new();
             for track in self.played.iter().filter(|track| track.playable()) {
-                *counts.entry(track.store.clone()).or_default().entry(track.id.clone()).or_default() += 1;
+                *counts
+                    .entry(track.store.clone())
+                    .or_default()
+                    .entry(track.id.clone())
+                    .or_default() += 1;
             }
             counts
         });
@@ -173,9 +185,14 @@ impl Queue {
 
     #[cfg(feature = "dioxus-app")]
     pub fn play_count(&self, track: &Track) -> Option<u32> {
-        track.playable().then(|| self.play_counts.as_ref()
-            .and_then(|stores| stores.get(&track.store))
-            .and_then(|tracks| tracks.get(&track.id)).copied().unwrap_or(0))
+        track.playable().then(|| {
+            self.play_counts
+                .as_ref()
+                .and_then(|stores| stores.get(&track.store))
+                .and_then(|tracks| tracks.get(&track.id))
+                .copied()
+                .unwrap_or(0)
+        })
     }
 
     pub fn recent(&self) -> impl Iterator<Item = &Track> {
@@ -272,14 +289,21 @@ impl Palette {
     pub const CHOICES: [(Self, &'static str, &'static str); 6] = [
         (Self::Default, "Оригинальная", "default"),
         (Self::NordDark, "Dribbblish · Nord Dark", "nord-dark"),
-        (Self::CatppuccinMocha, "Dribbblish · Catppuccin Mocha", "catppuccin-mocha"),
+        (
+            Self::CatppuccinMocha,
+            "Dribbblish · Catppuccin Mocha",
+            "catppuccin-mocha",
+        ),
         (Self::SleekCherry, "Sleek · Cherry", "sleek-cherry"),
         (Self::SleekDeep, "Sleek · Deep", "sleek-deep"),
         (Self::SharkBlue, "SharkBlue", "sharkblue"),
     ];
 
     pub fn key(self) -> &'static str {
-        Self::CHOICES.iter().find(|(palette, _, _)| *palette == self).map_or("default", |(_, _, key)| key)
+        Self::CHOICES
+            .iter()
+            .find(|(palette, _, _)| *palette == self)
+            .map_or("default", |(_, _, key)| key)
     }
 }
 
@@ -294,7 +318,11 @@ pub enum LyricsStyle {
 #[cfg(feature = "dioxus-app")]
 impl LyricsStyle {
     pub fn key(self) -> &'static str {
-        match self { Self::Plain => "plain", Self::Beautiful => "beautiful", Self::Spicy => "spicy" }
+        match self {
+            Self::Plain => "plain",
+            Self::Beautiful => "beautiful",
+            Self::Spicy => "spicy",
+        }
     }
 }
 
@@ -342,10 +370,16 @@ pub struct Extensions {
 impl Default for Extensions {
     fn default() -> Self {
         Self {
-            lyrics_style: LyricsStyle::default(), spicy_lyrics: SpicyLyricsSettings::default(),
-            lyric_stage: true, queue_time: true, release_date: true,
-            cosmic_sky: false, cosmic_motion: false, wave_mini: true,
-            wave_mode: WaveMode::Off, yandex_artist: true,
+            lyrics_style: LyricsStyle::default(),
+            spicy_lyrics: SpicyLyricsSettings::default(),
+            lyric_stage: true,
+            queue_time: true,
+            release_date: true,
+            cosmic_sky: false,
+            cosmic_motion: false,
+            wave_mini: true,
+            wave_mode: WaveMode::Off,
+            yandex_artist: true,
         }
     }
 }
@@ -358,12 +392,61 @@ pub struct SpicyLyricsSettings {
     pub romanization: bool,
     pub translation: bool,
     pub artwork_background: bool,
+    pub renderer: LyricsRenderer,
+    pub romanization_display: LyricsRomanization,
+    pub background: LyricsBackground,
+    pub animate_background: bool,
+    pub background_blur: f64,
+    pub highlight_on_hover: bool,
+    pub early_scroll: bool,
+    pub frame_rate: u8,
+    pub track_offsets: std::collections::HashMap<String, i32>,
 }
 
 impl Default for SpicyLyricsSettings {
     fn default() -> Self {
-        Self { simple: false, minimal: false, romanization: true, translation: false, artwork_background: true }
+        Self {
+            simple: false,
+            minimal: false,
+            romanization: true,
+            translation: false,
+            artwork_background: true,
+            renderer: LyricsRenderer::Spring,
+            romanization_display: LyricsRomanization::Under,
+            background: LyricsBackground::Dynamic,
+            animate_background: true,
+            background_blur: 24.0,
+            highlight_on_hover: true,
+            early_scroll: true,
+            frame_rate: 60,
+            track_offsets: Default::default(),
+        }
     }
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum LyricsRenderer {
+    #[default]
+    Spring,
+    Bloom,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum LyricsRomanization {
+    Off,
+    Replace,
+    #[default]
+    Under,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum LyricsBackground {
+    #[default]
+    Dynamic,
+    Artist,
+    Cover,
+    Color,
+    None,
 }
 
 #[derive(Clone, Serialize, Deserialize)]
@@ -391,10 +474,10 @@ pub struct Settings {
     pub lyrics_follow: bool,
     pub lyrics_size: f32,
     pub lyrics_offset_ms: i32,
+    pub spicy_lyrics: crate::lyrics::SpicyMode,
     pub discord_enabled: bool,
     pub discord_id: String,
-    /// YouTube Data API key for finding music videos; empty searches in the browser.
-    pub youtube_key: String,
+    pub youtube_enabled: bool,
     pub window: [f32; 2],
     pub region: String,
     pub volume: f32,
@@ -432,9 +515,10 @@ impl Default for Settings {
             lyrics_follow: true,
             lyrics_size: 24.0,
             lyrics_offset_ms: 0,
+            spicy_lyrics: crate::lyrics::SpicyMode::Disabled,
             discord_enabled: false,
             discord_id: String::new(),
-            youtube_key: String::new(),
+            youtube_enabled: true,
             window: [1192.0, 764.0],
             region: String::new(),
             volume: 25.0,
@@ -451,6 +535,9 @@ impl Default for Settings {
 }
 
 pub fn app_data() -> PathBuf {
+    if let Some(path) = std::env::var_os("JUNIPER_APP_DATA").filter(|path| !path.is_empty()) {
+        return PathBuf::from(path);
+    }
     std::env::var_os("LOCALAPPDATA")
         .map(PathBuf::from)
         .unwrap_or_else(std::env::temp_dir)
@@ -475,10 +562,15 @@ pub fn settings_path() -> PathBuf {
 
 impl Settings {
     pub fn load(path: &Path) -> Self {
-        let mut settings: Self = std::fs::read(path)
-            .ok()
-            .and_then(|contents| serde_json::from_slice(&contents).ok())
+        let contents = std::fs::read(path).ok().map(zeroize::Zeroizing::new);
+        let mut settings: Self = contents
+            .as_ref()
+            .and_then(|contents| serde_json::from_slice(contents).ok())
             .unwrap_or_default();
+        #[cfg(all(windows, feature = "dioxus-app"))]
+        let migrated_key = contents
+            .as_ref()
+            .is_some_and(|contents| migrate_youtube_key(contents));
         if settings.layout_version == 0 {
             settings.layout_version = 1;
             settings.collapsed = true;
@@ -493,6 +585,10 @@ impl Settings {
         settings.lyrics_size = settings.lyrics_size.clamp(16.0, 36.0);
         settings.lyrics_offset_ms = settings.lyrics_offset_ms.clamp(-5000, 5000);
         settings.queue.restore_play_counts();
+        #[cfg(all(windows, feature = "dioxus-app"))]
+        if migrated_key {
+            let _ = settings.save(path);
+        }
         settings
     }
 
@@ -504,6 +600,29 @@ impl Settings {
         file.as_file().sync_all()?;
         file.persist(path)?;
         Ok(())
+    }
+}
+
+#[cfg(all(windows, feature = "dioxus-app"))]
+fn migrate_youtube_key(contents: &[u8]) -> bool {
+    use crate::credentials::{self, Service};
+
+    #[derive(Deserialize)]
+    struct Legacy {
+        youtube_key: String,
+    }
+    let Ok(legacy) = serde_json::from_slice::<Legacy>(contents) else {
+        return false;
+    };
+    let key = zeroize::Zeroizing::new(legacy.youtube_key);
+    let key = key.trim();
+    if key.is_empty() {
+        return true;
+    }
+    match credentials::load(Service::Youtube) {
+        Ok(Some(_)) => true,
+        Ok(None) => credentials::save(Service::Youtube, key).is_ok(),
+        Err(_) => false,
     }
 }
 
