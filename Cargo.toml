@@ -53,6 +53,10 @@ winresource = { version = "0.1.34", default-features = false }
 [target.'cfg(windows)'.dependencies]
 windows = { version = "0.62.2", default-features = false, features = ["Win32_Graphics_Direct3D", "Win32_Graphics_Direct3D11", "Win32_Graphics_Dxgi", "Win32_Graphics_Dxgi_Common", "Win32_Media_MediaFoundation", "Win32_System_Com"], optional = true }
 
+[profile.release]
+# Function names and lines in crash.log; the .pdb stays out of the distribution.
+debug = "line-tables-only"
+
 [patch.crates-io]
 anyrender_vello = { path = "patches/anyrender_vello" }
 blitz-dom = { path = "patches/blitz-dom" }

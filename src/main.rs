@@ -3,6 +3,8 @@
 mod art;
 mod catalog;
 mod core;
+#[cfg(feature = "dioxus-app")]
+mod crash;
 #[cfg(any(feature = "dioxus-app", test))]
 mod credentials;
 #[cfg(all(feature = "blitz-ui", feature = "dioxus-ui"))]
@@ -67,6 +69,7 @@ fn main() {
         run_legacy().expect("start legacy interface");
         return;
     }
+    let _run = crash::record();
     desktop::launch();
 }
 
