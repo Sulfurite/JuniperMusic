@@ -6,12 +6,17 @@ use peniko::{BlendMode, BrushRef, Color, Fill, FontData, ImageBrush, StyleRef};
 use rustc_hash::FxHashMap;
 use vello::Renderer as VelloRenderer;
 
+use backdrop_filter::BackdropFilter;
+
 use crate::custom_paint_source::{CustomPaintCtx, RegisteredPaintSource};
+use crate::glass::Splitter;
 
 pub struct VelloScenePainter<'r, 's> {
     pub(crate) renderer: Option<&'r mut VelloRenderer>,
     pub(crate) custom_paint_sources: Option<&'r mut FxHashMap<u64, RegisteredPaintSource>>,
     pub(crate) inner: &'s mut vello::Scene,
+    /// Cuts the scene at `backdrop-filter` elements; `None` paints them without a backdrop.
+    pub(crate) splitter: Option<&'r mut Splitter>,
 }
 
 impl VelloScenePainter<'_, '_> {
@@ -20,6 +25,7 @@ impl VelloScenePainter<'_, '_> {
             renderer: None,
             custom_paint_sources: None,
             inner: scene,
+            splitter: None,
         }
     }
 
@@ -57,6 +63,9 @@ impl VelloScenePainter<'_, '_> {
 impl PaintScene for VelloScenePainter<'_, '_> {
     fn reset(&mut self) {
         self.inner.reset();
+        if let Some(splitter) = &mut self.splitter {
+            splitter.reset();
+        }
     }
 
     fn push_layer(
@@ -66,14 +75,22 @@ impl PaintScene for VelloScenePainter<'_, '_> {
         transform: Affine,
         clip: &impl Shape,
     ) {
+        let blend = blend.into();
+        if let Some(splitter) = &mut self.splitter {
+            splitter.push_layer(blend, alpha, transform, clip);
+        }
         self.inner.push_layer(blend, alpha, transform, clip);
     }
 
     fn push_clip_layer(&mut self, transform: Affine, clip: &impl Shape) {
-        self.inner.push_clip_layer(transform, clip);
+        #[allow(deprecated, reason = "the clip layer of anyrender 0.6")]
+        self.push_layer(peniko::Mix::Clip, 1.0, transform, clip);
     }
 
     fn pop_layer(&mut self) {
+        if let Some(splitter) = &mut self.splitter {
+            splitter.pop_layer();
+        }
         self.inner.pop_layer();
     }
 
@@ -87,6 +104,10 @@ impl PaintScene for VelloScenePainter<'_, '_> {
     ) {
         let paint_ref: PaintRef<'_> = paint_ref.into();
         let brush_ref: BrushRef<'_> = paint_ref.into();
+        if let Some(splitter) = &mut self.splitter {
+            let width = style.width;
+            splitter.painted(transform, shape.bounding_box().inflate(width, width));
+        }
         self.inner
             .stroke(style, transform, brush_ref, brush_transform, shape);
     }
@@ -100,6 +121,17 @@ impl PaintScene for VelloScenePainter<'_, '_> {
         shape: &impl Shape,
     ) {
         let paint: PaintRef<'_> = paint.into();
+        if let Paint::Custom(custom) = &paint
+            && let Some(filter) = custom.downcast_ref::<BackdropFilter>()
+        {
+            if let Some(splitter) = &mut self.splitter {
+                splitter.glass(self.inner, transform, shape.bounding_box(), *filter);
+            }
+            return;
+        }
+        if let Some(splitter) = &mut self.splitter {
+            splitter.painted(transform, shape.bounding_box());
+        }
 
         let brush_ref: BrushRef<'_> = match paint {
             Paint::Solid(color) => BrushRef::Solid(color),
@@ -144,6 +176,21 @@ impl PaintScene for VelloScenePainter<'_, '_> {
         glyph_transform: Option<Affine>,
         glyphs: impl Iterator<Item = anyrender::Glyph>,
     ) {
+        let glyphs: Vec<_> = glyphs.collect();
+        if let Some(splitter) = &mut self.splitter {
+            // Outlines are not measured here; an em around each origin covers them.
+            let em = f64::from(font_size);
+            let area = glyphs
+                .iter()
+                .map(|glyph| {
+                    let (x, y) = (f64::from(glyph.x), f64::from(glyph.y));
+                    Rect::new(x - em * 0.5, y - em * 1.2, x + em * 1.5, y + em * 0.5)
+                })
+                .reduce(|area, glyph| area.union(glyph));
+            if let Some(area) = area {
+                splitter.painted(transform, area);
+            }
+        }
         self.inner
             .draw_glyphs(font)
             .font_size(font_size)
@@ -155,7 +202,7 @@ impl PaintScene for VelloScenePainter<'_, '_> {
             .glyph_transform(glyph_transform)
             .draw(
                 style,
-                glyphs.map(|g: anyrender::Glyph| vello::Glyph {
+                glyphs.into_iter().map(|g: anyrender::Glyph| vello::Glyph {
                     id: g.id,
                     x: g.x,
                     y: g.y,
@@ -171,6 +218,10 @@ impl PaintScene for VelloScenePainter<'_, '_> {
         radius: f64,
         std_dev: f64,
     ) {
+        if let Some(splitter) = &mut self.splitter {
+            let reach = std_dev * 2.5;
+            splitter.painted(transform, rect.inflate(reach, reach));
+        }
         self.inner
             .draw_blurred_rounded_rect(transform, rect, brush, radius, std_dev);
     }

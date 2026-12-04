@@ -215,6 +215,8 @@ name = "anyrender_vello"
 version = "0.6.2"
 dependencies = [
  "anyrender",
+ "backdrop-filter",
+ "bytemuck",
  "debug_timer",
  "kurbo 0.12.0",
  "peniko",
@@ -583,6 +585,10 @@ dependencies = [
 ]
 
 [[package]]
+name = "backdrop-filter"
+version = "0.1.0"
+
+[[package]]
 name = "base64"
 version = "0.22.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -716,11 +722,10 @@ dependencies = [
 [[package]]
 name = "blitz-paint"
 version = "0.2.1"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "027aa42b3795589c9d7ae0238ac3087f9f22b58f9643fc22c4dc1ef1ef3413b2"
 dependencies = [
  "anyrender",
  "anyrender_svg",
+ "backdrop-filter",
  "blitz-dom",
  "blitz-traits",
  "color",
@@ -728,6 +733,7 @@ dependencies = [
  "kurbo 0.12.0",
  "parley",
  "peniko",
+ "skrifa 0.37.0",
  "stylo",
  "taffy",
  "usvg",

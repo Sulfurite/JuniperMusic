@@ -19,6 +19,7 @@ use wgpu_context::{
 use crate::{
     CustomPaintSource, DEFAULT_THREADS, VelloScenePainter,
     custom_paint_source::RegisteredPaintSource,
+    glass::{GlassRenderer, Splitter},
 };
 
 static PAINT_SOURCE_ID: AtomicU64 = AtomicU64::new(0);
@@ -58,6 +59,7 @@ struct ActiveRenderState {
     renderer: VelloRenderer,
     render_surface: SurfaceRenderer<'static>,
     blitter: wgpu::util::TextureBlitter,
+    glass: Option<GlassRenderer>,
 }
 
 #[allow(clippy::large_enum_variant)]
@@ -103,6 +105,7 @@ pub struct VelloWindowRenderer {
     // Vello
     wgpu_context: WGPUContext,
     scene: VelloScene,
+    splitter: Splitter,
     config: VelloRendererOptions,
     frame_probe: Option<FrameProbe>,
 
@@ -128,6 +131,7 @@ impl VelloWindowRenderer {
             render_state: RenderState::Suspended,
             window_handle: None,
             scene: VelloScene::new(),
+            splitter: Splitter::default(),
             custom_paint_sources: FxHashMap::default(),
         }
     }
@@ -189,7 +193,9 @@ impl WindowRenderer for VelloWindowRenderer {
                 view_formats: vec![],
             },
             Some(TextureConfiguration {
-                usage: TextureUsages::STORAGE_BINDING | TextureUsages::TEXTURE_BINDING,
+                usage: TextureUsages::STORAGE_BINDING
+                    | TextureUsages::TEXTURE_BINDING
+                    | TextureUsages::RENDER_ATTACHMENT,
             }),
         ))
         .expect("Error creating surface");
@@ -225,6 +231,7 @@ impl WindowRenderer for VelloWindowRenderer {
             renderer,
             render_surface,
             blitter,
+            glass: None,
         });
     }
 
@@ -277,29 +284,54 @@ impl WindowRenderer for VelloWindowRenderer {
             inner: &mut self.scene,
             renderer: Some(&mut state.renderer),
             custom_paint_sources: Some(&mut self.custom_paint_sources),
+            splitter: Some(&mut self.splitter),
         });
         timer.record_time("cmd");
 
+        let (device, queue) = (render_surface.device(), render_surface.queue());
+        let size = (render_surface.config.width, render_surface.config.height);
+        let mut params = RenderParams {
+            base_color: self.config.base_color,
+            width: size.0,
+            height: size.1,
+            antialiasing_method: self.config.antialiasing_method,
+        };
+        let segments = std::mem::take(&mut self.splitter.segments);
+        for (index, segment) in segments.iter().enumerate() {
+            let glass = state.glass.get_or_insert_with(|| GlassRenderer::new(device));
+            let view = if index == 0 { target.clone() } else { glass.overlay(device, size) };
+            state
+                .renderer
+                .render_to_texture(device, queue, &segment.scene, &view, &params)
+                .expect("failed to render to texture");
+            let mut encoder = device.create_command_encoder(&wgpu::CommandEncoderDescriptor {
+                label: Some("Glass"),
+            });
+            if index > 0 {
+                glass.composite(device, &mut encoder, &target, size);
+            }
+            glass.draw(device, &mut encoder, &target, size, &segment.glass);
+            queue.submit([encoder.finish()]);
+            params.base_color = Color::TRANSPARENT;
+        }
+        let view = match &mut state.glass {
+            Some(glass) if !segments.is_empty() => glass.overlay(device, size),
+            _ => target.clone(),
+        };
         state
             .renderer
-            .render_to_texture(
-                render_surface.device(),
-                render_surface.queue(),
-                &self.scene,
-                &target,
-                &RenderParams {
-                    base_color: self.config.base_color,
-                    width: render_surface.config.width,
-                    height: render_surface.config.height,
-                    antialiasing_method: self.config.antialiasing_method,
-                },
-            )
+            .render_to_texture(device, queue, &self.scene, &view, &params)
             .expect("failed to render to texture");
         timer.record_time("render");
 
         let mut encoder = render_surface.device().create_command_encoder(&wgpu::CommandEncoderDescriptor {
             label: Some("Vello surface blit"),
         });
+        if let Some(glass) = &state.glass
+            && !segments.is_empty()
+        {
+            glass.composite(device, &mut encoder, &target, size);
+        }
         state.blitter.copy(
             render_surface.device(),
             &mut encoder,
@@ -322,7 +354,9 @@ impl WindowRenderer for VelloWindowRenderer {
         // static COUNTER: AtomicU64 = AtomicU64::new(0);
         // println!("FRAME {}", COUNTER.fetch_add(1, atomic::Ordering::Relaxed));
 
-        // Empty the Vello scene (memory optimisation)
+        // Empty the Vello scenes (memory optimisation)
         self.scene.reset();
+        self.splitter.segments = segments;
+        self.splitter.reset();
     }
 }

@@ -142,6 +142,8 @@ pub struct BaseDocument {
     pub(crate) keyboard_modality: bool,
     /// The node which recieved a mousedown event (if any)
     pub(crate) mousedown_node_id: Option<usize>,
+    /// The scrolling box whose scrollbar is held, and where the thumb was grabbed.
+    pub(crate) scroll_drag: Option<(usize, f32)>,
 
     /// Whether there are active CSS animations/transitions (so we should re-render every frame)
     pub(crate) has_active_animations: bool,
@@ -279,6 +281,7 @@ impl BaseDocument {
             active_node_id: None,
             keyboard_modality: false,
             mousedown_node_id: None,
+            scroll_drag: None,
             has_active_animations: false,
             has_canvas: false,
             changed_nodes: HashSet::new(),
@@ -1348,6 +1351,62 @@ impl BaseDocument {
         }
 
         has_changed
+    }
+
+    /// Starts dragging the scrollbar under the pointer, if there is one. A press on the track
+    /// first moves the thumb under the pointer.
+    pub(crate) fn start_scroll_drag(&mut self, x: f32, y: f32) -> bool {
+        let Some(hit) = self.hit(x, y) else {
+            return false;
+        };
+        for id in self.node_chain(hit.node_id) {
+            let node = &self.nodes[id];
+            let scrolls = node.primary_styles().is_some_and(|style| {
+                matches!(style.clone_overflow_y(), Overflow::Scroll | Overflow::Auto)
+            });
+            let Some(thumb) = node.scrollbar_thumb().filter(|_| scrolls) else {
+                continue;
+            };
+            let origin = node.absolute_position(
+                node.scroll_offset.x as f32,
+                node.scroll_offset.y as f32,
+            );
+            let (x, y) = (x - origin.x, y - origin.y);
+            if x < thumb.x - 4.0 || x > node.final_layout.size.width {
+                continue;
+            }
+            let inside = y >= thumb.y && y <= thumb.y + thumb.height;
+            let grab = if inside { y - thumb.y } else { thumb.height / 2.0 };
+            self.scroll_drag = Some((id, grab));
+            if !inside {
+                self.drag_scroll(y + origin.y);
+            }
+            return true;
+        }
+        false
+    }
+
+    pub(crate) fn drag_scroll(&mut self, y: f32) {
+        let Some((id, grab)) = self.scroll_drag else {
+            return;
+        };
+        let Some(node) = self.nodes.get(id) else {
+            self.scroll_drag = None;
+            return;
+        };
+        let Some(thumb) = node.scrollbar_thumb() else {
+            return;
+        };
+        let layout = &node.final_layout;
+        let origin = node
+            .absolute_position(node.scroll_offset.x as f32, node.scroll_offset.y as f32)
+            .y;
+        let range = layout.scroll_height();
+        let top = thumb.y - (node.scroll_offset.y as f32 / range).clamp(0.0, 1.0)
+            * (node.scrollbar_travel(thumb));
+        let position = ((y - origin - grab - top) / node.scrollbar_travel(thumb).max(1.0))
+            .clamp(0.0, 1.0);
+        self.nodes[id].scroll_offset.y = f64::from(position * range);
     }
 
     pub fn scroll_viewport_by(&mut self, x: f64, y: f64) {

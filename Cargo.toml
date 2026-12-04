@@ -60,3 +60,4 @@ debug = "line-tables-only"
 [patch.crates-io]
 anyrender_vello = { path = "patches/anyrender_vello" }
 blitz-dom = { path = "patches/blitz-dom" }
+blitz-paint = { path = "patches/blitz-paint" }

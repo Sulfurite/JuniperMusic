@@ -18,6 +18,7 @@ use style::selector_parser::{PseudoElement, RestyleDamage};
 use style::stylesheets::UrlExtraData;
 use style::values::computed::Display as StyloDisplay;
 use style::values::specified::box_::{DisplayInside, DisplayOutside};
+use style::values::specified::ui::PointerEvents;
 use style::{data::ElementData as StyloElementData, shared_lock::SharedRwLock};
 use style_dom::ElementState;
 use style_traits::values::ToCss;
@@ -27,6 +28,18 @@ use taffy::{
 };
 
 use super::{Attribute, ElementData};
+
+const SCROLLBAR_WIDTH: f32 = 5.0;
+const SCROLLBAR_INSET: f32 = 3.0;
+
+/// A scrollbar thumb inside its scrolling box, in CSS pixels.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct ScrollbarThumb {
+    pub x: f32,
+    pub y: f32,
+    pub width: f32,
+    pub height: f32,
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum DisplayOuter {
@@ -713,6 +726,11 @@ impl Node {
     ///
     /// TODO: z-index
     /// (If multiple children are positioned at the position then a random one will be recursed into)
+    fn takes_pointer(&self) -> bool {
+        self.primary_styles()
+            .is_none_or(|style| style.clone_pointer_events() != PointerEvents::None)
+    }
+
     pub fn hit(&self, x: f32, y: f32) -> Option<HitResult> {
         let mut x = x - self.final_layout.location.x + self.scroll_offset.x as f32;
         let mut y = y - self.final_layout.location.y + self.scroll_offset.y as f32;
@@ -769,7 +787,41 @@ impl Node {
                 x,
                 y,
             })
-            .filter(|_| matches_self))
+            .filter(|_| matches_self && self.takes_pointer()))
+    }
+
+    /// The thumb of the overlay scrollbar, relative to the border box, in CSS pixels.
+    pub fn scrollbar_thumb(&self) -> Option<ScrollbarThumb> {
+        let layout = &self.final_layout;
+        let range = layout.scroll_height();
+        let height = layout.size.height - layout.border.top - layout.border.bottom;
+        if range < 1.0 || height < 48.0 {
+            return None;
+        }
+        let track = height - 2.0 * SCROLLBAR_INSET;
+        let length = (track * height / (height + range)).max(28.0);
+        let position = (self.scroll_offset.y as f32 / range).clamp(0.0, 1.0);
+        Some(ScrollbarThumb {
+            x: layout.size.width - layout.border.right - SCROLLBAR_WIDTH - SCROLLBAR_INSET,
+            y: layout.border.top + SCROLLBAR_INSET + (track - length) * position,
+            width: SCROLLBAR_WIDTH,
+            height: length,
+        })
+    }
+
+    /// How far the thumb can move.
+    pub(crate) fn scrollbar_travel(&self, thumb: ScrollbarThumb) -> f32 {
+        let layout = &self.final_layout;
+        layout.size.height
+            - layout.border.top
+            - layout.border.bottom
+            - 2.0 * SCROLLBAR_INSET
+            - thumb.height
+    }
+
+    /// Whether the pointer is inside the scrolling box.
+    pub fn scrollbar_active(&self) -> bool {
+        self.element_state.contains(ElementState::HOVER)
     }
 
     /// Computes the Document-relative coordinates of the Node

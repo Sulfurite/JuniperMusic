@@ -37,6 +37,13 @@ path = "src/lib.rs"
 [dependencies.anyrender]
 version = "0.6.1"
 
+[dependencies.backdrop-filter]
+path = "../backdrop-filter"
+
+[dependencies.bytemuck]
+version = "1"
+features = ["derive"]
+
 [dependencies.debug_timer]
 version = "0.1.1"
 
