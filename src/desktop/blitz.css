@@ -8,9 +8,8 @@ html, body { width: 100%; height: 100%; overflow: hidden; background: #141619; }
 }
 .app.mini { --header-height: var(--window-height, 92px); }
 .app[data-lyrics-stage="true"] { grid-template-rows: minmax(0, 1fr); }
-/* Blitz ignores the size of an inline-grid box in a block container; a flex parent
-   blockifies the trigger so it keeps its 32 px square, as in the WebView. */
-.app .popover { display: flex; flex: none; }
+/* A flex parent makes Blitz honor the size of inline-grid triggers. */
+.app :is(.popover, .context-anchor) { display: flex; flex: none; }
 .app[data-stars="true"] { z-index: 1; }
 .app[data-motion="false"] *, .app[data-motion="false"] *::before, .app[data-motion="false"] *::after {
     animation-duration: 0s !important;
@@ -36,6 +35,7 @@ html, body { width: 100%; height: 100%; overflow: hidden; background: #141619; }
 .app .lyrics-head > :is(h2, .lyrics-track) { flex: 1 1 auto; min-width: 0; }
 .app .lyrics-actions { flex-shrink: 0; }
 .app :is(.lyrics-panel, .lyrics-stage-lines) > .lyric-scroll { flex: 1 1 auto; }
+.app :is(.track-copy, .artist-track-copy, .content > .music-video) { display: flex; flex-direction: column; }
 .app[data-content-width~="430"][data-palette]:not([data-palette="default"]) .collection-hero { flex-wrap: wrap; }
 .app .settings-layout { grid-template-columns: clamp(172px, calc(25 * var(--cq)), 208px) minmax(0, 650px); }
 .app[data-content-width~="525"] .settings-layout { grid-template-columns: 1fr; }
@@ -67,7 +67,7 @@ html, body { width: 100%; height: 100%; overflow: hidden; background: #141619; }
 }
 .app[data-content-width~="690"] .song-table :is(.column-5, .track-genre) { display: none; }
 .app[data-content-width~="690"] .artist-highlights { grid-template-columns: 1fr; gap: 22px; }
-.app[data-content-width~="690"] .artist-release-layout { grid-template-columns: minmax(78px, min(32%, 163px)) minmax(0, 1fr); }
+.app[data-content-width~="690"] .artist-release-layout > .cover { width: min(163px, 32%); }
 .app[data-content-width~="515"] .featured-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
 .app[data-content-width~="515"] .card-strip[data-kind="music"] {
     --strip-art: calc((100 * var(--cq) - 24px) / 3);

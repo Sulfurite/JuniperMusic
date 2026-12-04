@@ -140,7 +140,7 @@ pub(super) fn Glyph(name: &'static str) -> Element {
     };
     // Dots are filled circles: Vello draws no round caps on a zero-length stroke.
     let filled = match name {
-        "more" => "M6 12a1 1 0 1 1-2 0 1 1 0 0 1 2 0Zm7 0a1 1 0 1 1-2 0 1 1 0 0 1 2 0Zm7 0a1 1 0 1 1-2 0 1 1 0 0 1 2 0Z",
+        "more" => "M7.1 12a2.1 2.1 0 1 1-4.2 0 2.1 2.1 0 0 1 4.2 0Zm7 0a2.1 2.1 0 1 1-4.2 0 2.1 2.1 0 0 1 4.2 0Zm7 0a2.1 2.1 0 1 1-4.2 0 2.1 2.1 0 0 1 4.2 0Z",
         "info" => "M13 8a1 1 0 1 1-2 0 1 1 0 0 1 2 0Z",
         "star-filled" => "m12 3 2.7 5.5 6.1.9-4.4 4.3 1 6.1-5.4-2.9-5.4 2.9 1-6.1-4.4-4.3 6.1-.9z",
         "play" => "M8 4.7a1 1 0 0 1 1.55-.83l11 7.33a1 1 0 0 1 0 1.66l-11 7.33A1 1 0 0 1 8 19.36z",

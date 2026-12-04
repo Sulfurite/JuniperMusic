@@ -64,8 +64,7 @@ pub(super) fn Content() -> Element {
     } else {
         "content"
     };
-    rsx! {
-        main { class: content_class, key: "{route}",
+    let body = rsx! {
             if matches!(view, View::Settings | View::Connections) {
                 Preferences { connections: view == View::Connections }
             } else if view == View::Queue {
@@ -141,6 +140,10 @@ pub(super) fn Content() -> Element {
                     } }
                 }
             }
+    };
+    rsx! {
+        for (route, body) in [(route, body)] {
+            main { key: "{route}", class: content_class, {body} }
         }
     }
 }
@@ -298,7 +301,10 @@ fn PageBody(page: VisiblePage, view: View, tab: LibraryTab) -> Element {
     let data = page.collection.as_ref().or(player.collection.as_ref());
     let artist = data.filter(|item| view == View::Collection && is_artist(item));
     let animation = player.settings.motion_artwork;
-    let album = view == View::Collection && data.is_some_and(|item| item.kind.ends_with("albums"));
+    let album_artist = data
+        .filter(|item| view == View::Collection && item.kind.ends_with("albums"))
+        .map(|item| item.artist.as_str());
+    let album = album_artist.is_some();
     let picks = if view == View::ForYou {
         page.groups
             .iter()
@@ -451,7 +457,9 @@ fn PageBody(page: VisiblePage, view: View, tab: LibraryTab) -> Element {
                                 if recent_home {
                                     RecentStrip { tracks: group.tracks.iter().take(20).cloned().collect::<Vec<_>>() }
                                 } else {
-                                    Tracks { tracks: group.tracks.clone(), table: view == View::Library && tab == LibraryTab::Songs, album }
+                                    Tracks { tracks: group.tracks.clone(), table: view == View::Library && tab == LibraryTab::Songs,
+                                        album_artist: album_artist.map(str::to_owned),
+                                    }
                                 }
                         }
                             }
@@ -882,7 +890,7 @@ fn ArtistListeners() -> Element {
 fn upcoming_release(release: &crate::yandex::Upcoming) -> Element {
     let date = localized_release_date(&release.date);
     rsx! {
-        div { class: "artist-release-layout", "data-cover": release.cover.is_some().to_string(),
+        div { class: "artist-release-layout",
             if let Some(cover) = release.cover.as_deref() {
                 span { class: "cover",
                     img { key: "{cover}", src: super::media::source("art", cover, 400), alt: "", loading: "lazy", referrerpolicy: "no-referrer" }
@@ -1130,7 +1138,10 @@ fn CollectionHeader(item: Collection, tracks: Vec<Track>) -> Element {
         header { class: "collection-hero album-hero",
             Cover { art: item.art.clone(), mosaic: item.mosaic.clone(), motion, pixels: 720, class: "album-art", eager: true }
             div { class: "collection-copy",
-                h1 { "{item.name}" }
+                h1 { class: "collection-name",
+                    span { "{item.name}" }
+                    if item.explicit { ExplicitBadge {} }
+                }
                 AlbumCredits { item: item.clone() }
                 if !description.is_empty() { p { class: "subtle", "{description}" } }
                 div { class: "action-row", class: if album { "album-actions" },
@@ -1149,12 +1160,14 @@ fn CollectionHeader(item: Collection, tracks: Vec<Track>) -> Element {
                             Glyph { name: "shuffle" } "Случайно"
                         }
                     }
-                    ContextMenu { label: "Действия с подборкой", class: "collection-menu",
-                        CollectionMenu { item: item.clone() }
-                    }
-                    if let Some(url) = share {
-                        IconButton { icon: "share", label: "Поделиться: скопировать ссылку",
-                            action: move |_| copy_music_link(ui, url.clone()) }
+                    div { class: "collection-links",
+                        if let Some(url) = share {
+                            IconButton { icon: "share", label: "Поделиться: скопировать ссылку",
+                                action: move |_| copy_music_link(ui, url.clone()) }
+                        }
+                        ContextMenu { label: "Действия с подборкой",
+                            CollectionMenu { item: item.clone() }
+                        }
                     }
                 }
             }
@@ -1260,8 +1273,9 @@ fn Tracks(
     tracks: Vec<Track>,
     #[props(default)] queue: bool,
     #[props(default)] table: bool,
-    #[props(default)] album: bool,
+    #[props(default)] album_artist: Option<String>,
 ) -> Element {
+    let album = album_artist.is_some();
     let mut limit = use_signal(|| 90);
     let mut sort = use_signal(|| None::<(usize, bool)>);
     let ui = use_context::<Ui>();
@@ -1344,7 +1358,12 @@ fn Tracks(
                 }
             }
             for (position, (index, track)) in order.into_iter().take(count).enumerate() {
-                TrackRow { key: "{index}-{track.id}", index, position, track: track.clone(), queue, table, album, library_order: library_order.clone() }
+                TrackRow { key: "{index}-{track.id}", index, position, track: track.clone(), queue, table, album,
+                    show_credit: album_artist.as_ref().is_some_and(|artist| {
+                        !track.artist.trim().is_empty() && track.artist.trim() != artist.trim()
+                    }),
+                    library_order: library_order.clone(),
+                }
             }
         }
         if count < total {
@@ -1382,6 +1401,7 @@ fn TrackRow(
     queue: bool,
     table: bool,
     album: bool,
+    show_credit: bool,
     library_order: Option<Arc<Vec<Track>>>,
 ) -> Element {
     let ui = use_context::<Ui>();
@@ -1436,8 +1456,13 @@ fn TrackRow(
             }),
                 if !table && !album { Cover { art: track.art.clone(), pixels: 96 } }
                 span { class: "track-copy",
-                    span { class: "track-title", title: "{track.title}", "{track.title}" }
-                    span { class: "track-caption", "{track.artist}" }
+                    span { class: "track-title-line",
+                        span { class: "track-title", title: "{track.title}", "{track.title}" }
+                        if track.explicit { ExplicitBadge {} }
+                    }
+                    if !album || show_credit {
+                        span { class: "track-caption", title: "{track.artist}", "{track.artist}" }
+                    }
                 }
                 if table && (apple_favorite || local_favorite) {
                     FavoriteMarks { apple: apple_favorite, local: local_favorite }
@@ -1466,6 +1491,11 @@ fn TrackRow(
             }
         }
     }
+}
+
+#[component]
+fn ExplicitBadge() -> Element {
+    rsx! { span { class: "explicit-badge", title: "Ненормативный контент", "aria-label": "Ненормативный контент", "E" } }
 }
 
 #[component]

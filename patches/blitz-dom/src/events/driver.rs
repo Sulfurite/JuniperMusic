@@ -1,5 +1,5 @@
 use crate::{BaseDocument, DocumentMutator};
-use blitz_traits::events::{BlitzMouseButtonEvent, DomEvent, DomEventData, EventState, UiEvent};
+use blitz_traits::events::{BlitzMouseButtonEvent, DomEvent, DomEventData, EventState, MouseEventButton, UiEvent};
 use std::collections::VecDeque;
 
 pub trait EventHandler {
@@ -58,9 +58,12 @@ impl<'doc, Handler: EventHandler> EventDriver<'doc, Handler> {
                 self.doc_mut().set_hover_to(dom_x, dom_y);
                 hover_node_id = self.doc().hover_node_id;
             }
-            UiEvent::MouseDown(_) => {
+            UiEvent::MouseDown(event) => {
                 self.doc_mut().active_node();
-                self.doc_mut().set_mousedown_node_id(hover_node_id);
+                if event.button == MouseEventButton::Main {
+                    let pressed = hover_node_id.map(|id| self.doc().non_anon_ancestor_if_anon(id));
+                    self.doc_mut().set_mousedown_node_id(pressed);
+                }
             }
             UiEvent::MouseUp(_) => {
                 self.doc_mut().unactive_node();

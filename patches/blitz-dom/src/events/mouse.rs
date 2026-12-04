@@ -101,6 +101,11 @@ pub(crate) fn handle_mouseup<F: FnMut(DomEvent)>(
     event: &BlitzMouseButtonEvent,
     mut dispatch_event: F,
 ) {
+    let pressed = if event.button == MouseEventButton::Main {
+        doc.mousedown_node_id.take()
+    } else {
+        None
+    };
     if doc.devtools().highlight_hover {
         let mut node = doc.get_node(target).unwrap();
         if event.button == MouseEventButton::Secondary {
@@ -113,18 +118,13 @@ pub(crate) fn handle_mouseup<F: FnMut(DomEvent)>(
         return;
     }
 
-    // Determine whether to dispatch a click event
-    let do_click = true;
-    // let do_click = doc.mouse_down_node.is_some_and(|mouse_down_id| {
-    //     // Anonymous node ids are unstable due to tree reconstruction. So we compare the id
-    //     // of the first non-anonymous ancestor.
-    //     mouse_down_id == target
-    //         || doc.non_anon_ancestor_if_anon(mouse_down_id) == doc.non_anon_ancestor_if_anon(target)
-    // });
-
-    // Dispatch a click event
-    if do_click && event.button == MouseEventButton::Main {
-        dispatch_event(DomEvent::new(target, DomEventData::Click(event.clone())));
+    // Click bubbles from the closest common ancestor of the press and release.
+    if let Some(pressed) = pressed {
+        let release = doc.non_anon_ancestor_if_anon(target);
+        let pressed_chain = doc.node_chain(pressed);
+        if let Some(target) = doc.node_chain(release).into_iter().find(|id| pressed_chain.contains(id)) {
+            dispatch_event(DomEvent::new(target, DomEventData::Click(event.clone())));
+        }
     }
 }
 
@@ -156,6 +156,10 @@ pub(crate) fn handle_click<F: FnMut(DomEvent)>(
         }
 
         match el.name.local {
+            local_name!("button") => {
+                doc.set_focus_to(node_id);
+                return;
+            }
             local_name!("input") if el.attr(local_name!("type")) == Some("checkbox") => {
                 let is_checked = BaseDocument::toggle_checkbox(el);
                 let value = is_checked.to_string();

@@ -1,4 +1,5 @@
 use parley::AlignmentOptions;
+use style::properties::longhands::text_wrap_mode::computed_value::T as TextWrapMode;
 use taffy::{
     AvailableSpace, LayoutPartialTree as _, MaybeMath as _, MaybeResolve as _, NodeId, Position,
     ResolveOrZero as _, Size, compute_leaf_layout,
@@ -25,6 +26,9 @@ impl BaseDocument {
 
         // TODO: eliminate clone
         let style = self.nodes[node_id].style.clone();
+        let wrap = self.nodes[node_id]
+            .primary_styles()
+            .is_none_or(|style| style.clone_text_wrap_mode() != TextWrapMode::Nowrap);
 
         let output = compute_leaf_layout(
             inputs,
@@ -80,8 +84,9 @@ impl BaseDocument {
                         // and a min-content or max-content constraint. So if we want to compute both widths in one pass then
                         // we need to store both a min-content and max-content size on each box.
                         let content_sizes = inline_layout.layout.calculate_content_widths();
+                        let min_content = if wrap { content_sizes.min } else { content_sizes.max };
                         let computed_width = match available_space.width {
-                            AvailableSpace::MinContent => content_sizes.min,
+                            AvailableSpace::MinContent => min_content,
                             AvailableSpace::MaxContent => content_sizes.max,
                             AvailableSpace::Definite(limit) => (limit * scale)
                                 .min(content_sizes.max)
@@ -111,6 +116,7 @@ impl BaseDocument {
                             - pbw
                     });
 
+                let line_width = wrap.then_some(width);
                 if inputs.run_mode == taffy::RunMode::ComputeSize {
                     // Height SHOULD be ignored if RequestedAxis is Horizontal, but currently that doesn't
                     // always seem to be the case. So we perform layout to obtain a height every time. We
@@ -122,7 +128,7 @@ impl BaseDocument {
                     //
                     // FIXME: avoid the need to clone the layout each time
                     let mut layout = inline_layout.clone();
-                    layout.layout.break_all_lines(Some(width));
+                    layout.layout.break_all_lines(line_width);
 
                     return taffy::Size {
                         width: width.ceil() / scale,
@@ -131,7 +137,7 @@ impl BaseDocument {
                 }
 
                 // Perform inline layout
-                inline_layout.layout.break_all_lines(Some(width));
+                inline_layout.layout.break_all_lines(line_width);
 
                 let alignment = self.nodes[node_id]
                     .primary_styles()
@@ -253,8 +259,9 @@ impl BaseDocument {
                 // println!("known_dimensions: w: {:?} h: {:?}", inputs.known_dimensions.width, inputs.known_dimensions.height);
                 // println!("\n");
 
+                let measured_width = if wrap { inline_layout.layout.width() } else { width };
                 inputs.known_dimensions.unwrap_or(taffy::Size {
-                    width: inline_layout.layout.width().ceil() / scale,
+                    width: measured_width.ceil() / scale,
                     height: inline_layout.layout.height() / scale,
                 })
             },

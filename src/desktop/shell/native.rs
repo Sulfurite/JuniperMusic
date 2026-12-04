@@ -24,7 +24,7 @@ use winit::{
     dpi::LogicalSize,
     event::{MouseButton, WindowEvent as NativeEvent},
     event_loop::{ActiveEventLoop, ControlFlow, EventLoopProxy},
-    keyboard::{Key as WinitKey, NamedKey},
+    keyboard::{Key as WinitKey, KeyCode, NamedKey, PhysicalKey},
     window::{
         Fullscreen, Icon, ResizeDirection, Theme as WinitTheme, WindowAttributes, WindowId,
         WindowLevel,
@@ -529,7 +529,13 @@ impl ApplicationHandler<BlitzShellEvent> for Launcher {
                             .attr(blitz_dom::LocalName::from("role"))
                             .is_some_and(|role| matches!(role, "slider" | "switch" | "combobox"))
                 });
-                shortcut(&event.logical_key, modifiers, text_input, control)
+                shortcut(
+                    &event.logical_key,
+                    event.physical_key,
+                    modifiers,
+                    text_input,
+                    control,
+                )
             }
             _ => None,
         };
@@ -781,6 +787,7 @@ fn scroll_node(doc: &mut BaseDocument, id: usize, x: f64, y: f64) {
 
 fn shortcut(
     key: &WinitKey,
+    physical_key: PhysicalKey,
     mods: winit::keyboard::ModifiersState,
     text_input: bool,
     control: bool,
@@ -821,7 +828,19 @@ fn shortcut(
             Key::Character(" ".into())
         }
         WinitKey::Character(value) if ctrl && !alt && !meta => {
-            let value = value.to_ascii_lowercase();
+            let value = if value.is_ascii() {
+                value.to_ascii_lowercase()
+            } else {
+                match physical_key {
+                    PhysicalKey::Code(KeyCode::KeyF) => "f",
+                    PhysicalKey::Code(KeyCode::KeyL) => "l",
+                    PhysicalKey::Code(KeyCode::KeyM) => "m",
+                    PhysicalKey::Code(KeyCode::Comma) => ",",
+                    PhysicalKey::Code(KeyCode::Period) => ".",
+                    _ => return None,
+                }
+                .into()
+            };
             if (shift && !matches!(value.as_str(), "m" | "f"))
                 || (!shift && !matches!(value.as_str(), "." | "," | "f" | "l"))
             {
@@ -1006,6 +1025,74 @@ mod tests {
     }
 
     #[test]
+    fn changed_text_is_laid_out_again() {
+        fn fixture() -> Element {
+            let mut step = use_signal(|| 0);
+            use_effect(move || {
+                if step() < 2 {
+                    step += 1;
+                }
+            });
+            let title = ["Основные", "Тексты", "Синхронизация"][step()];
+            rsx! {
+                div { class: "app", "data-renderer": "native",
+                    h2 { id: "title", "{title}" }
+                    div { class: "group", h3 { id: "group", "{title}" } p { "row" } }
+                    p { id: "inline", "Раздел: " strong { "{title}" } }
+                }
+            }
+        }
+        let mut doc = DioxusDocument::new(VirtualDom::new(fixture), DocumentConfig::default());
+        add_stylesheets(&mut doc);
+        doc.initial_build();
+        doc.resolve(0.0);
+        for _ in 0..4 {
+            blitz_dom::Document::poll(&mut doc, None);
+            doc.resolve(0.0);
+        }
+        for (id, expected) in [
+            ("title", "Синхронизация"),
+            ("group", "Синхронизация"),
+            ("inline", "Раздел: Синхронизация"),
+        ] {
+            let node = doc.get_node(doc.get_element_by_id(id).unwrap()).unwrap();
+            let text = node
+                .element_data()
+                .and_then(|element| element.inline_layout_data.as_ref())
+                .map(|layout| layout.text.as_str());
+            assert_eq!(text, Some(expected), "#{id}");
+        }
+    }
+
+    #[test]
+    fn nowrap_text_stays_on_one_line_after_the_viewport_shrinks() {
+        use blitz_traits::shell::{ColorScheme, Viewport};
+
+        fn fixture() -> Element {
+            let text = "Длинное название песни и список приглашённых исполнителей";
+            rsx! {
+                div { id: "compact", style: "width: 40vw; white-space: nowrap; overflow: hidden;", "{text}" }
+                div { id: "wrap", style: "width: 40vw;", "{text}" }
+            }
+        }
+
+        let mut doc = DioxusDocument::new(VirtualDom::new(fixture), DocumentConfig::default());
+        doc.initial_build();
+        for width in [1400, 420, 1400] {
+            doc.set_viewport(Viewport::new(width, 600, 1.0, ColorScheme::Dark));
+            doc.resolve(0.0);
+            let lines = |id| {
+                doc.get_node(doc.get_element_by_id(id).unwrap())
+                    .unwrap().element_data().unwrap().inline_layout_data.as_ref().unwrap().layout.len()
+            };
+            assert_eq!(lines("compact"), 1, "viewport {width}");
+            if width == 420 {
+                assert!(lines("wrap") > 1);
+            }
+        }
+    }
+
+    #[test]
     fn titlebar_matches_the_webview_grid() {
         use blitz_traits::shell::{ColorScheme, Viewport};
         #[derive(Props, Clone, PartialEq)]
@@ -1186,6 +1273,58 @@ mod tests {
     }
 
     #[test]
+    fn artist_release_card_follows_its_heading_without_extra_space() {
+        use blitz_traits::shell::{ColorScheme, Viewport};
+
+        fn fixture() -> Element {
+            rsx! {
+                div { class: "app", style: "--window-width:1100px;--window-height:750px;--cq:10px;",
+                    main { class: "content artist-content",
+                        div { class: "artist-highlights",
+                            section { class: "artist-release",
+                                h2 { id: "release-heading", "Последний релиз" }
+                                button { id: "release-card", class: "artist-release-layout artist-release-link",
+                                    span { id: "release-cover", class: "cover" }
+                                    span { id: "release-copy", class: "artist-release-copy",
+                                        time { "4 декабря 2026" }
+                                        strong { "Просто люди - Single" }
+                                        span { class: "subtle", "1 трек" }
+                                    }
+                                }
+                            }
+                            section { class: "artist-top",
+                                h2 { button { class: "section-link", "Популярные песни" } }
+                                div { class: "artist-top-grid two-columns",
+                                    for track in ["ЗНАК", "Мало 2.0", "Вторилась", "Риски", "Трезво", "Младшая сестра"] {
+                                        div { "{track}" }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        let mut doc = DioxusDocument::new(VirtualDom::new(fixture), DocumentConfig::default());
+        add_stylesheets(&mut doc);
+        doc.set_viewport(Viewport::new(1100, 750, 1.0, ColorScheme::Dark));
+        doc.initial_build();
+        doc.resolve(0.0);
+
+        let heading = rect_by_id(&doc, "release-heading").unwrap();
+        let card = rect_by_id(&doc, "release-card").unwrap();
+        let cover = rect_by_id(&doc, "release-cover").unwrap();
+        let copy = rect_by_id(&doc, "release-copy").unwrap();
+        let gap = cover.y - heading.y - heading.height;
+        assert!((11.0..=13.0).contains(&gap), "release cover gap: {gap}px");
+        assert!((120.0..=163.0).contains(&cover.width), "{cover:?}");
+        assert!((cover.width - cover.height).abs() <= 1.0, "{cover:?}");
+        assert!(copy.x >= cover.x + cover.width + 13.0, "{cover:?} / {copy:?}");
+        assert!(card.height <= cover.height.max(copy.height) + 1.0, "{card:?} / {cover:?} / {copy:?}");
+    }
+
+    #[test]
     fn lyrics_panel_uses_its_own_width_for_home_breakpoints() {
         use crate::desktop::native_content_width;
 
@@ -1269,6 +1408,7 @@ mod tests {
         assert!(
             shortcut(
                 &WinitKey::Named(NamedKey::Space),
+                PhysicalKey::Code(KeyCode::Space),
                 winit::keyboard::ModifiersState::empty(),
                 true,
                 false
@@ -1278,11 +1418,157 @@ mod tests {
         assert!(
             shortcut(
                 &WinitKey::Named(NamedKey::MediaPlayPause),
+                PhysicalKey::Code(KeyCode::MediaPlayPause),
                 winit::keyboard::ModifiersState::empty(),
                 true,
                 false
             )
             .is_some()
         );
+    }
+
+    #[test]
+    fn search_shortcut_works_in_russian_layout() {
+        use winit::keyboard::ModifiersState;
+
+        let key = WinitKey::Character("а".into());
+        let code = PhysicalKey::Code(KeyCode::KeyF);
+        let event = shortcut(&key, code, ModifiersState::CONTROL, false, false);
+        assert!(matches!(
+            event,
+            Some(WindowEvent::Shortcut { key: Key::Character(key), .. }) if key == "f"
+        ));
+        assert!(shortcut(&key, code, ModifiersState::empty(), true, false).is_none());
+        assert!(shortcut(
+            &key, code, ModifiersState::CONTROL | ModifiersState::ALT, true, false,
+        ).is_none());
+    }
+
+    #[test]
+    fn select_all_in_russian_text_input_replaces_the_selection() {
+        use blitz_dom::Document;
+        use blitz_traits::events::{BlitzKeyEvent, KeyState, UiEvent};
+        use dioxus::html::{Code, Location};
+
+        fn fixture() -> Element {
+            rsx! { input { id: "search", r#type: "search", value: "Apple Music" } }
+        }
+
+        let mut doc = DioxusDocument::new(VirtualDom::new(fixture), DocumentConfig::default());
+        doc.initial_build();
+        doc.resolve(0.0);
+        let input = doc.get_element_by_id("search").unwrap();
+        doc.set_focus_to(input);
+        for (key, code, modifiers) in [
+            ("ф", Code::KeyA, Modifiers::CONTROL),
+            ("я", Code::KeyZ, Modifiers::empty()),
+        ] {
+            doc.handle_ui_event(UiEvent::KeyDown(BlitzKeyEvent {
+                key: Key::Character(key.into()),
+                code,
+                modifiers,
+                location: Location::Standard,
+                is_auto_repeating: false,
+                is_composing: false,
+                state: KeyState::Pressed,
+                text: Some(key.into()),
+            }));
+        }
+
+        let node = doc.get_node(input).unwrap();
+        let editor = &node.element_data().unwrap().text_input_data().unwrap().editor;
+        assert_eq!(editor.raw_text(), "я");
+    }
+
+    #[test]
+    fn releasing_over_a_button_pressed_elsewhere_does_not_click() {
+        use blitz_dom::Document;
+        use blitz_traits::events::{
+            BlitzMouseButtonEvent, MouseEventButton, MouseEventButtons, UiEvent,
+        };
+
+        fn fixture() -> Element {
+            let mut clicked = use_signal(|| false);
+            rsx! {
+                div { id: "space", style: "width: 160px; height: 50px;" }
+                button { id: "tab", "data-clicked": clicked().to_string(),
+                    style: "display: block; width: 160px; height: 40px;",
+                    onclick: move |_| clicked.set(true), "Плейлисты"
+                }
+            }
+        }
+
+        let mut doc = DioxusDocument::new(VirtualDom::new(fixture), DocumentConfig::default());
+        doc.initial_build();
+        doc.resolve(0.0);
+        let button = doc.get_element_by_id("tab").unwrap();
+        let blank = doc.get_element_by_id("space").unwrap();
+        let pointer = |id, buttons| {
+            let point = doc.get_node(id).unwrap().absolute_position(3.0, 3.0);
+            let hit = doc.hit(point.x, point.y).unwrap();
+            assert!(doc.node_chain(hit.node_id).contains(&id), "#{id}: {point:?}");
+            BlitzMouseButtonEvent {
+                x: point.x,
+                y: point.y,
+                button: MouseEventButton::Main,
+                buttons,
+                mods: Modifiers::empty(),
+            }
+        };
+        let start = pointer(blank, MouseEventButtons::Primary);
+        let end = pointer(button, MouseEventButtons::None);
+        let clicked = |doc: &DioxusDocument| {
+            doc.get_node(button).unwrap().attr(blitz_dom::LocalName::from("data-clicked")) == Some("true")
+        };
+
+        doc.handle_ui_event(UiEvent::MouseMove(start.clone()));
+        doc.handle_ui_event(UiEvent::MouseDown(start));
+        doc.handle_ui_event(UiEvent::MouseMove(end.clone()));
+        doc.handle_ui_event(UiEvent::MouseUp(end.clone()));
+        doc.poll(None);
+        assert!(!clicked(&doc));
+
+        doc.handle_ui_event(UiEvent::MouseDown(BlitzMouseButtonEvent {
+            buttons: MouseEventButtons::Primary,
+            ..end.clone()
+        }));
+        doc.handle_ui_event(UiEvent::MouseUp(end));
+        doc.poll(None);
+        assert!(clicked(&doc));
+    }
+
+    #[test]
+    fn focused_button_responds_to_enter_and_space() {
+        use blitz_dom::Document;
+        use blitz_traits::events::{BlitzKeyEvent, KeyState, UiEvent};
+        use dioxus::html::{Code, Location};
+
+        fn fixture() -> Element {
+            let mut count = use_signal(|| 0);
+            rsx! { button { id: "nav", "data-count": count().to_string(), onclick: move |_| count += 1, "Медиатека" } }
+        }
+
+        let mut doc = DioxusDocument::new(VirtualDom::new(fixture), DocumentConfig::default());
+        doc.initial_build();
+        doc.resolve(0.0);
+        let id = doc.get_element_by_id("nav");
+        assert_eq!(doc.focus_next_node(), id);
+        let id = id.unwrap();
+        for (key, code, expected) in [(Key::Enter, Code::Enter, "1"), (Key::Character(" ".into()), Code::Space, "2")] {
+            assert_eq!(doc.get_focussed_node_id(), Some(id));
+            doc.handle_ui_event(UiEvent::KeyDown(BlitzKeyEvent {
+                key,
+                code,
+                modifiers: Modifiers::empty(),
+                location: Location::Standard,
+                is_auto_repeating: false,
+                is_composing: false,
+                state: KeyState::Pressed,
+                text: None,
+            }));
+            doc.poll(None);
+            doc.resolve(0.0);
+            assert_eq!(doc.get_node(id).unwrap().attr(blitz_dom::LocalName::from("data-count")), Some(expected));
+        }
     }
 }

@@ -369,7 +369,7 @@ pub(super) fn MusicVideo(item: Collection) -> Element {
     rsx! {
         section { class: "music-video",
             div { class: "video-stage",
-                Cover { art: item.art.clone(), pixels: 1280, eager: true }
+                Cover { art: item.art.clone(), pixels: 1200, eager: true }
                 if let Some(video) = main_clip.clone() {
                     button { class: "video-play", "aria-label": "Смотреть клип — {item.name}",
                         onclick: move |_| play(ui, video.clone(), true),

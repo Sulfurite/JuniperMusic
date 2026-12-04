@@ -167,9 +167,7 @@ impl DocumentMutator<'_> {
         if changed {
             text.content.clear();
             text.content.push_str(value);
-            node.insert_damage(ALL_DAMAGE);
-            let parent = node.parent;
-            self.maybe_record_node(parent);
+            self.text_changed(node_id);
         }
     }
 
@@ -177,10 +175,30 @@ impl DocumentMutator<'_> {
         match self.doc.nodes[node_id].text_data_mut() {
             Some(data) => {
                 data.content += text;
+                self.text_changed(node_id);
                 Ok(())
             }
             None => Err(AppendTextErr::NotTextNode),
         }
+    }
+
+    fn text_changed(&mut self, node_id: usize) {
+        // Text nodes have no Stylo damage slot. Invalidate the parent and the
+        // inline formatting context, which may be an anonymous flex/grid item.
+        let node = &self.doc.nodes[node_id];
+        let parent = node.parent;
+        let mut layout_parent = node.layout_parent.get();
+        if let Some(parent) = parent {
+            self.doc.nodes[parent].insert_damage(ALL_DAMAGE);
+        }
+        while let Some(node) = layout_parent.and_then(|id| self.doc.nodes.get_mut(id)) {
+            if node.flags.contains(NodeFlags::IS_INLINE_ROOT) {
+                node.insert_damage(ALL_DAMAGE);
+                break;
+            }
+            layout_parent = node.layout_parent.get();
+        }
+        self.maybe_record_node(parent);
     }
 
     pub fn add_attrs_if_missing(&mut self, node_id: usize, attrs: Vec<Attribute>) {
@@ -352,6 +370,7 @@ impl DocumentMutator<'_> {
 
     /// Remove the node from it's parent but don't drop it
     pub fn remove_node(&mut self, node_id: usize) {
+        self.process_removed_subtree(node_id);
         let node = &mut self.doc.nodes[node_id];
 
         // Update child_idx values
@@ -362,7 +381,6 @@ impl DocumentMutator<'_> {
             self.maybe_record_node(parent_id);
         }
 
-        self.process_removed_subtree(node_id);
     }
 
     fn remove_node_ignoring_parent(&mut self, node_id: usize) -> Option<Node> {
@@ -619,6 +637,12 @@ impl<'doc> DocumentMutator<'doc> {
 
     fn process_removed_subtree(&mut self, node_id: usize) {
         self.doc.iter_subtree_mut(node_id, |node_id, doc| {
+            if doc.mousedown_node_id == Some(node_id) {
+                doc.mousedown_node_id = None;
+            }
+            if doc.focus_node_id == Some(node_id) {
+                doc.clear_focus();
+            }
             let node = &mut doc.nodes[node_id];
             node.flags.set(NodeFlags::IS_IN_DOCUMENT, false);
 

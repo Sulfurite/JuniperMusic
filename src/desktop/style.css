@@ -69,12 +69,14 @@ h3 { font-size: 15px; }
 .app[data-palette]:not([data-palette="default"]) .sidebar :is(.nav-item:hover, .rail-library > .icon-button:hover):not(.context-menu *) {
     background: var(--rail-hover);
 }
+/* The theme's nav-active colour marks the current page like the default palette does:
+   a tinted row, the icon and label in that colour, and the bar on the left. */
 .app[data-palette]:not([data-palette="default"]) .sidebar :is(.nav-item[aria-current="page"], .rail-library[data-current="true"] .context-anchor > .icon-button) {
-    color: var(--theme-nav-active-text, var(--rail-text));
-    background: var(--theme-nav-active, var(--rail-hover));
+    color: var(--theme-nav-active, var(--rail-text));
+    background: color-mix(in srgb, var(--theme-nav-active, var(--rail-text)) 16%, transparent);
 }
 .app[data-palette]:not([data-palette="default"]) .sidebar :is(.nav-item[aria-current="page"], .rail-library[data-current="true"] .context-anchor)::before {
-    background: currentColor;
+    background: var(--theme-nav-active, currentColor);
 }
 [data-palette="nord-dark"] .collection-hero {
     background: radial-gradient(circle at 75% 55%, #2d3f58 0 15%, #344865 15% 28%,
@@ -564,9 +566,15 @@ time { font-variant-numeric: tabular-nums; }
 .track-name { display: flex; align-items: center; gap: 9px; font-weight: 520; min-height: 33px; }
 .song-table .track-name { min-height: 28px; }
 .track-copy { display: grid; gap: 2px; }
+.track-title-line, .collection-name { display: flex; align-items: baseline; gap: 5px; min-width: 0; }
+.explicit-badge {
+    flex: none; padding: 1px 3px; border-radius: 2px; background: var(--raised);
+    color: var(--muted); font-size: 9px; font-weight: 650; line-height: 1.15;
+}
 .track-title, .track-caption, .track-artist, .track-album, .track-genre { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .track-artist, .track-album, .track-genre, .track-caption { color: var(--muted); font-size: 12px; }
 .track-caption, .track-genre { display: none; }
+.album-tracks .track-caption { display: block; }
 .song-table .track-genre { display: block; }
 .track-menu > .icon-button { width: 28px; height: 29px; }
 .album-tracks .track-menu > .icon-button { color: var(--text); }
@@ -586,12 +594,12 @@ time { font-variant-numeric: tabular-nums; }
 .album-credits > span { color: var(--muted); }
 .credit { display: inline-flex; align-items: center; gap: 4px; }
 .credit-menu > .icon-button { width: 23px; height: 23px; margin-inline-start: 2px; }
-.album-actions :is(.album-shuffle, .collection-menu > .icon-button, .icon-button) {
+.album-actions .icon-button {
     width: 35px; height: 35px; border-radius: 50%; background: var(--surface); color: var(--text);
 }
 .album-actions .collection-play { min-height: 35px; padding-inline: 13px; border-color: transparent; }
 .album-actions .icon-button:hover:not([disabled]) { background: var(--raised); }
-.collection-menu { margin-inline-start: auto; }
+.collection-links { display: flex; align-items: center; gap: 8px; margin-inline-start: auto; }
 .artist-content { padding: 0 0 42px; background: var(--artist-page); }
 .artist-content > .artist-hero { max-width: none; }
 .artist-content > :is(.artist-highlights, .shelf, .empty) { width: calc(100% - 2 * var(--gutter)); }
@@ -644,11 +652,11 @@ time { font-variant-numeric: tabular-nums; }
     gap: clamp(22px, calc(3 * var(--cq, 1cqw)), 39px); margin-block: 2px 35px;
 }
 .artist-highlights h2 { margin-bottom: 12px; }
-.artist-release-layout { width: 100%; display: grid; grid-template-columns: minmax(78px, 163px) minmax(0, 1fr); align-items: center; gap: 14px; }
-.artist-release-layout .cover { aspect-ratio: 1; width: 100%; border-radius: 9px; }
-.artist-release-layout[data-cover="false"] .artist-release-copy { grid-column: 1 / -1; }
-.artist-release-copy { display: grid; gap: 4px; min-width: 0; }
-.artist-release-copy > :is(strong, span) { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.artist-release-layout { width: 100%; display: flex; align-items: center; gap: 14px; }
+.artist-release-layout > .cover { aspect-ratio: 1; width: min(163px, 52%); border-radius: 9px; }
+.artist-release-copy { display: flex; flex: 1; flex-direction: column; gap: 4px; min-width: 0; }
+.artist-release-copy strong { overflow-wrap: anywhere; }
+.artist-release-copy > span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .artist-release-copy time { color: var(--muted); font-size: 11px; }
 .artist-release-link:hover strong { text-decoration: underline; }
 .artist-top-grid { display: grid; grid-auto-rows: minmax(49px, auto); }
@@ -867,7 +875,7 @@ select, input:not([type="range"], [type="checkbox"], [type="search"]) {
     .song-table .track-grid { grid-template-columns: 20px minmax(0, 1.7fr) 41px minmax(0, 1fr) minmax(0, 1fr) 79px 70px 28px; gap: 6px; }
     .song-table :is(.column-5, .track-genre) { display: none; }
     .artist-highlights { grid-template-columns: 1fr; gap: 22px; }
-    .artist-release-layout { grid-template-columns: minmax(78px, min(32%, 163px)) minmax(0, 1fr); }
+    .artist-release-layout > .cover { width: min(163px, 32%); }
 }
 @container (max-width: 515px) {
     .featured-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }

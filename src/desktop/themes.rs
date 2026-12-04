@@ -30,7 +30,6 @@ pub(super) fn tokens(palette: Palette) -> String {
             "subtext" => "--theme-muted",
             "tab-active" => "--theme-selected",
             "nav-active" => "--theme-nav-active",
-            "nav-active-text" => "--theme-nav-active-text",
             "playback-bar" => "--theme-progress",
             "play-button" => "--theme-play",
             _ => continue,

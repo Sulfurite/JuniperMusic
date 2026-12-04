@@ -6,7 +6,7 @@ use blitz_traits::{
     events::{BlitzInputEvent, BlitzKeyEvent, DomEvent, DomEventData},
     shell::ShellProvider,
 };
-use keyboard_types::{Key, Modifiers};
+use keyboard_types::{Code, Key, Modifiers};
 use markup5ever::local_name;
 use parley::{FontContext, LayoutContext};
 
@@ -22,6 +22,9 @@ pub(crate) fn handle_keypress<F: FnMut(DomEvent)>(
     event: BlitzKeyEvent,
     mut dispatch_event: F,
 ) {
+    if !event.state.is_pressed() {
+        return;
+    }
     if event.key == Key::Tab {
         doc.focus_next_node();
         return;
@@ -29,6 +32,20 @@ pub(crate) fn handle_keypress<F: FnMut(DomEvent)>(
 
     if let Some(node_id) = doc.focus_node_id {
         if target != node_id {
+            return;
+        }
+
+        let node = &doc.nodes[node_id];
+        if node.attr(local_name!("disabled")).is_some() {
+            return;
+        }
+        let activation = event.key == Key::Enter || event.code == Code::Space;
+        if activation
+            && event.modifiers.is_empty()
+            && !event.is_auto_repeating
+            && node.element_data().is_some_and(|element| element.name.local == local_name!("button"))
+        {
+            dispatch_event(DomEvent::new(node_id, node.synthetic_click_event(event.modifiers)));
             return;
         }
 
@@ -77,46 +94,54 @@ fn apply_keypress_event(
     shell_provider: &dyn ShellProvider,
     event: BlitzKeyEvent,
 ) -> Option<GeneratedEvent> {
-    // Do nothing if it is a keyup event
-    if !event.state.is_pressed() {
-        return None;
-    }
-
     let mods = event.modifiers;
     let shift = mods.contains(Modifiers::SHIFT);
-    let action_mod = mods.contains(ACTION_MOD);
+    let action_mod =
+        mods.contains(ACTION_MOD) && !mods.intersects(Modifiers::ALT | Modifiers::ALT_GRAPH);
 
     let is_multiline = input_data.is_multiline;
     let editor = &mut input_data.editor;
     let mut driver = editor.driver(font_ctx, layout_ctx);
     match event.key {
-        Key::Character(c) if action_mod && matches!(c.as_str(), "c" | "x" | "v") => {
-            match c.to_lowercase().as_str() {
+        Key::Character(c) if action_mod => {
+            // Use the physical Latin shortcut on layouts without Latin letters.
+            let shortcut = if c.is_ascii() {
+                c.to_ascii_lowercase()
+            } else {
+                match event.code {
+                    Code::KeyA => "a",
+                    Code::KeyC => "c",
+                    Code::KeyV => "v",
+                    Code::KeyX => "x",
+                    _ => "",
+                }
+                .into()
+            };
+            match shortcut.as_str() {
+                "a" if shift => driver.collapse_selection(),
+                "a" => driver.select_all(),
                 "c" => {
                     if let Some(text) = driver.editor.selected_text() {
                         let _ = shell_provider.set_clipboard_text(text.to_owned());
                     }
                 }
                 "x" => {
-                    if let Some(text) = driver.editor.selected_text() {
-                        let _ = shell_provider.set_clipboard_text(text.to_owned());
-                        driver.delete_selection()
+                    if let Some(text) = driver.editor.selected_text()
+                        && shell_provider.set_clipboard_text(text.to_owned()).is_ok()
+                    {
+                        driver.delete_selection();
+                        return Some(GeneratedEvent::Input);
                     }
                 }
                 "v" => {
-                    let text = shell_provider.get_clipboard_text().unwrap_or_default();
-                    driver.insert_or_replace_selection(&text)
+                    if let Ok(text) = shell_provider.get_clipboard_text()
+                        && !text.is_empty()
+                    {
+                        driver.insert_or_replace_selection(&text);
+                        return Some(GeneratedEvent::Input);
+                    }
                 }
-                _ => unreachable!(),
-            }
-
-            return Some(GeneratedEvent::Input);
-        }
-        Key::Character(c) if action_mod && matches!(c.to_lowercase().as_str(), "a") => {
-            if shift {
-                driver.collapse_selection()
-            } else {
-                driver.select_all()
+                _ => {}
             }
         }
         Key::ArrowLeft => {
