@@ -62,6 +62,18 @@ fn rounded(point: vec2f, half_size: vec2f) -> f32 {
     return length(max(q, vec2f(0.0))) + min(max(q.x, q.y), 0.0) - radius;
 }
 
+// Snell's law through a convex bevel, as in the Liquid Glass song pill (MIT, SOURCES.md): how far
+// a ray at `t` across the bevel (0 inside, 1 at the edge) is bent, relative to the steepest one.
+fn refraction(t: f32) -> f32 {
+    let power = 2.35;
+    let x = min(t, 0.992);
+    let height = pow(max(1.0 - pow(x, power), 1e-5), 1.0 / power);
+    let slope = pow(x, power - 1.0) / pow(max(1.0 - pow(x, power), 1e-5), 1.0 - 1.0 / power);
+    let incident = atan(slope);
+    let refracted = asin(min(0.999, sin(incident) / 1.52));
+    return (height + 0.46) * tan(incident - refracted) / 0.606;
+}
+
 @fragment
 fn glass(@builtin(position) position: vec4f) -> @location(0) vec4f {
     let half_size = u.rect.zw * 0.5;
@@ -80,7 +92,7 @@ fn glass(@builtin(position) position: vec4f) -> @location(0) vec4f {
         normal = normal / max(length(normal), 1e-4);
         // A convex rim: the closer to the edge, the further inside the backdrop is taken from.
         let edge = clamp(1.0 + distance / lens, 0.0, 1.0);
-        offset = -normal * (1.0 - sqrt(max(1.0 - edge * edge, 0.0))) * lens * 1.6;
+        offset = -normal * min(refraction(edge), 1.0) * lens * 1.35;
         // Light falls from the top left and leaves at the bottom right.
         let light = dot(normal, normalize(vec2f(-0.55, -0.85)));
         let line = smoothstep(-1.9, -0.6, distance) * (0.10 + 0.34 * pow(abs(light), 2.2));

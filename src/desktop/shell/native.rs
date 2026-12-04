@@ -664,6 +664,7 @@ fn add_stylesheets(doc: &mut DioxusDocument) {
         include_str!("../spicy-lyrics.css"),
         include_str!("../native.css"),
         include_str!("../blitz.css"),
+        include_str!("../glass.css"),
     ] {
         doc.create_head_element("style", &[], &Some(css.into()));
     }

@@ -26,10 +26,6 @@ html, body { width: 100%; height: 100%; overflow: hidden; background: #141619; }
 .app .card-copy { flex-shrink: 0; }
 .app .featured-grid .card-copy strong { display: block; line-height: 1.35; max-height: 1.35em; }
 .app .card-editorial { display: block; max-height: 2.7em; overflow: hidden; }
-.app[data-glass="true"] :is(.titlebar, .listen-panel, .modal, .context-menu) {
-    background-color: color-mix(in srgb, var(--surface) 91%, transparent);
-}
-.app[data-renderer="native"] :is(.context-menu, .native-popover) { background: var(--raised); }
 .app :is(.lyrics-panel, .lyrics-stage-lines) { display: flex; flex-direction: column; }
 .app .lyrics-head { display: flex; flex: 0 0 auto; }
 .app .lyrics-head > :is(h2, .lyrics-track) { flex: 1 1 auto; min-width: 0; }
