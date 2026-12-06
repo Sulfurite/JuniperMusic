@@ -10,6 +10,7 @@ use super::{
 };
 use crate::{
     engine::Connection,
+    i18n::{t, tf},
     listen_together::{
         Command, Local, Permissions, Role, Service, Song, Status, default_network,
         protocol::{MAX_QUEUE, MAX_TEXT, MAX_TIME, MAX_URL},
@@ -112,7 +113,7 @@ pub(super) fn apply(player: &mut Player, command: Command) {
     match command {
         Command::Play { song, position, playing } => {
             if !player.playable() {
-                player.notice("Подключите Apple Music в настройках.");
+                player.notice(t("Подключите Apple Music в настройках."));
                 return;
             }
             let track = track_of(player, &song);
@@ -185,13 +186,13 @@ pub(super) fn sync(player: &mut Player) -> (bool, bool) {
 
 fn status_text(status: &Status, role: Option<Role>) -> String {
     match status {
-        Status::Off => "Вы ни с кем не слушаете.".into(),
-        Status::Opening => "Открываем комнату…".into(),
-        Status::Waiting => "Комната открыта. Ждём гостя…".into(),
-        Status::Joining => "Подключаемся к комнате…".into(),
-        Status::Connected if role == Some(Role::Host) => "Гость слушает вместе с вами.".into(),
-        Status::Connected => "Вы слушаете вместе с хостом.".into(),
-        Status::Reconnecting { attempt } => format!("Связь прервалась. Переподключаемся (попытка {attempt} из 5)…"),
+        Status::Off => t("Вы ни с кем не слушаете.").into(),
+        Status::Opening => t("Открываем комнату…").into(),
+        Status::Waiting => t("Комната открыта. Ждём гостя…").into(),
+        Status::Joining => t("Подключаемся к комнате…").into(),
+        Status::Connected if role == Some(Role::Host) => t("Гость слушает вместе с вами.").into(),
+        Status::Connected => t("Вы слушаете вместе с хостом.").into(),
+        Status::Reconnecting { attempt } => tf("Связь прервалась. Переподключаемся (попытка {} из 5)…", &[&attempt]),
         Status::Failed(reason) => reason.clone(),
     }
 }
@@ -209,7 +210,10 @@ fn status_key(status: &Status) -> &'static str {
 
 fn seconds(ms: i64) -> String {
     let sign = if ms > 0 { "+" } else if ms < 0 { "−" } else { "" };
-    format!("{sign}{:.1} с", ms.unsigned_abs() as f64 / 1000.0).replace('.', ",")
+    let number = format!("{sign}{:.1}", ms.unsigned_abs() as f64 / 1000.0);
+    // A decimal comma in Russian, a point in English.
+    let number = if crate::i18n::current() == crate::i18n::Language::Russian { number.replace('.', ",") } else { number };
+    tf("{} с", &[&number])
 }
 
 fn copy_code(ui: Ui, code: String) {
@@ -217,7 +221,7 @@ fn copy_code(ui: Ui, code: String) {
         let copied = tokio::task::spawn_blocking(move || arboard::Clipboard::new().and_then(|mut clipboard| clipboard.set_text(code)))
             .await
             .is_ok_and(|result| result.is_ok());
-        ui.update(|player| player.notice(if copied { "Код комнаты скопирован." } else { "Не удалось скопировать код." }));
+        ui.update(|player| player.notice(if copied { t("Код комнаты скопирован.") } else { t("Не удалось скопировать код.") }));
     });
 }
 
@@ -289,8 +293,8 @@ pub(super) fn Panel() -> Element {
             }
             if !active {
                 div { class: "together-card together-create",
-                    h2 { "Создать комнату" }
-                    p { class: "together-hint", "Друг введёт код и будет слышать то же, что и вы, в ту же секунду." }
+                    h2 { {t("Создать комнату")} }
+                    p { class: "together-hint", {t("Друг введёт код и будет слышать то же, что и вы, в ту же секунду.")} }
                     div { class: "together-row",
                         button { class: "button primary together-create-button", r#type: "button",
                             onclick: move |_| ui.update(|player| {
@@ -303,16 +307,16 @@ pub(super) fn Panel() -> Element {
                                     apply_all(player, commands);
                                 });
                             },
-                            "Создать комнату"
+                            {t("Создать комнату")}
                         }
                     }
                 }
                 div { class: "together-card together-join",
-                    h2 { "Войти по коду" }
+                    h2 { {t("Войти по коду")} }
                     div { class: "together-row",
                         span { class: "native-field",
-                            Placeholder { text: "Код комнаты", shown: typed.is_empty() }
-                            input { r#type: "text", class: "together-code-input", "aria-label": "Код комнаты", maxlength: "9",
+                            Placeholder { text: t("Код комнаты"), shown: typed.is_empty() }
+                            input { r#type: "text", class: "together-code-input", "aria-label": t("Код комнаты"), maxlength: "9",
                                 autocomplete: "off", value: "{typed}",
                                 oninput: move |event| code.set(event.value().to_uppercase()),
                                 onkeydown: move |event| {
@@ -325,7 +329,7 @@ pub(super) fn Panel() -> Element {
                         }
                         button { class: "button primary together-join-button", r#type: "button", disabled: typed.trim().is_empty(),
                             onclick: move |_| join(ui, code(), error),
-                            "Войти"
+                            {t("Войти")}
                         }
                     }
                     if let Some(reason) = error() {
@@ -335,20 +339,20 @@ pub(super) fn Panel() -> Element {
             } else {
                 if role == Some(Role::Host) {
                     div { class: "together-card together-room",
-                        h2 { "Код комнаты" }
+                        h2 { {t("Код комнаты")} }
                         div { class: "together-row",
                             span { class: "together-code", "{room_text}" }
                             button { class: "button together-copy", r#type: "button", disabled: room.is_none(),
                                 onclick: move |_| if let Some(room) = room.clone() { copy_code(ui, room) },
-                                "Копировать"
+                                {t("Копировать")}
                             }
                         }
-                        p { class: "together-hint", "Передайте код другу: он введёт его в «Войти по коду»." }
-                        Switch { label: "Гость может управлять", hint: "Пауза, перемотка и смена песни у гостя меняют их и у вас.".to_owned(),
+                        p { class: "together-hint", {t("Передайте код другу: он введёт его в «Войти по коду».")} }
+                        Switch { label: t("Гость может управлять"), hint: t("Пауза, перемотка и смена песни у гостя меняют их и у вас.").to_owned(),
                             checked: permissions.guest_control,
                             change: move |on: bool| set_permissions(ui, |permissions| permissions.guest_control = on),
                         }
-                        Switch { label: "Общая очередь", hint: "Очередь гостя повторяет вашу, пока он в комнате.".to_owned(),
+                        Switch { label: t("Общая очередь"), hint: t("Очередь гостя повторяет вашу, пока он в комнате.").to_owned(),
                             checked: permissions.shared_queue,
                             change: move |on: bool| set_permissions(ui, |permissions| permissions.shared_queue = on),
                         }
@@ -356,29 +360,29 @@ pub(super) fn Panel() -> Element {
                 }
                 div { class: "together-card together-session",
                     if role == Some(Role::Guest) {
-                        h2 { "Комната {room_text}" }
+                        h2 { {tf("Комната {}", &[&room_text])} }
                     } else {
-                        h2 { "Сеанс" }
+                        h2 { {t("Сеанс")} }
                     }
                     div { class: "together-facts",
                         div { class: "together-peer",
-                            span { if role == Some(Role::Host) { "Гость" } else { "Хост" } }
-                            span { "{peer.clone().unwrap_or_else(|| \"не подключён\".into())}" }
+                            span { if role == Some(Role::Host) { {t("Гость")} } else { {t("Хост")} } }
+                            span { {peer.clone().unwrap_or_else(|| t("не подключён").into())} }
                         }
                         div { class: "together-drift",
-                            span { "Расхождение" }
+                            span { {t("Расхождение")} }
                             span { "{drift.map_or_else(|| \"—\".to_owned(), seconds)}" }
                         }
                         if let Some(rtt) = rtt {
                             div { class: "together-rtt",
-                                span { "Задержка" }
-                                span { "{rtt} мс" }
+                                span { {t("Задержка")} }
+                                span { {tf("{} мс", &[&rtt])} }
                             }
                         }
                         if role == Some(Role::Guest) {
                             div { class: "together-control",
-                                span { "Управление" }
-                                span { if permissions.guest_control { "Хост разрешил вам управлять" } else { "Только у хоста" } }
+                                span { {t("Управление")} }
+                                span { if permissions.guest_control { {t("Хост разрешил вам управлять")} } else { {t("Только у хоста")} } }
                             }
                         }
                     }
@@ -388,7 +392,7 @@ pub(super) fn Panel() -> Element {
                                 let commands = player.together.service.disconnect();
                                 apply_all(player, commands);
                             }),
-                            if role == Some(Role::Host) { "Закрыть комнату" } else { "Отключиться" }
+                            if role == Some(Role::Host) { {t("Закрыть комнату")} } else { {t("Отключиться")} }
                         }
                     }
                 }

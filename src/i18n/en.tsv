@@ -754,3 +754,73 @@ Apple Music вернул станцию без идентификатора.	App
 Расширение «{}» выключено. Включите его в Настройки → Расширения.	The “{}” extension is off. Turn it on in Settings → Extensions.
 Расширение остановлено: {}	Extension stopped: {}
 Установлено в папке {}	Installed in the folder {}
+# Listen Together
+{} с	{} s
+Войти по коду	Join by code
+Вы ни с кем не слушаете.	You're not listening with anyone.
+Вы слушаете вместе с хостом.	You're listening together with the host.
+Гость	Guest
+Гость может управлять	Guest can control
+Гость слушает вместе с вами.	The guest is listening with you.
+Друг введёт код и будет слышать то же, что и вы, в ту же секунду.	A friend enters the code and hears what you hear, at the same second.
+Задержка	Latency
+Закрыть комнату	Close room
+Код комнаты	Room code
+Код комнаты скопирован.	Room code copied.
+Комната {}	Room {}
+Комната открыта. Ждём гостя…	The room is open. Waiting for a guest…
+Копировать	Copy
+Не удалось скопировать код.	Couldn't copy the code.
+Общая очередь	Shared queue
+Отключиться	Disconnect
+Открываем комнату…	Opening the room…
+Очередь гостя повторяет вашу, пока он в комнате.	The guest's queue follows yours while they're in the room.
+Пауза, перемотка и смена песни у гостя меняют их и у вас.	The guest's pause, seeking and song changes apply to you too.
+Передайте код другу: он введёт его в «Войти по коду».	Give the code to a friend: they enter it under “Join by code”.
+Подключаемся к комнате…	Joining the room…
+Расхождение	Drift
+Связь прервалась. Переподключаемся (попытка {} из 5)…	Connection lost. Reconnecting (attempt {} of 5)…
+Сеанс	Session
+Создать комнату	Create room
+Только у хоста	Host only
+Управление	Control
+Хост	Host
+Хост разрешил вам управлять	The host lets you control playback
+не подключён	not connected
+Соединяется с другом напрямую (WebRTC) через сервер PeerJS и передаёт ему, что и где играет	Connects directly to a friend (WebRTC) through a PeerJS server and tells them what is playing and where
+В комнате уже есть гость.	The room already has a guest.
+В этой сборке Juniper нет WebRTC.	This Juniper build has no WebRTC.
+Гость отключился.	The guest disconnected.
+Гость подключился к комнате.	A guest joined the room.
+Код комнаты — 6 букв и цифр.	A room code is 6 letters and digits.
+Комната не найдена.	Room not found.
+Не удалось войти в комнату: {}	Couldn't join the room: {}
+Не удалось открыть комнату.	Couldn't open the room.
+Не удалось открыть комнату: {}	Couldn't open the room: {}
+Связь с хостом потеряна: {}	Lost the connection to the host: {}
+У хоста другая версия Juniper.	The host has a different version of Juniper.
+Хост завершил совместное прослушивание.	The host ended listening together.
+код комнаты занят	the room code is taken
+протокол нарушен	protocol violation
+сервер связи недоступен	the signaling server is unavailable
+собеседник не отвечает	the other side isn't responding
+соединение закрыто	connection closed
+WebRTC не запустился: {}	WebRTC didn't start: {}
+id занят	id taken
+канал закрыт	channel closed
+не отправилось: {}	not sent: {}
+не удалось установить соединение	couldn't establish a connection
+нет описания соединения	no connection description
+нет среды выполнения	no runtime
+описание собеседника не подошло: {}	the other side's description didn't fit: {}
+ответ без описания	an answer without a description
+ошибка сервера связи	signaling server error
+предложение без connectionId	an offer without connectionId
+предложение без описания	an offer without a description
+сервер связи закрыл соединение	the signaling server closed the connection
+сервер связи не ответил	the signaling server didn't respond
+сервер связи недоступен ({})	the signaling server is unavailable ({})
+собеседник ушёл	the other side left
+соединение прервалось	the connection dropped
+Хост не разрешил гостю управлять воспроизведением.	The host doesn't let the guest control playback.
+сервер ответил {}	the server answered {}

@@ -19,6 +19,7 @@ mod ws;
 pub use protocol::{Permissions, Song};
 pub use session::{Command, Local, Role};
 
+use crate::i18n::{t, tf};
 use protocol::{ByeReason, Message, RateLimit};
 use session::{Closed, Session};
 use std::{
@@ -189,7 +190,7 @@ impl Network for MemoryNetwork {
     fn join(&self, code: &str, _waker: Waker) -> Link {
         let rooms = self.rooms.lock().unwrap();
         let Some(room) = rooms.get(code).filter(|room| !room.is_closed()) else {
-            return Link::failed("Комната не найдена.");
+            return Link::failed(t("Комната не найдена."));
         };
         let (host, guest) = memory_pair(&format!("guest-{code}"), &format!("host-{code}"));
         self.channels.lock().unwrap().push((host.out.clone(), guest.out.clone()));
@@ -205,12 +206,12 @@ pub struct Unavailable;
 impl Network for Unavailable {
     fn host(&self, _code: &str, _waker: Waker) -> Room {
         let (tx, rx) = unbounded_channel();
-        let _ = tx.send(RoomEvent::Failed("В этой сборке Juniper нет WebRTC.".into()));
+        let _ = tx.send(RoomEvent::Failed(t("В этой сборке Juniper нет WebRTC.").into()));
         Room::new(rx)
     }
 
     fn join(&self, _code: &str, _waker: Waker) -> Link {
-        Link::failed("В этой сборке Juniper нет WebRTC.")
+        Link::failed(t("В этой сборке Juniper нет WebRTC."))
     }
 }
 
@@ -389,7 +390,7 @@ impl Service {
 
     /// Joins the room under `code` as guest.
     pub fn join(&mut self, code: &str) -> Result<Vec<Command>, &'static str> {
-        let code = normalize_code(code).ok_or("Код комнаты — 6 букв и цифр.")?;
+        let code = normalize_code(code).ok_or(t("Код комнаты — 6 букв и цифр."))?;
         let commands = self.disconnect();
         self.role = Some(Role::Guest);
         self.link = Some(self.network.join(&code, self.waker.clone()));
@@ -475,7 +476,7 @@ impl Service {
                     Err(TryRecvError::Empty) => break,
                     Err(TryRecvError::Disconnected) => {
                         if !events.iter().any(|event| matches!(event, RoomEvent::Failed(_) | RoomEvent::Taken)) {
-                            events.push(RoomEvent::Failed("сервер связи недоступен".into()));
+                            events.push(RoomEvent::Failed(t("сервер связи недоступен").into()));
                         }
                         break;
                     }
@@ -500,7 +501,7 @@ impl Service {
                 RoomEvent::Taken | RoomEvent::Failed(_) => {
                     let reason = match event {
                         RoomEvent::Failed(reason) => reason,
-                        _ => "код комнаты занят".into(),
+                        _ => t("код комнаты занят").into(),
                     };
                     self.room = None;
                     if self.schedule_retry(now) {
@@ -509,10 +510,10 @@ impl Service {
                         }
                     } else if self.status != Status::Connected {
                         self.reset();
-                        self.status = Status::Failed(format!("Не удалось открыть комнату: {reason}"));
+                        self.status = Status::Failed(tf("Не удалось открыть комнату: {}", &[&reason]));
                         self.role = None;
                         self.code = None;
-                        poll.commands.push(Command::Notice("Не удалось открыть комнату."));
+                        poll.commands.push(Command::Notice(t("Не удалось открыть комнату.")));
                     }
                 }
                 RoomEvent::Guest(link) => {
@@ -556,8 +557,8 @@ impl Service {
                             self.was_connected = true;
                             self.attempts = 0;
                             poll.commands.push(Command::Notice(match self.role {
-                                Some(Role::Host) => "Гость подключился к комнате.",
-                                _ => "Вы слушаете вместе с хостом.",
+                                Some(Role::Host) => t("Гость подключился к комнате."),
+                                _ => t("Вы слушаете вместе с хостом."),
                             }));
                         }
                     }
@@ -577,7 +578,7 @@ impl Service {
         if let Some(link) = &self.link {
             link.send(&Message::Bye { reason });
         }
-        self.lost(Some("протокол нарушен".into()), now, poll);
+        self.lost(Some(t("протокол нарушен").into()), now, poll);
     }
 
     fn apply(&mut self, out: session::Output, now: u64, poll: &mut Poll) {
@@ -591,17 +592,17 @@ impl Service {
                 Some(Role::Host) => self.lost(None, now, poll),
                 _ => {
                     poll.commands.extend(self.disconnect());
-                    poll.commands.push(Command::Notice("Хост завершил совместное прослушивание."));
+                    poll.commands.push(Command::Notice(t("Хост завершил совместное прослушивание.")));
                 }
             },
             Some(Closed::Bye(reason @ (ByeReason::RoomFull | ByeReason::Version))) if self.role == Some(Role::Guest) => {
                 poll.commands.extend(self.disconnect());
                 self.status = Status::Failed(
-                    if reason == ByeReason::RoomFull { "В комнате уже есть гость." } else { "У хоста другая версия Juniper." }.into(),
+                    if reason == ByeReason::RoomFull { t("В комнате уже есть гость.") } else { t("У хоста другая версия Juniper.") }.into(),
                 );
             }
-            Some(Closed::Bye(_)) => self.lost(Some("протокол нарушен".into()), now, poll),
-            Some(Closed::Timeout) => self.lost(Some("собеседник не отвечает".into()), now, poll),
+            Some(Closed::Bye(_)) => self.lost(Some(t("протокол нарушен").into()), now, poll),
+            Some(Closed::Timeout) => self.lost(Some(t("собеседник не отвечает").into()), now, poll),
         }
     }
 
@@ -617,18 +618,18 @@ impl Service {
                     self.status = Status::Waiting;
                 }
                 if was_live {
-                    poll.commands.push(Command::Notice("Гость отключился."));
+                    poll.commands.push(Command::Notice(t("Гость отключился.")));
                 }
             }
             Some(Role::Guest) => {
                 if self.was_connected && self.schedule_retry(now) {
                     self.status = Status::Reconnecting { attempt: self.attempts };
                 } else {
-                    let reason = reason.unwrap_or_else(|| "соединение закрыто".into());
+                    let reason = reason.unwrap_or_else(|| t("соединение закрыто").into());
                     let status = Status::Failed(if was_live || self.was_connected {
-                        format!("Связь с хостом потеряна: {reason}")
+                        tf("Связь с хостом потеряна: {}", &[&reason])
                     } else {
-                        format!("Не удалось войти в комнату: {reason}")
+                        tf("Не удалось войти в комнату: {}", &[&reason])
                     });
                     poll.commands.extend(self.disconnect());
                     self.status = status;

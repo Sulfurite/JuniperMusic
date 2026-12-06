@@ -5,6 +5,7 @@
 //! open, everything goes peer to peer.
 
 use super::{Link, LinkEvent, Network, Room, RoomEvent, Waker, protocol::MAX_MESSAGE, ws};
+use crate::i18n::{t, tf};
 use serde_json::{Value, json};
 use std::{collections::HashMap, future::Future, pin::Pin, sync::Arc, time::Duration};
 use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender, unbounded_channel};
@@ -88,7 +89,7 @@ fn parse_signal(text: &str) -> Incoming {
     let kind = value["type"].as_str().unwrap_or_default();
     let src = value["src"].as_str().filter(|src| valid_id(src)).map(str::to_owned);
     let payload = value.get("payload").filter(|payload| payload.is_object()).cloned().unwrap_or(Value::Null);
-    let message = || payload["msg"].as_str().unwrap_or("ошибка сервера связи").chars().filter(|c| !c.is_control()).take(200).collect();
+    let message = || payload["msg"].as_str().unwrap_or(t("ошибка сервера связи")).chars().filter(|c| !c.is_control()).take(200).collect();
     match (kind, src) {
         ("OFFER", Some(src)) => Incoming::Offer { src, payload },
         ("ANSWER", Some(src)) => Incoming::Answer { src, payload },
@@ -131,22 +132,22 @@ impl Signal {
         let token = random_text(16);
         let url = format!("{SERVER}?key={KEY}&id={id}&token={token}&version={CLIENT_VERSION}");
         let attempt = async {
-            let mut ws = ws::connect(&url).await.map_err(|error| Some(format!("сервер связи недоступен ({error})")))?;
+            let mut ws = ws::connect(&url).await.map_err(|error| Some(tf("сервер связи недоступен ({})", &[&error])))?;
             loop {
-                let Some(text) = ws.recv().await else { return Err(Some("сервер связи закрыл соединение".into())) };
+                let Some(text) = ws.recv().await else { return Err(Some(t("сервер связи закрыл соединение").into())) };
                 let text = text.map_err(|error| Some(error.to_string()))?;
                 match serde_json::from_str::<Value>(&text).ok().as_ref().and_then(|value| value["type"].as_str()) {
                     Some("OPEN") => return Ok(Self { ws }),
                     Some("ID-TAKEN") => return Err(None),
                     Some("ERROR" | "INVALID-KEY") => return Err(Some(match parse_signal(&text) {
                         Incoming::Error(message) => message,
-                        _ => "ошибка сервера связи".into(),
+                        _ => t("ошибка сервера связи").into(),
                     })),
                     _ => {}
                 }
             }
         };
-        tokio::time::timeout(OPEN_TIMEOUT, attempt).await.unwrap_or_else(|_| Err(Some("сервер связи не ответил".into())))
+        tokio::time::timeout(OPEN_TIMEOUT, attempt).await.unwrap_or_else(|_| Err(Some(t("сервер связи не ответил").into())))
     }
 
     async fn send(&mut self, (kind, dst, payload): Outgoing) -> std::io::Result<()> {
@@ -217,7 +218,7 @@ async fn peer_connection(udp: Vec<String>) -> Result<(Arc<dyn PeerConnection>, U
         .with_udp_addrs(udp)
         .build()
         .await
-        .map_err(|error| format!("WebRTC не запустился: {error}"))?;
+        .map_err(|error| tf("WebRTC не запустился: {}", &[&error]))?;
     Ok((Arc::new(pc), receiver))
 }
 
@@ -250,7 +251,7 @@ impl Connection {
     }
 
     async fn describe(&mut self, description: RTCSessionDescription) -> Result<(), String> {
-        self.pc.set_remote_description(description).await.map_err(|error| format!("описание собеседника не подошло: {error}"))?;
+        self.pc.set_remote_description(description).await.map_err(|error| tf("описание собеседника не подошло: {}", &[&error]))?;
         self.described = true;
         for candidate in std::mem::take(&mut self.early) {
             let _ = self.pc.add_ice_candidate(candidate).await;
@@ -274,11 +275,11 @@ impl Connection {
             let channel = self.channel.clone();
             let mut opened = false;
             tokio::select! {
-                _ = tokio::time::sleep_until(deadline), if !open => return Err("не удалось установить соединение".into()),
+                _ = tokio::time::sleep_until(deadline), if !open => return Err(t("не удалось установить соединение").into()),
                 signal = self.signals_in.recv(), if signalling => match signal {
                     None => signalling = false,
                     Some(Incoming::Answer { payload, .. }) if !self.described && connection_id(&payload).as_deref() == Some(self.connection_id.as_str()) => {
-                        let description = sdp(&payload).ok_or("ответ без описания")?;
+                        let description = sdp(&payload).ok_or(t("ответ без описания"))?;
                         self.describe(description).await?;
                     }
                     Some(Incoming::Candidate { payload, .. }) if connection_id(&payload).as_deref() == Some(self.connection_id.as_str()) => {
@@ -286,8 +287,8 @@ impl Connection {
                             self.add_candidate(candidate).await;
                         }
                     }
-                    Some(Incoming::Expire { .. }) if !open => return Err("Комната не найдена.".into()),
-                    Some(Incoming::Leave { .. }) if !open => return Err("собеседник ушёл".into()),
+                    Some(Incoming::Expire { .. }) if !open => return Err(t("Комната не найдена.").into()),
+                    Some(Incoming::Leave { .. }) if !open => return Err(t("собеседник ушёл").into()),
                     Some(_) => {}
                 },
                 event = self.events.recv() => match event {
@@ -302,7 +303,7 @@ impl Connection {
                         }
                     }
                     Some(PcEvent::State(RTCPeerConnectionState::Failed | RTCPeerConnectionState::Closed)) | None => {
-                        return Err("соединение прервалось".into());
+                        return Err(t("соединение прервалось").into());
                     }
                     Some(PcEvent::State(_)) => {}
                 },
@@ -314,13 +315,13 @@ impl Connection {
                             waker();
                         }
                     }
-                    Some(DataChannelEvent::OnClose) | None => return Err("канал закрыт".into()),
+                    Some(DataChannelEvent::OnClose) | None => return Err(t("канал закрыт").into()),
                     Some(_) => {}
                 },
                 item = out.recv() => match item {
                     Some(LinkEvent::Message(text)) => {
                         if let (true, Some(channel)) = (open, &channel) {
-                            channel.send_text(&text).await.map_err(|error| format!("не отправилось: {error}"))?;
+                            channel.send_text(&text).await.map_err(|error| tf("не отправилось: {}", &[&error]))?;
                         }
                     }
                     Some(_) => {}
@@ -365,7 +366,7 @@ async fn dial(
         connection.channel = Some(channel);
         let offer = connection.pc.create_offer(None).await.map_err(|error| error.to_string())?;
         connection.pc.set_local_description(offer).await.map_err(|error| error.to_string())?;
-        let local = connection.pc.local_description().await.ok_or("нет описания соединения")?;
+        let local = connection.pc.local_description().await.ok_or(t("нет описания соединения"))?;
         let payload = json!({
             "sdp": local,
             "type": "data",
@@ -395,8 +396,8 @@ async fn answer(
     waker: &Waker,
     on_open: Box<dyn FnOnce() + Send>,
 ) -> Result<(), String> {
-    let connection_id = connection_id(&offer).ok_or("предложение без connectionId")?;
-    let description = sdp(&offer).ok_or("предложение без описания")?;
+    let connection_id = connection_id(&offer).ok_or(t("предложение без connectionId"))?;
+    let description = sdp(&offer).ok_or(t("предложение без описания"))?;
     let (pc, events) = peer_connection(udp).await?;
     let mut connection =
         Connection { pc, events, channel: None, remote, connection_id, signals_in, signals_out, early: Vec::new(), described: false };
@@ -404,7 +405,7 @@ async fn answer(
         connection.describe(description).await?;
         let reply = connection.pc.create_answer(None).await.map_err(|error| error.to_string())?;
         connection.pc.set_local_description(reply).await.map_err(|error| error.to_string())?;
-        let local = connection.pc.local_description().await.ok_or("нет описания соединения")?;
+        let local = connection.pc.local_description().await.ok_or(t("нет описания соединения"))?;
         let payload = json!({"sdp": local, "type": "data", "connectionId": connection.connection_id});
         let _ = connection.signals_out.send(("ANSWER", connection.remote.clone(), payload));
         connection.run(out, inbox, waker, Some(on_open)).await
@@ -463,7 +464,7 @@ async fn host_room(id: String, events: UnboundedSender<RoomEvent>, waker: Waker)
         tokio::select! {
             _ = events.closed() => break None,
             incoming = signal.recv() => match incoming {
-                None => break Some("сервер связи закрыл соединение".to_owned()),
+                None => break Some(t("сервер связи закрыл соединение").to_owned()),
                 Some(Incoming::Error(reason)) => break Some(reason),
                 Some(Incoming::Offer { src, payload }) => {
                     if let Some(id) = connection_id(&payload).filter(|id| !guests.contains_key(id))
@@ -495,17 +496,17 @@ async fn host_room(id: String, events: UnboundedSender<RoomEvent>, waker: Waker)
             },
             Some(message) = outgoing.recv() => {
                 if signal.send(message).await.is_err() {
-                    break Some("сервер связи недоступен".into());
+                    break Some(t("сервер связи недоступен").into());
                 }
             }
             _ = heartbeat.tick() => {
                 if signal.heartbeat().await.is_err() {
-                    break Some("сервер связи недоступен".into());
+                    break Some(t("сервер связи недоступен").into());
                 }
             }
         }
         if signal.ws.flush().await.is_err() {
-            break Some("сервер связи недоступен".into());
+            break Some(t("сервер связи недоступен").into());
         }
     };
     if let Some(reason) = failure {
@@ -550,7 +551,7 @@ async fn guest_signal(mut signal: Signal, mut outgoing: UnboundedReceiver<Outgoi
 
 async fn join_room(remote: String, out: UnboundedReceiver<LinkEvent>, inbox: &UnboundedSender<LinkEvent>, waker: &Waker) -> Result<(), String> {
     let id = format!("{PREFIX}g-{}", random_text(12));
-    let signal = Signal::open(&id).await.map_err(|reason| reason.unwrap_or_else(|| "id занят".into()))?;
+    let signal = Signal::open(&id).await.map_err(|reason| reason.unwrap_or_else(|| t("id занят").into()))?;
     let (signals_out, outgoing) = unbounded_channel();
     let (incoming, signals_in) = unbounded_channel();
     tokio::spawn(guest_signal(signal, outgoing, incoming, remote.clone()));
@@ -568,14 +569,14 @@ impl Network for PeerJs {
                 runtime.spawn(host_room(host_id(code), events, waker));
             }
             Err(_) => {
-                let _ = events.send(RoomEvent::Failed("нет среды выполнения".into()));
+                let _ = events.send(RoomEvent::Failed(t("нет среды выполнения").into()));
             }
         }
         Room::new(receiver)
     }
 
     fn join(&self, code: &str, waker: Waker) -> Link {
-        let Ok(runtime) = tokio::runtime::Handle::try_current() else { return Link::failed("нет среды выполнения") };
+        let Ok(runtime) = tokio::runtime::Handle::try_current() else { return Link::failed(t("нет среды выполнения")) };
         let (out_tx, out) = unbounded_channel();
         let (inbox, in_rx) = unbounded_channel();
         let remote = host_id(code);

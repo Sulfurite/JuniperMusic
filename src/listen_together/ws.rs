@@ -3,6 +3,7 @@
 //! control frames, size limits) is tungstenite's, driven sans-IO through an in-memory pipe so it
 //! runs on any async stream without the `futures` traits.
 
+use crate::i18n::tf;
 use std::{collections::VecDeque, io};
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
 use tokio_tungstenite::tungstenite::{
@@ -138,7 +139,7 @@ pub async fn connect(url: &str) -> io::Result<WebSocket<reqwest::Upgraded>> {
         .await
         .map_err(io::Error::other)?;
     if response.status() != reqwest::StatusCode::SWITCHING_PROTOCOLS {
-        return Err(io::Error::other(format!("сервер ответил {}", response.status())));
+        return Err(io::Error::other(tf("сервер ответил {}", &[&response.status()])));
     }
     let upgraded = response.upgrade().await.map_err(io::Error::other)?;
     Ok(WebSocket::client(upgraded))

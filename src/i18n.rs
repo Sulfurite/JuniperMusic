@@ -376,14 +376,6 @@ pub fn short_date(day: u8, month: u8, year: i32) -> String {
     }
 }
 
-/// «5 марта» / «March 5».
-pub fn day_month(day: u8, month: u8) -> String {
-    match current() {
-        Language::Russian => format!("{day} {}", MONTHS_GENITIVE[month_index(month)]),
-        Language::English => format!("{} {day}", MONTHS_EN[month_index(month)]),
-    }
-}
-
 #[cfg(test)]
 pub(crate) mod tests {
     use super::*;
@@ -501,6 +493,7 @@ pub(crate) mod tests {
         let source = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
         let mut files = Vec::new();
         rust_files(&source.join("desktop"), &mut files);
+        rust_files(&source.join("listen_together"), &mut files);
         files.extend(
             ["catalog.rs", "core.rs", "credentials.rs", "discord.rs", "engine.rs", "lyrics.rs", "lyrics/spicy.rs", "model.rs", "radio.rs"]
                 .map(|file| source.join(file)),

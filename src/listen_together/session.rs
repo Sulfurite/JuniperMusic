@@ -33,7 +33,7 @@ pub const NEAR_END: u64 = 4_000;
 const SAMPLES: usize = 8;
 
 /// The notice the guest sees when the host does not let it control playback.
-pub const NOT_ALLOWED: &str = "Хост не разрешил гостю управлять воспроизведением.";
+pub const NOT_ALLOWED: &str = crate::i18n::n_("Хост не разрешил гостю управлять воспроизведением.");
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Role {

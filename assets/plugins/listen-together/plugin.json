@@ -29,5 +29,14 @@
     "features": [
       "listen-together"
     ]
+  },
+  "translations": {
+    "en": {
+      "name": "Listen Together",
+      "description": "The same song at the same second for you and a friend: a room by code, pause, seeking and track changes for both at once, a shared queue.",
+      "tags": ["together", "player"],
+      "note": "The computers connect directly; the PeerJS server only helps them find each other.",
+      "page-title": "Listen Together"
+    }
   }
 }
