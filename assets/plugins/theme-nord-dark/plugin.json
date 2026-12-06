@@ -15,5 +15,11 @@
   "homepage": "https://github.com/spicetify/spicetify-themes",
   "theme": {
     "appearance": "follow"
+  },
+  "translations": {
+    "en": {
+      "description": "The cool northern shades of Nord on rounded Dribbblish panels.",
+      "tags": ["theme", "dark", "dribbblish"]
+    }
   }
 }

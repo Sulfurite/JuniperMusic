@@ -16,5 +16,11 @@
     "features": [
       "liquid-glass"
     ]
+  },
+  "translations": {
+    "en": {
+      "description": "Translucent panels, title bar and song pill with a soft glow from the artwork.",
+      "tags": ["appearance", "glass"]
+    }
   }
 }

@@ -31,5 +31,18 @@
         ]
       }
     }
+  },
+  "translations": {
+    "en": {
+      "description": "Last.fm scrobbling: “now playing” and listening history. Needs your own Last.fm API key and shared secret.",
+      "tags": ["scrobbling", "last.fm", "history"],
+      "note": "Create the key and secret at last.fm/api/account/create. Status and sign-in are on the Last.fm page in the sidebar.",
+      "settings": {
+        "api_key": {"hint": "From last.fm/api/account/create."},
+        "api_secret": {"hint": "Kept in Juniper settings and never shown."},
+        "scrobble": {"label": "Scrobble songs", "hint": "Once a song has played half its length or 4 minutes."},
+        "now_playing": {"label": "Show “now playing”"}
+      }
+    }
   }
 }

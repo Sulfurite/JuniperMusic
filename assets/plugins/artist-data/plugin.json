@@ -15,5 +15,12 @@
     "features": [
       "artist-stats"
     ]
+  },
+  "translations": {
+    "en": {
+      "name": "Artist Data",
+      "description": "Spotify and Yandex Music listeners, separately or as a sum. Upcoming releases from Yandex Music.",
+      "tags": ["artists", "data"]
+    }
   }
 }

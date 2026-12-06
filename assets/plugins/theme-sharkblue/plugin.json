@@ -14,5 +14,11 @@
   "homepage": "https://github.com/spicetify/spicetify-themes",
   "theme": {
     "appearance": "follow"
+  },
+  "translations": {
+    "en": {
+      "description": "Graphite panels and a bright blue accent.",
+      "tags": ["theme", "dark"]
+    }
   }
 }

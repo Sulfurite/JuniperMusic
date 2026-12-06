@@ -17,5 +17,12 @@
     "features": [
       "beautiful-lyrics"
     ]
+  },
+  "translations": {
+    "en": {
+      "description": "Smooth line changes, word-by-word highlighting and a soft glow on the current line.",
+      "tags": ["lyrics", "animation"],
+      "note": "Text size and sync offset are in the “Lyrics” section."
+    }
   }
 }

@@ -14,5 +14,11 @@
     "features": [
       "queue-time"
     ]
+  },
+  "translations": {
+    "en": {
+      "description": "The number of tracks and the total length of the queue right above the list.",
+      "tags": ["queue"]
+    }
   }
 }

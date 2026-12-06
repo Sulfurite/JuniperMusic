@@ -16,5 +16,11 @@
     "features": [
       "release-info"
     ]
+  },
+  "translations": {
+    "en": {
+      "description": "The track's release date, time since release, album type and label next to the song.",
+      "tags": ["player", "data"]
+    }
   }
 }

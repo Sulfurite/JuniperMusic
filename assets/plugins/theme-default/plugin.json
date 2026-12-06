@@ -15,5 +15,13 @@
   "note": "Светлое или тёмное оформление и цвет акцента — в разделе «Внешний вид».",
   "theme": {
     "appearance": "follow"
+  },
+  "translations": {
+    "en": {
+      "name": "Original",
+      "description": "Juniper's own palette: light, dark or same as system, with your accent color.",
+      "tags": ["theme", "light", "dark"],
+      "note": "Light or dark appearance and the accent color are in the “Appearance” section."
+    }
   }
 }

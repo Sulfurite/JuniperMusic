@@ -16,5 +16,11 @@
     "features": [
       "smart-queue"
     ]
+  },
+  "translations": {
+    "en": {
+      "description": "Keeps the music going with similar tracks when the queue ends.",
+      "tags": ["queue", "recommendations"]
+    }
   }
 }

@@ -17,5 +17,11 @@
     "features": [
       "starfield-motion"
     ]
+  },
+  "translations": {
+    "en": {
+      "description": "Stars flash in time with the lyrics and slow down when the music is paused.",
+      "tags": ["background", "animation", "lyrics"]
+    }
   }
 }

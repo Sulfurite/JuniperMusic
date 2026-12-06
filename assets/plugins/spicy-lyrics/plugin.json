@@ -17,5 +17,11 @@
     "features": [
       "spicy-lyrics"
     ]
+  },
+  "translations": {
+    "en": {
+      "description": "A background from the artwork's colors, glowing syllable-by-syllable lyrics, translation and romanization.",
+      "tags": ["lyrics", "background", "translation"]
+    }
   }
 }

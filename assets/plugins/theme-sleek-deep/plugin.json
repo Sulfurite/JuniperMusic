@@ -15,5 +15,11 @@
   "homepage": "https://github.com/spicetify/spicetify-themes",
   "theme": {
     "appearance": "follow"
+  },
+  "translations": {
+    "en": {
+      "description": "An almost black bluish background with emerald Sleek accents.",
+      "tags": ["theme", "dark", "sleek"]
+    }
   }
 }

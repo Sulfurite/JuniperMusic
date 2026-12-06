@@ -16,5 +16,11 @@
     "features": [
       "mini-player"
     ]
+  },
+  "translations": {
+    "en": {
+      "description": "A compact mini player with large artwork and playback controls.",
+      "tags": ["mini player", "player"]
+    }
   }
 }

@@ -15,5 +15,11 @@
   "homepage": "https://github.com/spicetify/spicetify-themes",
   "theme": {
     "appearance": "follow"
+  },
+  "translations": {
+    "en": {
+      "description": "A dark background with cherry accents and flat Sleek panels.",
+      "tags": ["theme", "dark", "sleek"]
+    }
   }
 }

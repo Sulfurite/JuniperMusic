@@ -16,5 +16,11 @@
     "features": [
       "starfield"
     ]
+  },
+  "translations": {
+    "en": {
+      "description": "A black background with drifting stars and rare comets behind the whole interface.",
+      "tags": ["background", "animation"]
+    }
   }
 }

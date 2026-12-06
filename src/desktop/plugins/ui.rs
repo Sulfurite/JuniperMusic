@@ -8,6 +8,7 @@ use super::{
     scope,
     view::{ViewNode, fill},
 };
+use crate::i18n::{t, tf};
 use crate::desktop::{
     Ui,
     controls::{Dropdown, DropdownOption, Placeholder, Slider},
@@ -93,7 +94,7 @@ pub(in crate::desktop) fn NavItems() -> Element {
         .plugins
         .enabled(&player.settings)
         .into_iter()
-        .filter_map(|plugin| plugin.manifest.contributes.page.as_ref().map(|page| (plugin, page.title.as_str(), page.icon.as_str())))
+        .filter_map(|plugin| plugin.manifest.contributes.page.as_ref().map(|page| (plugin, plugin.manifest.page_title(), page.icon.as_str())))
         .collect::<Vec<_>>();
     let current = player.view;
     drop(player);
@@ -131,10 +132,10 @@ pub(in crate::desktop) fn Page(plugin: &'static Plugin) -> Element {
         section { class: "plugin-page", "data-plugin": plugin.id(),
             h1 { "{title}" }
             if !enabled {
-                p { class: "plugin-note", "Расширение «{plugin.manifest.name}» выключено. Включите его в Настройки → Расширения." }
+                p { class: "plugin-note", {tf("Расширение «{}» выключено. Включите его в Настройки → Расширения.", &[&plugin.manifest.display_name()])} }
             } else {
                 if let Some(error) = error {
-                    p { class: "plugin-error", role: "alert", "Расширение остановлено: {error}" }
+                    p { class: "plugin-error", role: "alert", {tf("Расширение остановлено: {}", &[&error])} }
                 }
                 if plugin.manifest.has(super::manifest::Feature::ListenTogether) {
                     crate::desktop::listen_together::Panel {}
@@ -209,7 +210,7 @@ pub(in crate::desktop) fn TrackMenuItems(track: crate::model::Track) -> Element 
                 {
                     let track = track.clone();
                     rsx! {
-                        button { key: "{plugin.manifest.id}/{item.id}", "data-plugin": plugin.id(), title: "{plugin.manifest.name}",
+                        button { key: "{plugin.manifest.id}/{item.id}", "data-plugin": plugin.id(), title: plugin.manifest.display_name(),
                             onclick: move |_| {
                                 let event = json!({
                                     "type": "menu",
@@ -222,7 +223,7 @@ pub(in crate::desktop) fn TrackMenuItems(track: crate::model::Track) -> Element 
                                     Host::sync(player);
                                 });
                             },
-                            "{item.label}"
+                            {plugin.manifest.menu_label(item)}
                         }
                     }
                 }
@@ -260,9 +261,9 @@ pub(in crate::desktop) fn Details(plugin: &'static Plugin, installed: bool) -> E
         div { class: "group-card plugin-permissions",
             div { class: "setting-row",
                 div { class: "setting-text",
-                    strong { "Разрешения" }
+                    strong { {t("Разрешения")} }
                     if manifest.permissions.is_empty() && manifest.contributes.features.is_empty() {
-                        span { "Ничего сверх своих настроек, страницы и стилей." }
+                        span { {t("Ничего сверх своих настроек, страницы и стилей.")} }
                     }
                     for permission in manifest.permissions.iter() {
                         if *permission == Permission::Network {
@@ -284,8 +285,8 @@ pub(in crate::desktop) fn Details(plugin: &'static Plugin, installed: bool) -> E
                 for setting in manifest.settings.iter() {
                     {
                         let key = setting.key.as_str();
-                        let label = setting.label.as_str();
-                        let hint = (!setting.hint.is_empty()).then(|| setting.hint.clone());
+                        let label = manifest.setting_label(setting);
+                        let hint = Some(manifest.setting_hint(setting)).filter(|hint| !hint.is_empty()).map(str::to_owned);
                         let value = values.get(key).cloned().unwrap_or(Value::Null);
                         match &setting.kind {
                             SettingKind::Toggle { .. } => rsx! {
@@ -297,7 +298,7 @@ pub(in crate::desktop) fn Details(plugin: &'static Plugin, installed: bool) -> E
                                 SettingRow { key: "{key}", label, hint, dropdown: true,
                                     Dropdown { label, value: value.as_str().unwrap_or_default().to_owned(),
                                         change: move |choice: String| save_setting(ui, plugin, key, choice.into()),
-                                        options: options.iter().map(|option| DropdownOption::new(option.value.clone(), option.label.clone())).collect::<Vec<_>>(),
+                                        options: options.iter().map(|option| DropdownOption::new(option.value.clone(), manifest.option_label(setting, option))).collect::<Vec<_>>(),
                                     }
                                 }
                             },
@@ -347,15 +348,15 @@ pub(in crate::desktop) fn Details(plugin: &'static Plugin, installed: bool) -> E
             }
         }
         if let Some(error) = error {
-            p { class: "plugin-error", role: "alert", "Остановлено: {error}" }
+            p { class: "plugin-error", role: "alert", {tf("Остановлено: {}", &[&error])} }
         }
         if !log.is_empty() {
-            div { class: "plugin-log", "aria-label": "Журнал расширения",
+            div { class: "plugin-log", "aria-label": t("Журнал расширения"),
                 for (index, line) in log.iter().rev().take(8).enumerate() { span { key: "{index}", "{line}" } }
             }
         }
         if !plugin.bundled {
-            p { class: "market-note plugin-folder", "Установлено в папке {folder}" }
+            p { class: "market-note plugin-folder", {tf("Установлено в папке {}", &[&folder])} }
         }
     }
 }
@@ -383,12 +384,12 @@ pub(in crate::desktop) fn Installed() -> Element {
             button { class: "button plugin-open-folder", disabled: folder.is_none(),
                 title: folder.as_ref().map(|folder| folder.display().to_string()),
                 onclick: move |_| if let Some(folder) = &folder { open_folder(folder) },
-                "Открыть папку расширений"
+                {t("Открыть папку расширений")}
             }
         }
         if !problems.is_empty() {
             div { class: "plugin-problems", role: "status",
-                strong { "Не загрузились:" }
+                strong { {t("Не загрузились:")} }
                 for problem in problems {
                     span { key: "{problem.folder}", class: "plugin-problem", "data-folder": "{problem.folder}", "{problem.folder} — {problem.reason}" }
                 }

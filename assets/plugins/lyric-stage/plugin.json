@@ -15,5 +15,12 @@
     "features": [
       "lyrics-stage"
     ]
+  },
+  "translations": {
+    "en": {
+      "name": "Full-Screen Lyrics",
+      "description": "Artwork, controls and lyrics across the whole screen, like on stage.",
+      "tags": ["lyrics", "player"]
+    }
   }
 }

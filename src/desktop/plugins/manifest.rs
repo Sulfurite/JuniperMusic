@@ -2,6 +2,7 @@
 //! the public contract of API version 1 (docs/plugins.md); unknown fields are refused, so a typo
 //! in a permission or an entry point fails loudly instead of being ignored.
 
+use crate::i18n::{t, tf};
 use serde::Deserialize;
 use std::collections::BTreeMap;
 
@@ -60,13 +61,13 @@ impl Permission {
     /// What the settings dialog tells the user the package can do.
     pub fn label(self) -> &'static str {
         match self {
-            Self::NowPlaying => "Видит, какая песня играет",
-            Self::Lyrics => "Видит текст текущей песни",
-            Self::Navigation => "Видит и открывает разделы приложения",
-            Self::PlaybackControl => "Управляет воспроизведением",
-            Self::Notifications => "Показывает уведомления",
-            Self::Storage => "Хранит свои данные (до 64 КБ)",
-            Self::Network => "Обращается к сайтам из списка",
+            Self::NowPlaying => t("Видит, какая песня играет"),
+            Self::Lyrics => t("Видит текст текущей песни"),
+            Self::Navigation => t("Видит и открывает разделы приложения"),
+            Self::PlaybackControl => t("Управляет воспроизведением"),
+            Self::Notifications => t("Показывает уведомления"),
+            Self::Storage => t("Хранит свои данные (до 64 КБ)"),
+            Self::Network => t("Обращается к сайтам из списка"),
         }
     }
 }
@@ -150,18 +151,18 @@ impl Feature {
     /// What the package's dialog says the service does, beside its permissions.
     pub fn label(self) -> &'static str {
         match self {
-            Self::BeautifulLyrics => "Включает стиль текста Beautiful Lyrics",
-            Self::SpicyLyrics => "Включает стиль текста Spicy Lyrics",
-            Self::ReleaseInfo => "Показывает дату выхода песни (запрашивает её у открытых каталогов музыки)",
-            Self::Starfield => "Включает звёздный фон",
-            Self::StarfieldMotion => "Заставляет звёзды двигаться в такт музыке",
-            Self::LiquidGlass => "Делает панели полупрозрачными",
-            Self::MiniPlayer => "Включает мини-плеер",
-            Self::SmartQueue => "Продолжает музыку после очереди",
-            Self::QueueTime => "Показывает длительность очереди",
-            Self::LyricsStage => "Открывает текст песни на весь экран",
-            Self::ArtistStats => "Показывает слушателей артиста из выбранного сервиса и предстоящий релиз из Яндекс Музыки",
-            Self::ListenTogether => "Соединяется с другом напрямую (WebRTC) через сервер PeerJS и передаёт ему, что и где играет",
+            Self::BeautifulLyrics => t("Включает стиль текста Beautiful Lyrics"),
+            Self::SpicyLyrics => t("Включает стиль текста Spicy Lyrics"),
+            Self::ReleaseInfo => t("Показывает дату выхода песни (запрашивает её у открытых каталогов музыки)"),
+            Self::Starfield => t("Включает звёздный фон"),
+            Self::StarfieldMotion => t("Заставляет звёзды двигаться в такт музыке"),
+            Self::LiquidGlass => t("Делает панели полупрозрачными"),
+            Self::MiniPlayer => t("Включает мини-плеер"),
+            Self::SmartQueue => t("Продолжает музыку после очереди"),
+            Self::QueueTime => t("Показывает длительность очереди"),
+            Self::LyricsStage => t("Открывает текст песни на весь экран"),
+            Self::ArtistStats => t("Показывает слушателей артиста из выбранного сервиса и предстоящий релиз из Яндекс Музыки"),
+            Self::ListenTogether => t("Соединяется с другом напрямую (WebRTC) через сервер PeerJS и передаёт ему, что и где играет"),
         }
     }
 
@@ -381,6 +382,46 @@ pub struct Manifest {
     pub settings: Vec<Setting>,
     #[serde(default)]
     pub contributes: Contributes,
+    /// The package's text in other interface languages, by language code (`en`, `ru`...).
+    /// The fields above are the base text, shown in a language without a translation.
+    #[serde(default)]
+    pub translations: BTreeMap<String, Translation>,
+}
+
+/// The text of a package in one interface language; every field is optional and falls back
+/// to the base text of `plugin.json`.
+#[derive(Clone, Debug, Default, Deserialize)]
+#[serde(deny_unknown_fields, rename_all = "kebab-case")]
+pub struct Translation {
+    #[serde(default)]
+    pub name: Option<String>,
+    #[serde(default)]
+    pub description: Option<String>,
+    #[serde(default)]
+    pub tags: Option<Vec<String>>,
+    #[serde(default)]
+    pub note: Option<String>,
+    /// The title of the package's page (`contributes.page.title`).
+    #[serde(default)]
+    pub page_title: Option<String>,
+    /// Labels of the package's menu items, by item id.
+    #[serde(default)]
+    pub menu: BTreeMap<String, String>,
+    /// Labels, hints and choice labels of the package's settings, by setting key.
+    #[serde(default)]
+    pub settings: BTreeMap<String, SettingTranslation>,
+}
+
+#[derive(Clone, Debug, Default, Deserialize)]
+#[serde(deny_unknown_fields, rename_all = "kebab-case")]
+pub struct SettingTranslation {
+    #[serde(default)]
+    pub label: Option<String>,
+    #[serde(default)]
+    pub hint: Option<String>,
+    /// Labels of a choice's options, by option value.
+    #[serde(default)]
+    pub options: BTreeMap<String, String>,
 }
 
 /// Built-in catalogue keys and prefixes a package may not take.
@@ -429,12 +470,63 @@ fn short(text: &str, max: usize) -> bool {
     !text.trim().is_empty() && text.chars().count() <= max && !text.chars().any(char::is_control)
 }
 
+/// Text the current interface language shows for a package.
+impl Manifest {
+    fn translation(&self) -> Option<&Translation> {
+        self.translations.get(crate::i18n::current().code())
+    }
+
+    pub fn display_name(&self) -> &str {
+        self.translation().and_then(|text| text.name.as_deref()).unwrap_or(&self.name)
+    }
+
+    pub fn display_description(&self) -> &str {
+        self.translation().and_then(|text| text.description.as_deref()).unwrap_or(&self.description)
+    }
+
+    pub fn display_tags(&self) -> &[String] {
+        self.translation().and_then(|text| text.tags.as_deref()).unwrap_or(&self.tags)
+    }
+
+    pub fn display_note(&self) -> Option<&str> {
+        self.translation().and_then(|text| text.note.as_deref()).or(self.note.as_deref())
+    }
+
+    /// The page's title, or the package's name without a page.
+    pub fn page_title(&self) -> &str {
+        match &self.contributes.page {
+            Some(page) => self.translation().and_then(|text| text.page_title.as_deref()).unwrap_or(&page.title),
+            None => self.display_name(),
+        }
+    }
+
+    pub fn menu_label<'a>(&'a self, item: &'a MenuContribution) -> &'a str {
+        self.translation().and_then(|text| text.menu.get(&item.id)).map_or(&item.label, String::as_str)
+    }
+
+    fn setting_translation(&self, setting: &Setting) -> Option<&SettingTranslation> {
+        self.translation().and_then(|text| text.settings.get(&setting.key))
+    }
+
+    pub fn setting_label<'a>(&'a self, setting: &'a Setting) -> &'a str {
+        self.setting_translation(setting).and_then(|text| text.label.as_deref()).unwrap_or(&setting.label)
+    }
+
+    pub fn setting_hint<'a>(&'a self, setting: &'a Setting) -> &'a str {
+        self.setting_translation(setting).and_then(|text| text.hint.as_deref()).unwrap_or(&setting.hint)
+    }
+
+    pub fn option_label<'a>(&'a self, setting: &'a Setting, option: &'a ChoiceOption) -> &'a str {
+        self.setting_translation(setting).and_then(|text| text.options.get(&option.value)).map_or(&option.label, String::as_str)
+    }
+}
+
 impl Manifest {
     /// Reads and checks a manifest: a package that fails is listed with the reason and never runs.
     pub fn parse(json: &str) -> Result<Self, String> {
         let manifest: Self = serde_json::from_str(json).map_err(|error| format!("plugin.json: {error}"))?;
         if !valid_id(&manifest.id) {
-            return Err(format!("недопустимый id «{}»: латиница в нижнем регистре, цифры, точки и дефисы, 3–64 символа", manifest.id));
+            return Err(tf("недопустимый id «{}»: латиница в нижнем регистре, цифры, точки и дефисы, 3–64 символа", &[&manifest.id]));
         }
         manifest.check()?;
         Ok(manifest)
@@ -454,57 +546,57 @@ impl Manifest {
 
     fn check(&self) -> Result<(), String> {
         if self.api == 0 || self.api > API_VERSION {
-            return Err(format!("нужна версия API {}, Juniper поддерживает {API_VERSION}", self.api));
+            return Err(tf("нужна версия API {}, Juniper поддерживает {}", &[&self.api, &API_VERSION]));
         }
         if !(3..=64).contains(&self.id.len()) {
-            return Err(format!("недопустимый id «{}»", self.id));
+            return Err(tf("недопустимый id «{}»", &[&self.id]));
         }
         if !valid_version(&self.version) {
-            return Err(format!("версия «{}» не в формате 1.2.3", self.version));
+            return Err(tf("версия «{}» не в формате 1.2.3", &[&self.version]));
         }
         if !short(&self.name, 48) || !short(&self.author, 48) {
-            return Err("имя и автор — от 1 до 48 символов".into());
+            return Err(t("имя и автор — от 1 до 48 символов").into());
         }
         if self.description.chars().count() > 240 || self.description.chars().any(char::is_control) {
-            return Err("описание длиннее 240 символов".into());
+            return Err(t("описание длиннее 240 символов").into());
         }
         if let Some(note) = &self.note
             && (note.chars().count() > 160 || note.chars().any(char::is_control))
         {
-            return Err("note длиннее 160 символов".into());
+            return Err(t("note длиннее 160 символов").into());
         }
         if self.tags.len() > 5 || !self.tags.iter().all(|tag| short(tag, 20)) {
-            return Err("не больше 5 тегов по 20 символов".into());
+            return Err(t("не больше 5 тегов по 20 символов").into());
         }
         if let Some(homepage) = &self.homepage
             && (!homepage.starts_with("https://") || homepage.len() > 200 || homepage.chars().any(|c| c.is_whitespace() || c.is_control()))
         {
-            return Err("homepage должен быть адресом https://".into());
+            return Err(t("homepage должен быть адресом https://").into());
         }
         if let Some(updated) = &self.updated
             && parse_date(updated).is_none()
         {
-            return Err(format!("дата «{updated}» не в формате ГГГГ-ММ-ДД"));
+            return Err(tf("дата «{}» не в формате ГГГГ-ММ-ДД", &[&updated]));
         }
         let files = self.preview.iter().chain(&self.main).chain(&self.styles).chain(self.theme.iter().flat_map(|theme| &theme.css));
         for file in files {
             if !valid_path(file) {
-                return Err(format!("путь «{file}» должен вести внутрь пакета"));
+                return Err(tf("путь «{}» должен вести внутрь пакета", &[&file]));
             }
         }
         if self.styles.len() > 8 {
-            return Err("не больше 8 таблиц стилей".into());
+            return Err(t("не больше 8 таблиц стилей").into());
         }
         match self.kind {
             Kind::Theme => {
                 let Some(theme) = &self.theme else {
-                    return Err("у темы нет раздела theme".into());
+                    return Err(t("у темы нет раздела theme").into());
                 };
                 if self.main.is_some() || !self.styles.is_empty() || !self.permissions.is_empty() || !self.settings.is_empty() {
-                    return Err("тема состоит только из раздела theme: без main, styles, permissions и settings".into());
+                    return Err(t("тема состоит только из раздела theme: без main, styles, permissions и settings").into());
                 }
                 if self.contributes.page.is_some() || !self.contributes.menu.is_empty() || !self.contributes.features.is_empty() {
-                    return Err("тема ничего не добавляет в интерфейс".into());
+                    return Err(t("тема ничего не добавляет в интерфейс").into());
                 }
                 for (token, value) in &theme.tokens {
                     super::sandbox::check_token(token, value)?;
@@ -513,48 +605,49 @@ impl Manifest {
                     check_scheme_color(key, value)?;
                 }
                 if theme.scheme.len() > 64 || theme.light_scheme.len() > 64 {
-                    return Err("в схеме не больше 64 цветов".into());
+                    return Err(t("в схеме не больше 64 цветов").into());
                 }
                 if !theme.light_scheme.is_empty() && theme.appearance != Appearance::Follow {
-                    return Err("light-scheme нужна только теме с appearance: follow".into());
+                    return Err(t("light-scheme нужна только теме с appearance: follow").into());
                 }
             }
             Kind::Extension => {
                 if self.theme.is_some() {
-                    return Err("раздел theme есть только у тем".into());
+                    return Err(t("раздел theme есть только у тем").into());
                 }
             }
         }
         self.check_settings()?;
         self.check_network()?;
+        self.check_translations()?;
         if let Some(page) = &self.contributes.page {
             if !short(&page.title, 32) {
-                return Err("название страницы — от 1 до 32 символов".into());
+                return Err(t("название страницы — от 1 до 32 символов").into());
             }
             if !PAGE_ICONS.contains(&page.icon.as_str()) {
-                return Err(format!("значок «{}» не из списка: {}", page.icon, PAGE_ICONS.join(", ")));
+                return Err(tf("значок «{}» не из списка: {}", &[&page.icon, &PAGE_ICONS.join(", ")]));
             }
             page.view.check()?;
         }
         for (index, feature) in self.contributes.features.iter().enumerate() {
             if self.contributes.features[..index].contains(feature) {
-                return Err(format!("возможность «{}» повторяется", feature.key()));
+                return Err(tf("возможность «{}» повторяется", &[&feature.key()]));
             }
             if let Some(group) = feature.group()
                 && self.contributes.features[..index].iter().any(|other| other.group() == Some(group))
             {
-                return Err(format!("возможности одной группы ({group}) не включаются вместе"));
+                return Err(tf("возможности одной группы ({}) не включаются вместе", &[&group]));
             }
         }
         if self.contributes.menu.len() > 4 {
-            return Err("не больше 4 пунктов меню".into());
+            return Err(t("не больше 4 пунктов меню").into());
         }
         for (index, item) in self.contributes.menu.iter().enumerate() {
             if !valid_key(&item.id) || !short(&item.label, 40) {
-                return Err(format!("пункт меню «{}»: id из латиницы, подпись до 40 символов", item.id));
+                return Err(tf("пункт меню «{}»: id из латиницы, подпись до 40 символов", &[&item.id]));
             }
             if self.contributes.menu[..index].iter().any(|other| other.id == item.id) {
-                return Err(format!("пункт меню «{}» повторяется", item.id));
+                return Err(tf("пункт меню «{}» повторяется", &[&item.id]));
             }
         }
         Ok(())
@@ -562,38 +655,38 @@ impl Manifest {
 
     fn check_settings(&self) -> Result<(), String> {
         if self.settings.len() > 24 {
-            return Err("не больше 24 настроек".into());
+            return Err(t("не больше 24 настроек").into());
         }
         for (index, setting) in self.settings.iter().enumerate() {
             let name = &setting.key;
             if !valid_key(name) || !short(&setting.label, 60) || setting.hint.chars().count() > 160 {
-                return Err(format!("настройка «{name}»: ключ из латиницы, подпись до 60 символов"));
+                return Err(tf("настройка «{}»: ключ из латиницы, подпись до 60 символов", &[&name]));
             }
             if self.settings[..index].iter().any(|other| other.key == *name) {
-                return Err(format!("настройка «{name}» повторяется"));
+                return Err(tf("настройка «{}» повторяется", &[&name]));
             }
             match &setting.kind {
                 SettingKind::Choice { options, default } => {
                     if options.is_empty() || options.len() > 12 || !options.iter().any(|option| option.value == *default) {
-                        return Err(format!("настройка «{name}»: от 1 до 12 вариантов, значение по умолчанию среди них"));
+                        return Err(tf("настройка «{}»: от 1 до 12 вариантов, значение по умолчанию среди них", &[&name]));
                     }
                     if !options.iter().all(|option| short(&option.label, 40) && short(&option.value, 40)) {
-                        return Err(format!("настройка «{name}»: подписи вариантов до 40 символов"));
+                        return Err(tf("настройка «{}»: подписи вариантов до 40 символов", &[&name]));
                     }
                 }
                 SettingKind::Number { min, max, step, default } => {
                     if !(min.is_finite() && max.is_finite() && step.is_finite() && min < max && *step >= 0.0 && (min..=max).contains(&default)) {
-                        return Err(format!("настройка «{name}»: min < max, default между ними"));
+                        return Err(tf("настройка «{}»: min < max, default между ними", &[&name]));
                     }
                 }
                 SettingKind::Text { default, max_length } => {
                     if *max_length == 0 || *max_length > 2000 || default.chars().count() > *max_length {
-                        return Err(format!("настройка «{name}»: max-length от 1 до 2000"));
+                        return Err(tf("настройка «{}»: max-length от 1 до 2000", &[&name]));
                     }
                 }
                 SettingKind::Secret { max_length } => {
                     if *max_length == 0 || *max_length > 2000 {
-                        return Err(format!("настройка «{name}»: max-length от 1 до 2000"));
+                        return Err(tf("настройка «{}»: max-length от 1 до 2000", &[&name]));
                     }
                 }
                 SettingKind::Toggle { .. } => {}
@@ -602,19 +695,72 @@ impl Manifest {
         Ok(())
     }
 
+    /// Translations follow the limits of the text they replace and name only settings,
+    /// options and menu items the package has.
+    fn check_translations(&self) -> Result<(), String> {
+        if self.translations.len() > 16 {
+            return Err(t("не больше 16 переводов").into());
+        }
+        for (code, text) in &self.translations {
+            let fail = |what: &dyn std::fmt::Display| Err(tf("перевод «{}»: {}", &[&code, what]));
+            if !(2..=8).contains(&code.len()) || !code.bytes().all(|byte| byte.is_ascii_lowercase() || byte == b'-') {
+                return fail(&t("код языка из строчной латиницы, например en"));
+            }
+            if text.name.as_deref().is_some_and(|name| !short(name, 48)) {
+                return fail(&t("имя — от 1 до 48 символов"));
+            }
+            if text.description.as_deref().is_some_and(|text| text.chars().count() > 240 || text.chars().any(char::is_control)) {
+                return fail(&t("описание длиннее 240 символов"));
+            }
+            if text.note.as_deref().is_some_and(|note| note.chars().count() > 160 || note.chars().any(char::is_control)) {
+                return fail(&t("note длиннее 160 символов"));
+            }
+            if text.tags.as_ref().is_some_and(|tags| tags.len() > 5 || !tags.iter().all(|tag| short(tag, 20))) {
+                return fail(&t("не больше 5 тегов по 20 символов"));
+            }
+            if let Some(title) = &text.page_title
+                && (self.contributes.page.is_none() || !short(title, 32))
+            {
+                return fail(&t("название страницы — от 1 до 32 символов, и только у пакета со страницей"));
+            }
+            for (id, label) in &text.menu {
+                if !self.contributes.menu.iter().any(|item| item.id == *id) || !short(label, 40) {
+                    return fail(&tf("пункт меню «{}»: такого нет или подпись длиннее 40 символов", &[&id]));
+                }
+            }
+            for (key, setting) in &text.settings {
+                let Some(base) = self.settings.iter().find(|base| base.key == *key) else {
+                    return fail(&tf("настройки «{}» нет в пакете", &[&key]));
+                };
+                if setting.label.as_deref().is_some_and(|label| !short(label, 60))
+                    || setting.hint.as_deref().is_some_and(|hint| hint.chars().count() > 160)
+                {
+                    return fail(&tf("настройка «{}»: подпись до 60 символов, подсказка до 160", &[&key]));
+                }
+                for (value, label) in &setting.options {
+                    let known = matches!(&base.kind, SettingKind::Choice { options, .. } if options.iter().any(|option| option.value == *value));
+                    if !known || !short(label, 40) {
+                        return fail(&tf("настройка «{}»: варианта «{}» нет или подпись длиннее 40 символов", &[&key, &value]));
+                    }
+                }
+            }
+        }
+        Ok(())
+    }
+
     fn check_network(&self) -> Result<(), String> {
         if self.allows(Permission::Network) == self.network.is_empty() {
-            return Err("разрешению network нужен список сайтов network, а списку — разрешение".into());
+            return Err(t("разрешению network нужен список сайтов network, а списку — разрешение").into());
         }
         if self.network.len() > super::network::MAX_HOSTS {
-            return Err(format!("в network не больше {} сайтов", super::network::MAX_HOSTS));
+            return Err(tf("в network не больше {} сайтов", &[&super::network::MAX_HOSTS]));
         }
         for (index, host) in self.network.iter().enumerate() {
             if !super::network::valid_pattern(host) {
-                return Err(format!("сайт «{host}» в network: имя сайта в нижнем регистре или *.сайт, без схемы, порта и IP"));
+                return Err(tf("сайт «{}» в network: имя сайта в нижнем регистре или *.сайт, без схемы, порта и IP", &[&host]));
             }
             if self.network[..index].contains(host) {
-                return Err(format!("сайт «{host}» в network повторяется"));
+                return Err(tf("сайт «{}» в network повторяется", &[&host]));
             }
         }
         Ok(())
@@ -630,7 +776,7 @@ fn check_scheme_color(key: &str, value: &str) -> Result<(), String> {
     let key_ok = (1..=32).contains(&key.len()) && key.bytes().all(|byte| byte.is_ascii_lowercase() || byte.is_ascii_digit() || byte == b'-');
     let hex = value.strip_prefix('#').unwrap_or("");
     if !key_ok || hex.len() != 6 || !hex.bytes().all(|byte| byte.is_ascii_hexdigit()) {
-        return Err(format!("цвет схемы «{key}: {value}»: ключ из латиницы и цвет #rrggbb"));
+        return Err(tf("цвет схемы «{}: {}»: ключ из латиницы и цвет #rrggbb", &[&key, &value]));
     }
     Ok(())
 }
@@ -645,6 +791,45 @@ mod tests {
     use super::*;
 
     const MINIMAL: &str = r#"{"api":1,"id":"dev.example.hello","kind":"extension","name":"Hello","version":"1.0.0","author":"Dev"}"#;
+
+    #[test]
+    fn translations_replace_the_text_of_their_language() {
+        use crate::i18n::{Language, tests::with};
+        let json = r#"{"api":1,"id":"dev.example.hello","kind":"extension","name":"Привет","version":"1.0.0","author":"Dev",
+            "description":"Здоровается","tags":["тест"],"note":"Заметка",
+            "settings":[{"key":"mode","label":"Режим","hint":"Как","type":"choice","default":"a","options":[{"value":"a","label":"Первый"}]}],
+            "contributes":{"page":{"title":"Страница","view":{"type":"text","text":"x"}},"menu":[{"id":"go","label":"Пойти","where":"track"}]},
+            "translations":{"en":{"name":"Hello","description":"Says hello","tags":["test"],"page-title":"Page",
+                "menu":{"go":"Go"},"settings":{"mode":{"label":"Mode","options":{"a":"First"}}}}}}"#;
+        let manifest = Manifest::parse(json).unwrap();
+        let setting = &manifest.settings[0];
+        let SettingKind::Choice { options, .. } = &setting.kind else { panic!() };
+        let text = |manifest: &Manifest| {
+            (manifest.display_name().to_owned(), manifest.display_description().to_owned(), manifest.display_tags().to_vec(),
+             manifest.display_note().map(str::to_owned), manifest.page_title().to_owned(),
+             manifest.menu_label(&manifest.contributes.menu[0]).to_owned(), manifest.setting_label(setting).to_owned(),
+             manifest.setting_hint(setting).to_owned(), manifest.option_label(setting, &options[0]).to_owned())
+        };
+        assert_eq!(text(&manifest).0, "Привет");
+        assert_eq!(text(&manifest).4, "Страница");
+        let english = with(Language::English, || text(&manifest));
+        assert_eq!(english, (
+            "Hello".to_owned(), "Says hello".to_owned(), vec!["test".to_owned()], Some("Заметка".to_owned()), "Page".to_owned(),
+            "Go".to_owned(), "Mode".to_owned(), "Как".to_owned(), "First".to_owned(),
+        ), "missing fields fall back to the base text");
+
+        for (bad, why) in [
+            (r#""translations":{"EN":{}}"#, "code"),
+            (r#""translations":{"en":{"name":""}}"#, "name"),
+            (r#""translations":{"en":{"page-title":"Page"}}"#, "no page"),
+            (r#""translations":{"en":{"menu":{"nope":"No"}}}"#, "menu"),
+            (r#""translations":{"en":{"settings":{"nope":{"label":"No"}}}}"#, "setting"),
+            (r#""translations":{"en":{"unknown":"x"}}"#, "field"),
+        ] {
+            let json = format!(r#"{{"api":1,"id":"dev.example.hello","kind":"extension","name":"Hello","version":"1.0.0","author":"Dev",{bad}}}"#);
+            assert!(Manifest::parse(&json).is_err(), "{why}");
+        }
+    }
 
     #[test]
     fn a_minimal_extension_parses() {

@@ -15,5 +15,11 @@
   "homepage": "https://github.com/spicetify/spicetify-themes",
   "theme": {
     "appearance": "follow"
+  },
+  "translations": {
+    "en": {
+      "description": "The warm pastels of Catppuccin Mocha in the Dribbblish layout.",
+      "tags": ["theme", "dark", "dribbblish"]
+    }
   }
 }
