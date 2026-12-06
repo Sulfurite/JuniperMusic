@@ -1,5 +1,8 @@
 use super::{LineOptions, SharedLyrics};
-use crate::model::{LyricsBackground, LyricsRenderer, LyricsRomanization};
+use crate::{
+    i18n::{t, tf},
+    model::{LyricsBackground, LyricsRenderer, LyricsRomanization},
+};
 use dioxus::prelude::*;
 
 use super::super::{
@@ -34,16 +37,16 @@ pub(in crate::desktop) fn LyricsPresentationOptions(has_romanization: bool) -> E
         "none"
     };
     rsx! {
-        SettingRow { label: "Анимация текста", dropdown: true,
-            Dropdown { label: "Анимация текста", value: renderer.to_owned(),
+        SettingRow { label: t("Анимация текста"), dropdown: true,
+            Dropdown { label: t("Анимация текста"), value: renderer.to_owned(),
                 options: vec![DropdownOption::new("spring", "Spring"), DropdownOption::new("bloom", "Bloom")],
                 change: move |value: String| ui.settings(|s| s.extensions.spicy_lyrics.renderer = if value == "bloom" { LyricsRenderer::Bloom } else { LyricsRenderer::Spring }),
             }
         }
         if has_romanization {
-            SettingRow { label: "Транслитерация", dropdown: true,
-                Dropdown { label: "Транслитерация", value: romanization.to_owned(),
-                    options: vec![DropdownOption::new("off", "Выключена"), DropdownOption::new("under", "Под оригиналом"), DropdownOption::new("replace", "Вместо оригинала")],
+            SettingRow { label: t("Транслитерация"), dropdown: true,
+                Dropdown { label: t("Транслитерация"), value: romanization.to_owned(),
+                    options: vec![DropdownOption::new("off", t("Выключена")), DropdownOption::new("under", t("Под оригиналом")), DropdownOption::new("replace", t("Вместо оригинала"))],
                     change: move |value: String| ui.settings(|s| {
                         s.extensions.spicy_lyrics.romanization = value != "off";
                         s.extensions.spicy_lyrics.romanization_display = match value.as_str() {
@@ -53,9 +56,9 @@ pub(in crate::desktop) fn LyricsPresentationOptions(has_romanization: bool) -> E
                 }
             }
         }
-        SettingRow { label: "Фон текста", dropdown: true,
-            Dropdown { label: "Фон текста", value: background.to_owned(),
-                options: vec![DropdownOption::new("dynamic", "Динамический"), DropdownOption::new("artist", "Фото исполнителя"), DropdownOption::new("cover", "Обложка"), DropdownOption::new("color", "Цвета обложки"), DropdownOption::new("none", "Без фона")],
+        SettingRow { label: t("Фон текста"), dropdown: true,
+            Dropdown { label: t("Фон текста"), value: background.to_owned(),
+                options: vec![DropdownOption::new("dynamic", t("Динамический")), DropdownOption::new("artist", t("Фото исполнителя")), DropdownOption::new("cover", t("Обложка")), DropdownOption::new("color", t("Цвета обложки")), DropdownOption::new("none", t("Без фона"))],
                 change: move |value: String| ui.settings(|s| {
                     s.extensions.spicy_lyrics.artwork_background = value != "none";
                     s.extensions.spicy_lyrics.background = LyricsBackground::from_key(&value);
@@ -63,20 +66,20 @@ pub(in crate::desktop) fn LyricsPresentationOptions(has_romanization: bool) -> E
             }
         }
         if background == "dynamic" {
-            Switch { label: "Анимировать фон", checked: settings.animate_background, change: move |value| ui.settings(|s| s.extensions.spicy_lyrics.animate_background = value) }
+            Switch { label: t("Анимировать фон"), checked: settings.animate_background, change: move |value| ui.settings(|s| s.extensions.spicy_lyrics.animate_background = value) }
         }
         // As in Spicy Lyrics, only the still images take a blur; the dynamic one is always soft.
         if matches!(background, "artist" | "cover") {
-            SettingRow { label: "Размытие фона",
-                Slider { label: "Размытие фона", value: settings.background_blur, min: 0.0, max: 67.0, step: 1.0,
+            SettingRow { label: t("Размытие фона"),
+                Slider { label: t("Размытие фона"), value: settings.background_blur, min: 0.0, max: 67.0, step: 1.0,
                     change: move |value| ui.settings(|s| s.extensions.spicy_lyrics.background_blur = value),
                 }
             }
         }
-        Switch { label: "Выделять строку при наведении", checked: settings.highlight_on_hover, change: move |value| ui.settings(|s| s.extensions.spicy_lyrics.highlight_on_hover = value) }
-        Switch { label: "Прокручивать чуть раньше", checked: settings.early_scroll, change: move |value| ui.settings(|s| s.extensions.spicy_lyrics.early_scroll = value) }
-        SettingRow { label: "Частота анимации", dropdown: true,
-            Dropdown { label: "Частота анимации", value: if settings.frame_rate <= 30 { "30".to_owned() } else { "60".to_owned() },
+        Switch { label: t("Выделять строку при наведении"), checked: settings.highlight_on_hover, change: move |value| ui.settings(|s| s.extensions.spicy_lyrics.highlight_on_hover = value) }
+        Switch { label: t("Прокручивать чуть раньше"), checked: settings.early_scroll, change: move |value| ui.settings(|s| s.extensions.spicy_lyrics.early_scroll = value) }
+        SettingRow { label: t("Частота анимации"), dropdown: true,
+            Dropdown { label: t("Частота анимации"), value: if settings.frame_rate <= 30 { "30".to_owned() } else { "60".to_owned() },
                 options: vec![DropdownOption::new("30", "30 FPS"), DropdownOption::new("60", "60 FPS")],
                 change: move |value: String| ui.settings(|s| s.extensions.spicy_lyrics.frame_rate = if value == "30" { 30 } else { 60 }),
             }
@@ -110,10 +113,10 @@ impl LyricsBackground {
 pub(in crate::desktop) fn TrackOffset(track: String, offset: i32) -> Element {
     let ui = use_context::<Ui>();
     rsx! {
-        SettingRow { label: "Сдвиг для этой песни",
-            span { class: "setting-value", "{offset:+} мс" }
-            Slider { label: "Сдвиг для этой песни", min: -5000.0, max: 5000.0, step: 50.0,
-                value: f64::from(offset), value_text: Some(format!("{offset:+} мс")),
+        SettingRow { label: t("Сдвиг для этой песни"),
+            span { class: "setting-value", {tf("{} мс", &[&format!("{offset:+}")])} }
+            Slider { label: t("Сдвиг для этой песни"), min: -5000.0, max: 5000.0, step: 50.0,
+                value: f64::from(offset), value_text: Some(tf("{} мс", &[&format!("{offset:+}")])),
                 change: move |value: f64| ui.settings(|s| {
                     let offsets = &mut s.extensions.spicy_lyrics.track_offsets;
                     if value == 0.0 { offsets.remove(&track); }
@@ -149,23 +152,23 @@ pub(in crate::desktop) fn Attribution(lyrics: SharedLyrics) -> Element {
     let credits = &lyrics.0.credits;
     let provider = credits.provider.label();
     let via = if credits.via_spicy && provider != "Spicy Lyrics" {
-        " через Spicy Lyrics"
+        t(" через Spicy Lyrics")
     } else {
         ""
     };
     let authors = credits.songwriters.join(", ");
     rsx! {
         footer { class: "lyric-credits",
-            p { "Источник текста — {provider}{via}" }
-            if !authors.is_empty() { p { "Авторы — {authors}" } }
+            p { {tf("Источник текста — {}{}", &[&provider, &via])} }
+            if !authors.is_empty() { p { {tf("Авторы — {}", &[&authors])} } }
             if let Some(person) = credits.uploader.as_ref() {
-                p { "Загрузил " a { href: "{person.url}", onclick: {
+                p { {t("Загрузил ")} a { href: "{person.url}", onclick: {
                     let url = person.url.clone();
                     move |event: MouseEvent| { event.prevent_default(); let _ = webbrowser::open(&url); }
                 }, "{person.name}" } }
             }
             if let Some(person) = credits.maker.as_ref() {
-                p { "Синхронизация — " a { href: "{person.url}", onclick: {
+                p { {t("Синхронизация — ")} a { href: "{person.url}", onclick: {
                     let url = person.url.clone();
                     move |event: MouseEvent| { event.prevent_default(); let _ = webbrowser::open(&url); }
                 }, "{person.name}" } }

@@ -8,6 +8,7 @@ use super::{
     player::{Player, View},
 };
 use crate::{
+    i18n::{t, tf},
     catalog::{ApiError, Collection},
     engine::Command,
     model::{Playback, Track},
@@ -61,15 +62,15 @@ impl Player {
     /// Looks up the song's clip in the Apple Music catalogue (`Event::MusicVideo`).
     pub(super) fn find_clip(&mut self, track: Track) {
         if !self.has_catalog() {
-            self.notice("Подключите Apple Music, чтобы смотреть клипы.");
+            self.notice(t("Подключите Apple Music, чтобы смотреть клипы."));
             return;
         }
         if !track.playable() {
-            self.notice("Клипы есть только у песен из каталога Apple Music.");
+            self.notice(t("Клипы есть только у песен из каталога Apple Music."));
             return;
         }
         self.video.lookup = self.video.lookup.wrapping_add(1);
-        self.notice("Ищем клип в Apple Music…");
+        self.notice(t("Ищем клип в Apple Music…"));
         self.send(Command::MusicVideo(self.video.lookup, Box::new(track)));
     }
 
@@ -92,7 +93,7 @@ impl Player {
                 self.open_collection((*video).clone());
                 self.start_clip(&video, music_video::IN_APP_PREVIEW);
             }
-            Ok(None) => self.notice("В Apple Music нет клипа к этой песне."),
+            Ok(None) => self.notice(t("В Apple Music нет клипа к этой песне.")),
             Err(error) => self.notice(error.message()),
         }
     }
@@ -145,7 +146,7 @@ impl Player {
         if self.playback_running() {
             if session.requested.elapsed() >= PAUSE_TIMEOUT {
                 self.video.session = None;
-                self.notice("Apple Music не подтвердила паузу. Попробуйте ещё раз.");
+                self.notice(t("Apple Music не подтвердила паузу. Попробуйте ещё раз."));
                 return true;
             }
             return false;
@@ -170,7 +171,7 @@ impl Player {
         if self.video.session.as_ref().is_some_and(|session| session.run == run) {
             self.stop_clip();
             if !finished {
-                self.notice("Не удалось воспроизвести превью клипа.");
+                self.notice(t("Не удалось воспроизвести превью клипа."));
             }
         }
     }
@@ -182,7 +183,7 @@ pub(super) fn watch_clip(ui: Ui, track: Track) {
 
 fn open_in_browser(ui: Ui, url: &str) {
     if webbrowser::open(url).is_err() {
-        ui.update(|p| p.notice("Не удалось открыть браузер."));
+        ui.update(|p| p.notice(t("Не удалось открыть браузер.")));
     }
 }
 
@@ -194,7 +195,7 @@ pub(super) fn ClipMenuItem(track: Track) -> Element {
     rsx! {
         div { class: "menu-row",
             hr {}
-            button { disabled: !enabled, onclick: move |_| watch_clip(ui, track.clone()), "Смотреть клип" }
+            button { disabled: !enabled, onclick: move |_| watch_clip(ui, track.clone()), {t("Смотреть клип")} }
         }
     }
 }
@@ -214,12 +215,12 @@ pub(super) fn MusicVideo(item: Collection) -> Element {
     let link = item.url.clone().map(|url| (url.clone(), url));
     let (start, watch) = (item.clone(), item.clone());
     let source = match &path {
-        ClipPath::Preview(_) => "Превью клипа из каталога Apple Music. Полный клип — в Apple Music.",
+        ClipPath::Preview(_) => t("Превью клипа из каталога Apple Music. Полный клип — в Apple Music."),
         ClipPath::AppleMusic(_) if music_video::IN_APP_PREVIEW => {
-            "Apple Music не дала превью этого клипа. Полный клип — в Apple Music."
+            t("Apple Music не дала превью этого клипа. Полный клип — в Apple Music.")
         }
-        ClipPath::AppleMusic(_) => "В этой сборке клипы открываются в Apple Music.",
-        ClipPath::Unavailable => "Клип недоступен в вашем регионе Apple Music.",
+        ClipPath::AppleMusic(_) => t("В этой сборке клипы открываются в Apple Music."),
+        ClipPath::Unavailable => t("Клип недоступен в вашем регионе Apple Music."),
     };
     rsx! {
         section { class: "music-video",
@@ -232,7 +233,7 @@ pub(super) fn MusicVideo(item: Collection) -> Element {
                     }
                 } else {
                     if preview && !waiting {
-                        button { class: "video-play", "aria-label": "Смотреть превью клипа — {item.name}",
+                        button { class: "video-play", "aria-label": tf("Смотреть превью клипа — {}", &[&item.name]),
                             onclick: move |_| ui.update(|p| p.start_clip(&start, true)),
                             Glyph { name: "play" }
                         }
@@ -248,12 +249,12 @@ pub(super) fn MusicVideo(item: Collection) -> Element {
                     if playing || waiting {
                         button { class: "button primary", onclick: move |_| ui.update(Player::stop_clip),
                             Glyph { name: "pause" }
-                            "Остановить"
+                            {t("Остановить")}
                         }
                     } else if preview {
                         button { class: "button primary", onclick: move |_| ui.update(|p| p.start_clip(&watch, true)),
                             Glyph { name: "play" }
-                            "Смотреть превью"
+                            {t("Смотреть превью")}
                         }
                     }
                     if let Some((href, url)) = link {
@@ -263,7 +264,7 @@ pub(super) fn MusicVideo(item: Collection) -> Element {
                                 event.prevent_default();
                                 open_in_browser(ui, &url);
                             },
-                            "Открыть в Apple Music"
+                            {t("Открыть в Apple Music")}
                         }
                     }
                 }

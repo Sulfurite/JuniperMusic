@@ -369,7 +369,7 @@ mod ipc {
         }
         if let Some(url) = &item.url {
             activity["details_url"] = json!(url);
-            activity["buttons"] = json!([{ "label": "Слушать в Apple Music", "url": url }]);
+            activity["buttons"] = json!([{ "label": crate::i18n::t("Слушать в Apple Music"), "url": url }]);
         }
         activity
     }

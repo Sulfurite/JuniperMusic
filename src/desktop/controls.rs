@@ -6,6 +6,7 @@ use super::{
     request_close, search, shell, time_text,
 };
 use crate::{
+    i18n::{t, tf},
     catalog::{Collection, FavoriteTarget},
     engine::Command,
     model::{Playback, Repeat},
@@ -823,13 +824,13 @@ pub(super) fn CollectionMenu(item: Collection) -> Element {
     }
     let player = ui.player.peek();
     let opens = if item.kind.ends_with("artists") {
-        "Открыть артиста"
+        t("Открыть артиста")
     } else if item.kind.ends_with("playlists") {
-        "Открыть плейлист"
+        t("Открыть плейлист")
     } else if item.kind.ends_with("albums") {
-        "Открыть альбом"
+        t("Открыть альбом")
     } else {
-        "Открыть подборку"
+        t("Открыть подборку")
     };
     let playback = supports_collection_play(&item) && player.playable();
     let open = item.clone();
@@ -851,7 +852,7 @@ pub(super) fn CollectionMenu(item: Collection) -> Element {
         }
         if player.has_catalog() {
             hr {}
-            button { onclick: move |_| super::search::open(ui, &search), "Найти в Apple Music" }
+            button { onclick: move |_| super::search::open(ui, &search), {t("Найти в Apple Music")} }
         }
     }
 }
@@ -877,10 +878,10 @@ pub(super) fn CollectionPlaybackMenu(item: Collection) -> Element {
     let ui = use_context::<Ui>();
     rsx! {
         for (action, label) in [
-            (CollectionAction::Play, "Воспроизвести"),
-            (CollectionAction::Shuffle, "Перемешать"),
-            (CollectionAction::Next, "Воспроизвести следующим"),
-            (CollectionAction::Append, "Добавить в очередь"),
+            (CollectionAction::Play, t("Воспроизвести")),
+            (CollectionAction::Shuffle, t("Перемешать")),
+            (CollectionAction::Next, t("Воспроизвести следующим")),
+            (CollectionAction::Append, t("Добавить в очередь")),
         ] {
             {
                 let item = item.clone();
@@ -901,14 +902,14 @@ pub(super) fn Transport() -> Element {
     let collapsed = player.settings.collapsed;
     let mini = player.settings.mini;
     let sidebar_label = if collapsed {
-        "Развернуть меню"
+        t("Развернуть меню")
     } else {
-        "Свернуть меню"
+        t("Свернуть меню")
     };
     let mini_label = if mini {
-        "Восстановить плеер"
+        t("Восстановить плеер")
     } else {
-        "Мини-плеер"
+        t("Мини-плеер")
     };
     let mini_window = window.clone();
     let expansion_window = window.clone();
@@ -917,9 +918,9 @@ pub(super) fn Transport() -> Element {
     #[cfg(not(feature = "blitz-ui"))]
     let title_drag = |_: MouseEvent| {};
     let expansion_label = if player.mini_expanded {
-        "Компактный мини-плеер"
+        t("Компактный мини-плеер")
     } else {
-        "Расширить мини-плеер"
+        t("Расширить мини-плеер")
     };
     rsx! {
         header { class: "titlebar", onmousedown: title_drag,
@@ -939,8 +940,8 @@ pub(super) fn Transport() -> Element {
                             action: move |_| ui.settings(|s| s.collapsed = !s.collapsed)
                         }
                         div { class: "history-buttons",
-                            IconButton { icon: "back", label: "Назад", disabled: !player.can_go_back(), action: move |_| ui.update(Player::go_back) }
-                            IconButton { icon: "forward", label: "Вперёд", disabled: !player.can_go_forward(), action: move |_| ui.update(Player::go_forward) }
+                            IconButton { icon: "back", label: t("Назад"), disabled: !player.can_go_back(), action: move |_| ui.update(Player::go_back) }
+                            IconButton { icon: "forward", label: t("Вперёд"), disabled: !player.can_go_forward(), action: move |_| ui.update(Player::go_forward) }
                         }
                     }
                 }
@@ -952,8 +953,8 @@ pub(super) fn Transport() -> Element {
               div { class: "player-tools",
                 Volume {}
                 if !mini {
-                    IconButton { icon: "lyrics", label: "Текст песни", active: player.lyrics_open, action: move |_| ui.update(Player::toggle_lyrics) }
-                    IconButton { icon: "queue", label: "Очередь", active: player.queue_panel_open, action: move |_| ui.update(Player::toggle_queue_panel) }
+                    IconButton { icon: "lyrics", label: t("Текст песни"), active: player.lyrics_open, action: move |_| ui.update(Player::toggle_lyrics) }
+                    IconButton { icon: "queue", label: t("Очередь"), active: player.queue_panel_open, action: move |_| ui.update(Player::toggle_queue_panel) }
                 }
                 IconButton {
                     icon: "mini", label: mini_label,
@@ -993,20 +994,20 @@ fn WindowButtons(mini: bool) -> Element {
     let minimize = window.clone();
     let maximize = window.clone();
     let (icon, label) = if maximized() {
-        ("window-restore", "Восстановить окно")
+        ("window-restore", t("Восстановить окно"))
     } else {
-        ("window-maximize", "Развернуть окно")
+        ("window-maximize", t("Развернуть окно"))
     };
     rsx! {
         div { class: "window-actions",
             WindowDrag { class: "window-drag" }
-            IconButton { class: "window-button", icon: "window-minimize", label: "Свернуть окно",
+            IconButton { class: "window-button", icon: "window-minimize", label: t("Свернуть окно"),
                 action: move |_| shell::later(minimize.clone(), |window| window.minimize()) }
             if !mini {
                 IconButton { class: "window-button", icon, label,
                     action: move |_| shell::later(maximize.clone(), |window| window.toggle_maximized()) }
             }
-            IconButton { class: "window-button window-close", icon: "close", label: "Закрыть окно",
+            IconButton { class: "window-button window-close", icon: "close", label: t("Закрыть окно"),
                 action: move |_| shell::later(window.clone(), move |window| request_close(ui, window)) }
         }
     }
@@ -1026,13 +1027,13 @@ pub(super) fn WindowDrag(class: &'static str) -> Element {
     #[cfg(feature = "blitz-ui")]
     {
         let drag = use_native_window_drag(ui, window);
-        return rsx! { div { class, title: "Перетащить окно", onmousedown: drag } };
+        return rsx! { div { class, title: t("Перетащить окно"), onmousedown: drag } };
     }
     #[cfg(not(feature = "blitz-ui"))]
     let maximize = window.clone();
     #[cfg(not(feature = "blitz-ui"))]
     rsx! {
-        div { class, title: "Перетащить окно",
+        div { class, title: t("Перетащить окно"),
             onmousedown: move |event| {
                 if event.trigger_button() == Some(MouseButton::Primary) {
                     event.prevent_default();
@@ -1095,11 +1096,11 @@ pub(super) fn PlayerControls() -> Element {
                 || player.settings.extensions.wave_mode != crate::model::WaveMode::Off));
     let buffering = player.state.status == Playback::Buffering;
     let (play_icon, play_label) = if buffering {
-        ("pause", "Буферизация. Нажмите для паузы")
+        ("pause", t("Буферизация. Нажмите для паузы"))
     } else if running {
-        ("pause", "Пауза")
+        ("pause", t("Пауза"))
     } else {
-        ("play", "Воспроизвести")
+        ("play", t("Воспроизвести"))
     };
     let repeat_icon = if repeat == Repeat::One {
         "repeat-one"
@@ -1108,11 +1109,11 @@ pub(super) fn PlayerControls() -> Element {
     };
     rsx! {
         div { class: "player-controls",
-            IconButton { class: "secondary-transport", icon: "shuffle", label: "Перемешать", active: player.settings.shuffle, action: move |_| ui.update(Player::toggle_shuffle) }
-            IconButton { icon: "previous", label: "Предыдущий трек", disabled: !available || !current, action: move |_| ui.transport(Player::previous) }
+            IconButton { class: "secondary-transport", icon: "shuffle", label: t("Перемешать"), active: player.settings.shuffle, action: move |_| ui.update(Player::toggle_shuffle) }
+            IconButton { icon: "previous", label: t("Предыдущий трек"), disabled: !available || !current, action: move |_| ui.transport(Player::previous) }
             IconButton { class: "play-button", icon: play_icon, label: play_label, busy: buffering, disabled: !available || (!current && !next && !radio), action: move |_| ui.transport(Player::toggle) }
-            IconButton { icon: "next", label: "Следующий трек", disabled: !available || !next, action: move |_| ui.transport(|p| p.next(false)) }
-            IconButton { class: "secondary-transport", icon: repeat_icon, label: "Повтор", active: repeat != Repeat::Off, action: move |_| ui.settings(|s| s.repeat = s.repeat.toggle()) }
+            IconButton { icon: "next", label: t("Следующий трек"), disabled: !available || !next, action: move |_| ui.transport(|p| p.next(false)) }
+            IconButton { class: "secondary-transport", icon: repeat_icon, label: t("Повтор"), active: repeat != Repeat::Off, action: move |_| ui.settings(|s| s.repeat = s.repeat.toggle()) }
         }
     }
 }
@@ -1324,7 +1325,7 @@ fn NowPlaying() -> Element {
     let track = player.settings.queue.current.clone();
     let title = track
         .as_ref()
-        .map_or("Выберите трек", |track| track.title.as_str());
+        .map_or(t("Выберите трек"), |track| track.title.as_str());
     let artist = track.as_ref().map_or("", |track| track.artist.as_str());
     let album = track.as_ref().map_or("", |track| track.album.as_str());
     let catalog = player.has_catalog();
@@ -1332,10 +1333,9 @@ fn NowPlaying() -> Element {
     let edge_progress = !mini && super::themes::edge_progress(player.settings.palette);
     let quality = player.state.format.as_ref().and_then(|format| {
         let quality = format.quality()?;
-        Some(format!(
-            "{quality} · {} бит · {:.1} кГц",
-            format.bits,
-            f64::from(format.sample_rate) / 1000.0
+        Some(tf(
+            "{} · {} бит · {} кГц",
+            &[&quality, &format.bits, &format!("{:.1}", f64::from(format.sample_rate) / 1000.0)],
         ))
     });
     let art = track.as_ref().and_then(|track| track.art.clone());
@@ -1369,7 +1369,7 @@ fn NowPlaying() -> Element {
                 }
                 div { class: "now-subtitle",
                     if let Some(artist_track) = artist_action {
-                        button { class: "artist-link", title: "Открыть артиста — {artist}", onmousedown: stop_window_drag, onclick: move |_| {
+                        button { class: "artist-link", title: tf("Открыть артиста — {}", &[&artist]), onmousedown: stop_window_drag, onclick: move |_| {
                             if mini { shell::later(window.clone(), move |window| toggle_mini(ui, window)); }
                             ui.update(|player| player.open_artist_for(&artist_track));
                         }, "{artist}" }
@@ -1386,7 +1386,7 @@ fn NowPlaying() -> Element {
                 }
             }
             if let Some(track) = actions {
-                ContextMenu { label: "Действия с треком", class: "now-menu",
+                ContextMenu { label: t("Действия с треком"), class: "now-menu",
                     if let Some(quality) = quality { div { class: "menu-note", "{quality}" } }
                     TrackMenu { track }
                 }
@@ -1422,8 +1422,8 @@ pub(super) fn NowProgress() -> Element {
             Slider {
                 min: 0.0, max: duration as f64, step: 100.0, value: position as f64,
                 disabled: !available || !matches!(player.state.status, Playback::Playing | Playback::Paused),
-                label: "Позиция воспроизведения",
-                value_text: format!("{} из {}", time_text(position), time_text(duration)),
+                label: t("Позиция воспроизведения"),
+                value_text: tf("{} из {}", &[&time_text(position), &time_text(duration)]),
                 change: move |position| {
                     let mut state = ui.player;
                     state.write().seek = Some(position);
@@ -1448,12 +1448,12 @@ fn Volume() -> Element {
     let volume = player.effective_volume();
     let icon = if volume == 0.0 { "mute" } else { "volume" };
     let mute_label = if player.muted {
-        "Включить звук"
+        t("Включить звук")
     } else {
-        "Выключить звук"
+        t("Выключить звук")
     };
     rsx! {
-        Popover { icon, label: "Громкость", class: "volume", body: "volume-body",
+        Popover { icon, label: t("Громкость"), class: "volume", body: "volume-body",
                 IconButton {
                     icon,
                     label: mute_label,
@@ -1466,7 +1466,7 @@ fn Volume() -> Element {
                     }
                 }
                 Slider {
-                    min: 0.0, max: 100.0, step: 1.0, value: f64::from(volume), label: "Уровень громкости",
+                    min: 0.0, max: 100.0, step: 1.0, value: f64::from(volume), label: t("Уровень громкости"),
                     change: move |volume| {
                         let mut state = ui.player;
                         state.write().set_volume(volume as f32);
@@ -1493,21 +1493,21 @@ pub(super) fn TrackMenu(
     let favorite = player.favorite_control(&FavoriteTarget::Song(track.clone()));
     let play = queue_index.map_or(TrackAction::Play, TrackAction::Jump);
     let mut options = vec![
-        (play, "Воспроизвести", available),
-        (TrackAction::Next, "Воспроизвести следующим", available),
-        (TrackAction::Queue, "Добавить в очередь", available),
+        (play, t("Воспроизвести"), available),
+        (TrackAction::Next, t("Воспроизвести следующим"), available),
+        (TrackAction::Queue, t("Добавить в очередь"), available),
         (TrackAction::Favorite, favorite.label, favorite.enabled),
     ];
     if catalog {
         if !track.artist.trim().is_empty() {
-            options.push((TrackAction::Artist, "Перейти к артисту", true));
+            options.push((TrackAction::Artist, t("Перейти к артисту"), true));
         }
         if playable && !track.album.is_empty() {
-            options.push((TrackAction::Album, "Перейти к альбому", true));
+            options.push((TrackAction::Album, t("Перейти к альбому"), true));
         }
     }
     if let Some(index) = queue_index {
-        options.push((TrackAction::Remove(index), "Убрать из очереди", true));
+        options.push((TrackAction::Remove(index), t("Убрать из очереди"), true));
     }
     let clip =
         (!track.artist.trim().is_empty() && !track.title.trim().is_empty()).then(|| track.clone());

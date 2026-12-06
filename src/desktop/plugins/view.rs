@@ -3,6 +3,7 @@
 //! or event handlers. Text may hold `{path}` templates, read from the [`super::Scope`] the
 //! package is allowed to see (`{track.title}`, `{playback.progress}`, `{settings.size}`...).
 
+use crate::i18n::{t, tf};
 use serde::{Deserialize, Serialize};
 
 /// The most nodes and the deepest nesting a view may have.
@@ -76,7 +77,7 @@ impl ViewNode {
     fn check_at(&self, depth: usize, count: &mut usize) -> Result<(), String> {
         *count += 1;
         if depth > MAX_DEPTH || *count > MAX_NODES {
-            return Err(format!("вид больше {MAX_NODES} элементов или глубже {MAX_DEPTH} уровней"));
+            return Err(tf("вид больше {} элементов или глубже {} уровней", &[&MAX_NODES, &MAX_DEPTH]));
         }
         let text_ok = |text: &str| text.chars().count() <= MAX_TEXT;
         match self {
@@ -86,18 +87,18 @@ impl ViewNode {
                 }
                 Ok(())
             }
-            Self::Heading { text } | Self::Text { text, .. } if !text_ok(text) => Err(format!("текст длиннее {MAX_TEXT} символов")),
+            Self::Heading { text } | Self::Text { text, .. } if !text_ok(text) => Err(tf("текст длиннее {} символов", &[&MAX_TEXT])),
             Self::Button { label, action, .. } => {
                 if !text_ok(label) || label.trim().is_empty() {
-                    return Err("у кнопки нет подписи".into());
+                    return Err(t("у кнопки нет подписи").into());
                 }
                 if PLAYER_ACTIONS.contains(&action.as_str()) || super::manifest::valid_key(action) {
                     Ok(())
                 } else {
-                    Err(format!("действие «{action}»: ключ из латиницы или {}", PLAYER_ACTIONS.join(", ")))
+                    Err(tf("действие «{}»: ключ из латиницы или {}", &[&action, &PLAYER_ACTIONS.join(", ")]))
                 }
             }
-            Self::Progress { value, label } if !text_ok(value) || !text_ok(label) => Err("слишком длинный progress".into()),
+            Self::Progress { value, label } if !text_ok(value) || !text_ok(label) => Err(t("слишком длинный progress").into()),
             _ => Ok(()),
         }
     }
@@ -152,8 +153,8 @@ fn lookup(scope: &serde_json::Value, path: &str) -> String {
     match value {
         serde_json::Value::String(text) => text.clone(),
         serde_json::Value::Number(number) => number.to_string(),
-        serde_json::Value::Bool(true) => "да".into(),
-        serde_json::Value::Bool(false) => "нет".into(),
+        serde_json::Value::Bool(true) => t("да").into(),
+        serde_json::Value::Bool(false) => t("нет").into(),
         _ => String::new(),
     }
 }

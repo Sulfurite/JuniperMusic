@@ -5,6 +5,7 @@ use super::{
     romanization::has_kana, romanize,
 };
 use crate::{
+    i18n::t,
     catalog::{http_client, limited_body},
     credentials::{self, Service},
     model::Track,
@@ -52,17 +53,17 @@ pub(crate) enum Error {
 impl Error {
     pub(crate) fn message(self) -> &'static str {
         match self {
-            Self::Storage => "Не удалось получить доступ к защищённому хранилищу Windows.",
-            Self::InvalidKey => "Введите публикуемый ключ с префиксом sl_pk_.",
-            Self::NoKey => "Ключ Spicy Lyrics не добавлен.",
-            Self::Rejected => "Spicy Lyrics отклонил ключ. Проверьте его или добавьте новый.",
-            Self::Forbidden => "У ключа нет доступа к текстам Spicy Lyrics.",
-            Self::NativeOrigin => "Разрешите запросы без Origin для ключа в панели Spicy Lyrics.",
-            Self::NotFound => "Для этого трека нет текста в Spicy Lyrics.",
-            Self::RateLimited => "Достигнут лимит Spicy Lyrics. Попробуйте позже.",
-            Self::Unavailable => "Spicy Lyrics временно недоступен. Попробуйте позже.",
-            Self::Network => "Не удалось связаться со Spicy Lyrics.",
-            Self::InvalidResponse => "Spicy Lyrics вернул некорректный ответ.",
+            Self::Storage => t("Не удалось получить доступ к защищённому хранилищу Windows."),
+            Self::InvalidKey => t("Введите публикуемый ключ с префиксом sl_pk_."),
+            Self::NoKey => t("Ключ Spicy Lyrics не добавлен."),
+            Self::Rejected => t("Spicy Lyrics отклонил ключ. Проверьте его или добавьте новый."),
+            Self::Forbidden => t("У ключа нет доступа к текстам Spicy Lyrics."),
+            Self::NativeOrigin => t("Разрешите запросы без Origin для ключа в панели Spicy Lyrics."),
+            Self::NotFound => t("Для этого трека нет текста в Spicy Lyrics."),
+            Self::RateLimited => t("Достигнут лимит Spicy Lyrics. Попробуйте позже."),
+            Self::Unavailable => t("Spicy Lyrics временно недоступен. Попробуйте позже."),
+            Self::Network => t("Не удалось связаться со Spicy Lyrics."),
+            Self::InvalidResponse => t("Spicy Lyrics вернул некорректный ответ."),
         }
     }
 }

@@ -14,6 +14,7 @@ use super::{
     preferences, shell, time_text,
 };
 use crate::{
+    i18n::{t, tf},
     catalog::{ApiError, Collection, Page, TOP_RESULT, ViewQuery},
     engine::{Command, Connection},
     model::Track,
@@ -146,23 +147,23 @@ impl Kind {
 
     fn title(self) -> &'static str {
         match self {
-            Self::Song => "Песни",
-            Self::Artist => "Артисты",
-            Self::Album => "Альбомы",
-            Self::Playlist => "Плейлисты",
-            Self::Video => "Видеоклипы",
-            Self::Station => crate::radio::SEARCH_GROUP,
+            Self::Song => t("Песни"),
+            Self::Artist => t("Артисты"),
+            Self::Album => t("Альбомы"),
+            Self::Playlist => t("Плейлисты"),
+            Self::Video => t("Видеоклипы"),
+            Self::Station => t(crate::radio::SEARCH_GROUP),
         }
     }
 
     fn single(self) -> &'static str {
         match self {
-            Self::Song => "Песня",
-            Self::Artist => "Артист",
-            Self::Album => "Альбом",
-            Self::Playlist => "Плейлист",
-            Self::Video => "Видеоклип",
-            Self::Station => "Радиостанция",
+            Self::Song => t("Песня"),
+            Self::Artist => t("Артист"),
+            Self::Album => t("Альбом"),
+            Self::Playlist => t("Плейлист"),
+            Self::Video => t("Видеоклип"),
+            Self::Station => t("Радиостанция"),
         }
     }
 
@@ -204,10 +205,10 @@ impl Quick {
         match self {
             Self::Page(view) => view.title(),
             Self::Library => View::Library.title(),
-            Self::Radio => "Радио",
-            Self::Toggle(true) => "Пауза",
-            Self::Toggle(false) => "Воспроизвести",
-            Self::Next => "Следующий трек",
+            Self::Radio => t("Радио"),
+            Self::Toggle(true) => t("Пауза"),
+            Self::Toggle(false) => t("Воспроизвести"),
+            Self::Next => t("Следующий трек"),
         }
     }
 
@@ -299,13 +300,13 @@ fn sections(search: &Search, player: &Player) -> Vec<Section> {
     if term.is_empty() {
         let recents = &player.settings.recent_searches;
         sections.push(Section::new(
-            "Недавние запросы",
+            t("Недавние запросы"),
             recents.iter().cloned().map(Entry::Recent).collect(),
         ));
     } else if let Some(Ok(page)) = &search.results {
         let (top, hits) = hits(page, &term);
         sections.push(Section {
-            title: TOP_RESULT,
+            title: t(TOP_RESULT),
             top: true,
             entries: top.into_iter().collect(),
         });
@@ -322,7 +323,7 @@ fn sections(search: &Search, player: &Player) -> Vec<Section> {
         }
     }
     sections.push(Section::new(
-        "Перейти",
+        t("Перейти"),
         Quick::list(player)
             .into_iter()
             .filter(|quick| quick.label().to_lowercase().contains(&term))
@@ -544,7 +545,7 @@ pub(super) fn SearchWindow() -> Element {
     let library = search.read().library;
     rsx! {
         div { class: "search-shade", onclick: move |_| close(ui) }
-        section { class: "search-window", role: "dialog", "aria-modal": "true", "aria-label": "Поиск",
+        section { class: "search-window", role: "dialog", "aria-modal": "true", "aria-label": t("Поиск"),
             onkeydown: move |event| on_key(&event, ui),
             onclick: move |_| if opened() && ui.menu.peek().is_none() { shell::focus(INPUT) },
             // The glass is a layer of its own: a backdrop filter on the window would anchor
@@ -553,9 +554,9 @@ pub(super) fn SearchWindow() -> Element {
             div { class: "search-head",
                 Glyph { name: "search" }
                 div { class: "search-box",
-                    Placeholder { text: "Песни, артисты, альбомы", shown: empty }
+                    Placeholder { text: t("Песни, артисты, альбомы"), shown: empty }
                     input { id: INPUT, r#type: "search", value: "{search.read().query}",
-                        placeholder: "Песни, артисты, альбомы", "aria-label": "Поиск музыки",
+                        placeholder: t("Песни, артисты, альбомы"), "aria-label": t("Поиск музыки"),
                         autocomplete: "off", spellcheck: "false",
                         role: "combobox", "aria-expanded": "true", "aria-controls": LIST,
                         "aria-activedescendant": "search-entry-{search.read().selected}",
@@ -563,16 +564,16 @@ pub(super) fn SearchWindow() -> Element {
                     }
                 }
                 span { class: "search-status", role: "status",
-                    if search.read().loading { Spinner {} span { class: "sr-only", "Ищем…" } }
+                    if search.read().loading { Spinner {} span { class: "sr-only", {t("Ищем…")} } }
                 }
                 if !empty {
-                    IconButton { icon: "close", label: "Очистить", class: "search-clear",
+                    IconButton { icon: "close", label: t("Очистить"), class: "search-clear",
                         action: move |_| search.write().set_query(String::new())
                     }
                 }
             }
             div { class: "search-tabs",
-                for (value, label) in [(false, "Apple Music"), (true, "Медиатека")] {
+                for (value, label) in [(false, "Apple Music"), (true, t("Медиатека"))] {
                     button { key: "{label}", "aria-pressed": (library == value).to_string(),
                         onclick: move |_| search.write().set_library(value), "{label}"
                     }
@@ -580,11 +581,11 @@ pub(super) fn SearchWindow() -> Element {
             }
             Results {}
             div { class: "search-hints", "aria-hidden": "true",
-                span { kbd { "↑" } kbd { "↓" } "Выбрать" }
-                span { kbd { "Enter" } "Открыть" }
-                span { kbd { "Ctrl" } kbd { "Enter" } "Следующим" }
-                span { kbd { "Tab" } "Раздел" }
-                span { kbd { "Esc" } "Закрыть" }
+                span { kbd { "↑" } kbd { "↓" } {t("Выбрать")} }
+                span { kbd { "Enter" } {t("Открыть")} }
+                span { kbd { "Ctrl" } kbd { "Enter" } {t("Следующим")} }
+                span { kbd { "Tab" } {t("Раздел")} }
+                span { kbd { "Esc" } {t("Закрыть")} }
             }
         }
     }
@@ -604,7 +605,7 @@ fn Results() -> Element {
     let pointer = use_hook(|| CopyValue::new(None));
     let mut index = 0;
     rsx! {
-        div { id: LIST, class: "search-list", role: "listbox", "aria-label": "Результаты поиска",
+        div { id: LIST, class: "search-list", role: "listbox", "aria-label": t("Результаты поиска"),
             if searching && !player.has_catalog() {
                 Disconnected {}
             } else if searching {
@@ -619,13 +620,13 @@ fn Results() -> Element {
                                     ViewQuery::Search(search.term().to_owned(), search.library)
                                 };
                                 request(ui, Some(query));
-                            }, "Повторить" }
+                            }, {t("Повторить")} }
                         }
                     },
                     Some(Ok(_)) if !found => rsx! {
                         div { class: "search-message", role: "status",
-                            strong { "Ничего не найдено" }
-                            p { if search.library { "В медиатеке нет совпадений. Попробуйте поиск в Apple Music." } else { "Проверьте запрос или попробуйте другие слова." } }
+                            strong { {t("Ничего не найдено")} }
+                            p { if search.library { {t("В медиатеке нет совпадений. Попробуйте поиск в Apple Music.")} } else { {t("Проверьте запрос или попробуйте другие слова.")} } }
                         }
                     },
                     Some(Ok(_)) => rsx! {},
@@ -646,7 +647,7 @@ fn Results() -> Element {
                                         let mut search = ui.search;
                                         search.write().selected = 0;
                                         ui.settings(|settings| settings.recent_searches.clear());
-                                    }, "Очистить" }
+                                    }, {t("Очистить")} }
                                 }
                             }
                             for (offset, entry) in section.entries.into_iter().enumerate() {
@@ -669,18 +670,18 @@ fn Disconnected() -> Element {
     }
     rsx! {
         div { class: "search-message",
-            strong { "Поиск недоступен" }
+            strong { {t("Поиск недоступен")} }
             p { "{player.connection_message()}" }
             if matches!(player.connection, Connection::SignedOut { embedded_auth: true }) {
                 button { class: "button primary", onclick: move |_| {
                     close(ui);
                     ui.update(preferences::begin_login);
-                }, "Войти в Apple Music" }
+                }, {t("Войти в Apple Music")} }
             } else {
                 button { class: "button primary", onclick: move |_| {
                     close(ui);
                     ui.update(|player| player.navigate(View::Connections));
-                }, "Настройки подключения" }
+                }, {t("Настройки подключения")} }
             }
         }
     }
@@ -741,21 +742,21 @@ fn Row(
             row(
                 simple("history", term.clone()),
                 rsx! {
-                    IconButton { icon: "close", label: "Убрать из недавних", class: "search-more",
+                    IconButton { icon: "close", label: t("Убрать из недавних"), class: "search-more",
                         action: move |_| ui.settings(|settings| settings.recent_searches.retain(|term| *term != forget))
                     }
                 },
             )
         }
         Entry::Quick(quick) => row(simple(quick.icon(), quick.label().to_owned()), rsx! {}),
-        Entry::More(_, total) => row(simple("down", format!("Показать все · {total}")), rsx! {}),
+        Entry::More(_, total) => row(simple("down", tf("Показать все · {}", &[&total])), rsx! {}),
         Entry::Track(track) => {
             let track = track.as_ref().clone();
             row(
                 rsx! { Hit { entry: entry.clone(), top } },
                 rsx! {
                     time { class: "search-time", "{time_text(track.duration)}" }
-                    ContextMenu { scope: menu, label: "Действия с треком", class: "search-more",
+                    ContextMenu { scope: menu, label: t("Действия с треком"), class: "search-more",
                         TrackMenu { track, queue_index: None, library: None }
                     }
                 },
@@ -770,7 +771,7 @@ fn Row(
                 rsx! { Hit { entry: entry.clone(), top } },
                 rsx! {
                     if playable {
-                        IconButton { icon: "play", label: "Воспроизвести", class: "search-play",
+                        IconButton { icon: "play", label: t("Воспроизвести"), class: "search-play",
                             action: move |_| {
                                 let term = ui.search.peek().term().to_owned();
                                 ui.settings(|settings| remember(&mut settings.recent_searches, &term));
@@ -782,7 +783,7 @@ fn Row(
                             }
                         }
                     }
-                    ContextMenu { scope: menu, label: "Действия с подборкой", class: "search-more",
+                    ContextMenu { scope: menu, label: t("Действия с подборкой"), class: "search-more",
                         CollectionMenu { item }
                     }
                 },
@@ -811,7 +812,7 @@ fn Hit(entry: Entry, top: bool) -> Element {
         span { class: "search-copy",
             span { class: "search-name",
                 span { class: "search-title", title: "{entry.title()}", "{entry.title()}" }
-                if explicit { span { class: "explicit-badge", title: "Ненормативный контент", "aria-label": "Ненормативный контент", "E" } }
+                if explicit { span { class: "explicit-badge", title: t("Ненормативный контент"), "aria-label": t("Ненормативный контент"), "E" } }
             }
             span { class: "search-subtitle",
                 if top {

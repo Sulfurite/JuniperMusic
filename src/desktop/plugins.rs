@@ -20,7 +20,10 @@ pub(super) mod ui;
 pub(super) mod view;
 
 use super::player::{Player, View};
-use crate::model::{Playback, PluginState};
+use crate::{
+    i18n::{t, tf},
+    model::{Playback, PluginState},
+};
 use manifest::{Kind, MANIFEST_FILE, Manifest, Permission};
 use serde_json::{Map, Value, json};
 use std::{
@@ -122,12 +125,12 @@ fn storage_folder() -> PathBuf {
 
 fn read_limited(path: &Path, limit: u64) -> Result<Vec<u8>, String> {
     let name = path.file_name().map_or_else(String::new, |name| name.to_string_lossy().into_owned());
-    let metadata = std::fs::metadata(path).map_err(|_| format!("нет файла {name}"))?;
+    let metadata = std::fs::metadata(path).map_err(|_| tf("нет файла {}", &[&name]))?;
     if !metadata.is_file() {
-        return Err(format!("{name} — не файл"));
+        return Err(tf("{} — не файл", &[&name]));
     }
     if metadata.len() > limit {
-        return Err(format!("{name} больше {} КБ", limit / 1024));
+        return Err(tf("{} больше {} КБ", &[&name, &(limit / 1024)]));
     }
     std::fs::read(path).map_err(|error| format!("{name}: {error}"))
 }
@@ -135,12 +138,12 @@ fn read_limited(path: &Path, limit: u64) -> Result<Vec<u8>, String> {
 /// A file the manifest names, which must resolve inside the package even through links.
 fn package_file(root: &Path, relative: &str, limit: u64) -> Result<Vec<u8>, String> {
     if !manifest::valid_path(relative) {
-        return Err(format!("путь «{relative}» ведёт за пределы пакета"));
+        return Err(tf("путь «{}» ведёт за пределы пакета", &[&relative]));
     }
     let path = root.join(relative);
-    let resolved = path.canonicalize().map_err(|_| format!("нет файла {relative}"))?;
+    let resolved = path.canonicalize().map_err(|_| tf("нет файла {}", &[&relative]))?;
     if !resolved.starts_with(root) {
-        return Err(format!("путь «{relative}» ведёт за пределы пакета"));
+        return Err(tf("путь «{}» ведёт за пределы пакета", &[&relative]));
     }
     read_limited(&resolved, limit)
 }
@@ -149,13 +152,13 @@ fn package_file(root: &Path, relative: &str, limit: u64) -> Result<Vec<u8>, Stri
 pub(super) fn load_package(folder: &Path) -> Result<Plugin, String> {
     let root = folder.canonicalize().map_err(|error| error.to_string())?;
     let json = read_limited(&root.join(MANIFEST_FILE), MAX_MANIFEST)?;
-    let json = String::from_utf8(json).map_err(|_| "plugin.json не в UTF-8".to_owned())?;
+    let json = String::from_utf8(json).map_err(|_| t("plugin.json не в UTF-8").to_owned())?;
     let manifest = Manifest::parse(&json)?;
     let mut css = String::new();
     let sheets = manifest.styles.iter().chain(manifest.theme.iter().flat_map(|theme| &theme.css));
     for sheet in sheets {
         let text = package_file(&root, sheet, sandbox::MAX_CSS as u64)?;
-        let text = String::from_utf8(text).map_err(|_| format!("{sheet} не в UTF-8"))?;
+        let text = String::from_utf8(text).map_err(|_| tf("{} не в UTF-8", &[&sheet]))?;
         css.push_str(&sandbox::sanitize_css(&text).map_err(|reason| format!("{sheet}: {reason}"))?);
         css.push('\n');
     }
@@ -163,7 +166,7 @@ pub(super) fn load_package(folder: &Path) -> Result<Plugin, String> {
         Some(file) => {
             let bytes = package_file(&root, file, MAX_PREVIEW)?;
             if !bytes.starts_with(b"\x89PNG\r\n\x1a\n") {
-                return Err(format!("{file} — не PNG"));
+                return Err(tf("{} — не PNG", &[&file]));
             }
             Some(bytes)
         }
@@ -173,7 +176,7 @@ pub(super) fn load_package(folder: &Path) -> Result<Plugin, String> {
         Some(file) => {
             let bytes = package_file(&root, file, MAX_WASM)?;
             if !bytes.starts_with(b"\0asm") {
-                return Err(format!("{file} — не модуль WebAssembly"));
+                return Err(tf("{} — не модуль WebAssembly", &[&file]));
             }
             Some(bytes)
         }
@@ -208,10 +211,10 @@ pub(super) fn scan(folder: &Path) -> (Vec<&'static Plugin>, Vec<Problem>) {
         }
         match load_package(&path) {
             Ok(plugin) if bundled::packages().iter().any(|other| other.manifest.id == plugin.manifest.id) => {
-                problems.push(Problem { folder: name, reason: format!("id «{}» занят встроенным пакетом", plugin.manifest.id) });
+                problems.push(Problem { folder: name, reason: tf("id «{}» занят встроенным пакетом", &[&plugin.manifest.id]) });
             }
             Ok(plugin) if packages.iter().any(|other| other.manifest.id == plugin.manifest.id) => {
-                problems.push(Problem { folder: name, reason: format!("id «{}» уже занят другим пакетом", plugin.manifest.id) });
+                problems.push(Problem { folder: name, reason: tf("id «{}» уже занят другим пакетом", &[&plugin.manifest.id]) });
             }
             Ok(plugin) => {
                 let plugin: &'static Plugin = Box::leak(Box::new(plugin));
@@ -496,10 +499,10 @@ impl Context {
         self.require(Permission::Network)?;
         let url = network::parse_url(&self.plugin.manifest.network, url)?;
         if !self.gesture {
-            return Err("open_url работает только в ответ на нажатие пользователя (action, menu)".into());
+            return Err(t("open_url работает только в ответ на нажатие пользователя (action, menu)").into());
         }
         if self.calls.iter().any(|call| matches!(call, Call::OpenUrl(_))) {
-            return Err("не больше одного адреса за событие".into());
+            return Err(t("не больше одного адреса за событие").into());
         }
         self.calls.push(Call::OpenUrl(url.to_string()));
         Ok(())
@@ -509,7 +512,7 @@ impl Context {
         if self.plugin.allows(permission) {
             Ok(())
         } else {
-            Err(format!("нет разрешения {}", permission.key()))
+            Err(tf("нет разрешения {}", &[&permission.key()]))
         }
     }
 
@@ -524,7 +527,7 @@ impl Context {
         self.require(Permission::Notifications)?;
         let text = text.trim();
         if text.is_empty() {
-            return Err("пустое уведомление".into());
+            return Err(t("пустое уведомление").into());
         }
         self.calls.push(Call::Notify(text.chars().take(120).collect()));
         Ok(())
@@ -532,7 +535,7 @@ impl Context {
 
     pub fn player(&mut self, action: &str) -> Result<(), String> {
         self.require(Permission::PlaybackControl)?;
-        let action = PlayerAction::parse(action).ok_or_else(|| format!("неизвестная команда {action}"))?;
+        let action = PlayerAction::parse(action).ok_or_else(|| tf("неизвестная команда {}", &[&action]))?;
         self.calls.push(Call::Player(action));
         Ok(())
     }
@@ -540,10 +543,10 @@ impl Context {
     pub fn navigate(&mut self, page: &str) -> Result<(), String> {
         self.require(Permission::Navigation)?;
         let view = if page == "plugin" {
-            self.plugin.manifest.contributes.page.as_ref().ok_or("у пакета нет страницы")?;
+            self.plugin.manifest.contributes.page.as_ref().ok_or(t("у пакета нет страницы"))?;
             View::Plugin(self.plugin)
         } else {
-            view_for(page).ok_or_else(|| format!("неизвестная страница {page}"))?
+            view_for(page).ok_or_else(|| tf("неизвестная страница {}", &[&page]))?
         };
         self.calls.push(Call::Navigate(view));
         Ok(())
@@ -551,7 +554,7 @@ impl Context {
 
     /// Replaces the package's page with `view`, or brings back the manifest's with `null`.
     pub fn set_view(&mut self, json: &str) -> Result<(), String> {
-        self.plugin.manifest.contributes.page.as_ref().ok_or("у пакета нет страницы")?;
+        self.plugin.manifest.contributes.page.as_ref().ok_or(t("у пакета нет страницы"))?;
         let view = serde_json::from_str::<Option<ViewNode>>(json).map_err(|error| error.to_string())?;
         if let Some(view) = &view {
             view.check()?;
@@ -568,7 +571,7 @@ impl Context {
     pub fn storage_set(&mut self, key: &str, value: Value) -> Result<(), String> {
         self.require(Permission::Storage)?;
         if !manifest::valid_key(key) {
-            return Err(format!("ключ «{key}»: латиница, цифры, - и _"));
+            return Err(tf("ключ «{}»: латиница, цифры, - и _", &[&key]));
         }
         let previous = if value.is_null() { self.storage.remove(key) } else { self.storage.insert(key.into(), value) };
         if serde_json::to_vec(&self.storage).map_or(usize::MAX, |json| json.len()) > MAX_STORAGE {
@@ -576,7 +579,7 @@ impl Context {
                 Some(previous) => self.storage.insert(key.into(), previous),
                 None => self.storage.remove(key),
             };
-            return Err(format!("данные пакета больше {} КБ", MAX_STORAGE / 1024));
+            return Err(tf("данные пакета больше {} КБ", &[&(MAX_STORAGE / 1024)]));
         }
         self.storage_changed = true;
         Ok(())
@@ -639,7 +642,7 @@ impl Worker {
                         (None, Some(start)) => start().and_then(|started| {
                             running.insert(started).deliver(&event, &mut context)
                         }),
-                        (None, None) => Err("логика не запустилась".into()),
+                        (None, None) => Err(t("логика не запустилась").into()),
                     };
                     let failed = result.is_err();
                     let storage = std::mem::take(&mut context.storage_changed).then(|| context.storage.clone());
@@ -655,7 +658,7 @@ impl Worker {
                     }
                 }
             })
-            .map_err(|error| format!("поток расширения не запустился: {error}"))?;
+            .map_err(|error| tf("поток расширения не запустился: {}", &[&error]))?;
         Ok(Self { events, done, in_flight: 0 })
     }
 }
@@ -900,8 +903,9 @@ impl Host {
             match worker.events.try_send(event) {
                 Ok(()) => worker.in_flight += 1,
                 Err(std::sync::mpsc::TrySendError::Full(_)) => {
-                    if running.log.back().is_none_or(|line| !line.starts_with("очередь событий")) {
-                        running.log.push_back("очередь событий переполнена: расширение не успевает, события пропущены".into());
+                    let overflow = t("очередь событий переполнена: расширение не успевает, события пропущены");
+                    if running.log.back().is_none_or(|line| line != overflow) {
+                        running.log.push_back(overflow.into());
                     }
                 }
                 Err(std::sync::mpsc::TrySendError::Disconnected(_)) => {}
@@ -930,7 +934,7 @@ impl Host {
                     Ok(()) => calls.extend(plugin.into_iter().flat_map(|plugin| done.calls.iter().cloned().map(move |call| (plugin, call)))),
                     Err(error) => {
                         running.worker = None;
-                        running.log.push_back(format!("остановлено: {error}"));
+                        running.log.push_back(tf("остановлено: {}", &[&error]));
                         running.error = Some(error);
                         outcome.structural = true;
                         break;
@@ -941,7 +945,7 @@ impl Host {
         for (plugin, call) in calls {
             outcome.structural = true;
             match call {
-                Call::Notify(text) => player.plugins.notice = Some((format!("{}: {text}", plugin.manifest.name), Instant::now())),
+                Call::Notify(text) => player.plugins.notice = Some((format!("{}: {text}", plugin.manifest.display_name()), Instant::now())),
                 Call::SetView(view) => {
                     if let Some(running) = player.plugins.running.get_mut(plugin.id()) {
                         running.view = view;

@@ -11,6 +11,8 @@
 //! goes to the package's log.
 
 use super::{Context, Logic};
+#[cfg_attr(not(feature = "blitz-ui"), allow(unused_imports))]
+use crate::i18n::{t, tf};
 use serde_json::Value;
 
 /// Instructions (roughly) an event may take: about a few milliseconds of interpretation.
@@ -40,8 +42,8 @@ mod wasm {
 
     fn describe(error: &wasmi::Error) -> String {
         match error.as_trap_code() {
-            Some(wasmi::TrapCode::OutOfFuel) => "превышен лимит вычислений на одно событие".into(),
-            Some(code) => format!("ошибка выполнения: {code}"),
+            Some(wasmi::TrapCode::OutOfFuel) => t("превышен лимит вычислений на одно событие").into(),
+            Some(code) => tf("ошибка выполнения: {}", &[&code]),
             None => error.to_string(),
         }
     }
@@ -52,19 +54,19 @@ mod wasm {
 
     /// The bytes `[ptr, ptr + len)` of the module's memory.
     fn read(caller: &Caller<'_, Data>, ptr: i32, len: i32) -> Result<Vec<u8>, String> {
-        let len = usize::try_from(len).map_err(|_| "отрицательная длина".to_owned())?;
-        let ptr = usize::try_from(ptr).map_err(|_| "отрицательный адрес".to_owned())?;
+        let len = usize::try_from(len).map_err(|_| t("отрицательная длина").to_owned())?;
+        let ptr = usize::try_from(ptr).map_err(|_| t("отрицательный адрес").to_owned())?;
         if len > MAX_ARGUMENT {
-            return Err(format!("аргумент больше {} КБ", MAX_ARGUMENT / 1024));
+            return Err(tf("аргумент больше {} КБ", &[&(MAX_ARGUMENT / 1024)]));
         }
-        let memory = memory_of(caller).ok_or("модуль не экспортирует memory")?;
+        let memory = memory_of(caller).ok_or(t("модуль не экспортирует memory"))?;
         let mut bytes = vec![0; len];
-        memory.read(caller, ptr, &mut bytes).map_err(|_| "адрес за пределами памяти".to_owned())?;
+        memory.read(caller, ptr, &mut bytes).map_err(|_| t("адрес за пределами памяти").to_owned())?;
         Ok(bytes)
     }
 
     fn text(caller: &Caller<'_, Data>, ptr: i32, len: i32) -> Result<String, String> {
-        String::from_utf8(read(caller, ptr, len)?).map_err(|_| "строка не в UTF-8".to_owned())
+        String::from_utf8(read(caller, ptr, len)?).map_err(|_| t("строка не в UTF-8").to_owned())
     }
 
     /// Runs a host call against the event's context: 0 when it succeeds, -1 with the reason
@@ -77,7 +79,7 @@ mod wasm {
             Ok(code) => code,
             Err(reason) => {
                 if let Some(context) = caller.data_mut().context.as_mut() {
-                    context.log(&format!("отказано: {reason}"));
+                    context.log(&tf("отказано: {}", &[&reason]));
                 }
                 -1
             }
@@ -127,7 +129,7 @@ mod wasm {
                 host(&mut caller, |caller| {
                     let key = text(caller, key_ptr, key_len)?;
                     let value = text(caller, value_ptr, value_len)?;
-                    let value = serde_json::from_str::<Value>(&value).map_err(|error| format!("значение не JSON: {error}"))?;
+                    let value = serde_json::from_str::<Value>(&value).map_err(|error| tf("значение не JSON: {}", &[&error]))?;
                     context(caller).storage_set(&key, value).map(|()| 0)
                 })
             },
@@ -141,11 +143,11 @@ mod wasm {
                 host(&mut caller, |caller| {
                     let key = text(caller, key_ptr, key_len)?;
                     let json = serde_json::to_vec(&context(caller).storage_get(&key)?).map_err(|error| error.to_string())?;
-                    let length = i32::try_from(json.len()).map_err(|_| "значение слишком большое".to_owned())?;
+                    let length = i32::try_from(json.len()).map_err(|_| t("значение слишком большое").to_owned())?;
                     if length <= out_cap {
-                        let out = usize::try_from(out_ptr).map_err(|_| "отрицательный адрес".to_owned())?;
-                        let memory = memory_of(caller).ok_or("модуль не экспортирует memory")?;
-                        memory.write(&mut *caller, out, &json).map_err(|_| "адрес за пределами памяти".to_owned())?;
+                        let out = usize::try_from(out_ptr).map_err(|_| t("отрицательный адрес").to_owned())?;
+                        let memory = memory_of(caller).ok_or(t("модуль не экспортирует memory"))?;
+                        memory.write(&mut *caller, out, &json).map_err(|_| t("адрес за пределами памяти").to_owned())?;
                     }
                     Ok(length)
                 })
@@ -161,11 +163,11 @@ mod wasm {
                 host(&mut caller, |caller| {
                     let request = text(caller, req_ptr, req_len)?;
                     let json = context(caller).http(&request)?;
-                    let length = i32::try_from(json.len()).map_err(|_| "ответ слишком большой".to_owned())?;
+                    let length = i32::try_from(json.len()).map_err(|_| t("ответ слишком большой").to_owned())?;
                     if length <= out_cap {
-                        let out = usize::try_from(out_ptr).map_err(|_| "отрицательный адрес".to_owned())?;
-                        let memory = memory_of(caller).ok_or("модуль не экспортирует memory")?;
-                        memory.write(&mut *caller, out, &json).map_err(|_| "адрес за пределами памяти".to_owned())?;
+                        let out = usize::try_from(out_ptr).map_err(|_| t("отрицательный адрес").to_owned())?;
+                        let memory = memory_of(caller).ok_or(t("модуль не экспортирует memory"))?;
+                        memory.write(&mut *caller, out, &json).map_err(|_| t("адрес за пределами памяти").to_owned())?;
                     } else {
                         context(caller).hold_response(request, json);
                     }
@@ -191,7 +193,7 @@ mod wasm {
         config.consume_fuel(true);
         config.set_max_recursion_depth(512);
         let engine = Engine::new(&config);
-        let module = Module::new(&engine, bytes).map_err(|error| format!("модуль не загрузился: {error}"))?;
+        let module = Module::new(&engine, bytes).map_err(|error| tf("модуль не загрузился: {}", &[&error]))?;
         let limits = StoreLimitsBuilder::new().memory_size(MEMORY).memories(1).tables(1).table_elements(10_000).instances(1).build();
         let mut store = Store::new(&engine, Data { limits, context: None });
         store.limiter(|data| &mut data.limits);
@@ -200,24 +202,24 @@ mod wasm {
         link(&mut linker).map_err(|error| error.to_string())?;
         let instance = linker
             .instantiate_and_start(&mut store, &module)
-            .map_err(|error| format!("модуль не запустился: {}", describe(&error)))?;
-        let memory = instance.get_memory(&store, "memory").ok_or("модуль не экспортирует memory")?;
+            .map_err(|error| tf("модуль не запустился: {}", &[&describe(&error)]))?;
+        let memory = instance.get_memory(&store, "memory").ok_or(t("модуль не экспортирует memory"))?;
         let alloc = instance
             .get_typed_func::<i32, i32>(&store, "juniper_alloc")
-            .map_err(|_| "нет экспорта juniper_alloc(i32) -> i32".to_owned())?;
+            .map_err(|_| t("нет экспорта juniper_alloc(i32) -> i32").to_owned())?;
         let event = instance
             .get_typed_func::<(i32, i32), i32>(&store, "juniper_event")
-            .map_err(|_| "нет экспорта juniper_event(i32, i32) -> i32".to_owned())?;
+            .map_err(|_| t("нет экспорта juniper_event(i32, i32) -> i32").to_owned())?;
         Ok(Wasm { store, memory, alloc, event })
     }
 
     impl Wasm {
         fn call(&mut self, event: &[u8]) -> Result<i32, String> {
             self.store.set_fuel(FUEL).map_err(|error| error.to_string())?;
-            let len = i32::try_from(event.len()).map_err(|_| "событие слишком большое".to_owned())?;
+            let len = i32::try_from(event.len()).map_err(|_| t("событие слишком большое").to_owned())?;
             let ptr = self.alloc.call(&mut self.store, len).map_err(|error| describe(&error))?;
-            let offset = usize::try_from(ptr).map_err(|_| "juniper_alloc вернул отрицательный адрес".to_owned())?;
-            self.memory.write(&mut self.store, offset, event).map_err(|_| "juniper_alloc вернул адрес за пределами памяти".to_owned())?;
+            let offset = usize::try_from(ptr).map_err(|_| t("juniper_alloc вернул отрицательный адрес").to_owned())?;
+            self.memory.write(&mut self.store, offset, event).map_err(|_| t("juniper_alloc вернул адрес за пределами памяти").to_owned())?;
             self.event.call(&mut self.store, (ptr, len)).map_err(|error| describe(&error))
         }
     }
@@ -232,7 +234,7 @@ mod wasm {
             *context = self.store.data_mut().context.take().expect("the context stays in the store");
             match result? {
                 0 => Ok(()),
-                code => Err(format!("juniper_event вернул {code}")),
+                code => Err(tf("juniper_event вернул {}", &[&code])),
             }
         }
     }
@@ -246,5 +248,5 @@ pub(super) fn start(bytes: &[u8]) -> Result<Box<dyn Logic>, String> {
 /// The WebView build has no plugin runtime: packages keep their declarative parts.
 #[cfg(not(feature = "blitz-ui"))]
 pub(super) fn start(_bytes: &[u8]) -> Result<Box<dyn Logic>, String> {
-    Err("логика пакетов работает только в основной сборке".into())
+    Err(t("логика пакетов работает только в основной сборке").into())
 }

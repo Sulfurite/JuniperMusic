@@ -1,4 +1,4 @@
-use crate::{core::Tokens, model::Track};
+use crate::{core::Tokens, i18n::{n_, t}, model::Track};
 use reqwest::{Client, Method, Response, StatusCode, Url, header::HeaderValue, redirect};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
@@ -27,25 +27,25 @@ pub enum ApiError {
 impl ApiError {
     pub fn message(self) -> &'static str {
         match self {
-            Self::NoSession => "Подключите аккаунт Apple Music в настройках.",
+            Self::NoSession => t("Подключите аккаунт Apple Music в настройках."),
             Self::Network => {
-                "Apple Music недоступен по сети. Проверьте подключение и повторите запрос."
+                t("Apple Music недоступен по сети. Проверьте подключение и повторите запрос.")
             }
             Self::Authorization => {
-                "Apple Music отклонил авторизацию. Проверьте подписку и переподключите аккаунт."
+                t("Apple Music отклонил авторизацию. Проверьте подписку и переподключите аккаунт.")
             }
             Self::Unavailable => {
-                "Сервис Apple Music временно недоступен или ограничил число запросов."
+                t("Сервис Apple Music временно недоступен или ограничил число запросов.")
             }
-            Self::Invalid => "Apple Music вернул неожиданный ответ.",
+            Self::Invalid => t("Apple Music вернул неожиданный ответ."),
             Self::Region => {
-                "Этот трек недоступен в регионе аккаунта. Apple Music не нашёл эквивалент."
+                t("Этот трек недоступен в регионе аккаунта. Apple Music не нашёл эквивалент.")
             }
             Self::FavoritesPlaylist => {
-                "Плейлист «Избранные песни» не найден. Выберите его в медиатеке."
+                t("Плейлист «Избранные песни» не найден. Выберите его в медиатеке.")
             }
             Self::NotInCatalog => {
-                "Этого нет в каталоге Apple Music, поэтому его нельзя добавить в избранное."
+                t("Этого нет в каталоге Apple Music, поэтому его нельзя добавить в избранное.")
             }
         }
     }
@@ -188,11 +188,11 @@ impl Favorites {
     }
 
     fn groups(&self) -> Vec<Group> {
-        let mut groups = vec![Group { title: "Песни".into(), tracks: self.songs.clone(), collections: Vec::new() }];
+        let mut groups = vec![Group { title: n_("Песни").into(), tracks: self.songs.clone(), collections: Vec::new() }];
         for (kind, title) in [
-            (FavoriteKind::Album, "Альбомы"),
-            (FavoriteKind::Artist, "Артисты"),
-            (FavoriteKind::Playlist, "Плейлисты"),
+            (FavoriteKind::Album, n_("Альбомы")),
+            (FavoriteKind::Artist, n_("Артисты")),
+            (FavoriteKind::Playlist, n_("Плейлисты")),
         ] {
             groups.push(Group {
                 title: title.into(),
@@ -239,12 +239,12 @@ pub enum ArtistSection {
 impl ArtistSection {
     pub fn title(self) -> &'static str {
         match self {
-            Self::TopSongs => "Популярные песни",
-            Self::Albums => "Альбомы",
-            Self::Singles => "Синглы и EP",
-            Self::MusicVideos => "Видеоклипы",
-            Self::AppearsOn => "Участие в релизах",
-            Self::SimilarArtists => "Похожие артисты",
+            Self::TopSongs => n_("Популярные песни"),
+            Self::Albums => n_("Альбомы"),
+            Self::Singles => n_("Синглы и EP"),
+            Self::MusicVideos => n_("Видеоклипы"),
+            Self::AppearsOn => n_("Участие в релизах"),
+            Self::SimilarArtists => n_("Похожие артисты"),
         }
     }
 
@@ -653,26 +653,33 @@ impl Group {
 }
 
 /// Title of the search group with the one result Apple Music puts first.
-pub const TOP_RESULT: &str = "Лучший результат";
+pub const TOP_RESULT: &str = n_("Лучший результат");
+
+// Shelf titles the app names itself. Pages keep them in Russian (they are
+// compared and cached) and translate them when they are shown.
+pub const RECENTLY_PLAYED: &str = n_("Недавно слушали");
+pub const EDITORIAL: &str = n_("Выбор редакции Apple Music");
+pub const LATEST_RELEASE: &str = n_("Последний релиз");
+pub const YOU_MIGHT_LIKE: &str = n_("Вам может понравиться");
+/// «Ещё от <artist>»; see `desktop::pages::shelf_title`.
+pub const MORE_BY: &str = "Ещё от ";
 
 fn search_kinds(library: bool) -> &'static [(&'static str, &'static str)] {
-    if library {
-        &[
-            ("library-songs", "Песни"),
-            ("library-artists", "Артисты"),
-            ("library-albums", "Альбомы"),
-            ("library-playlists", "Плейлисты"),
-        ]
-    } else {
-        &[
-            ("songs", "Песни"),
-            ("artists", "Артисты"),
-            ("albums", "Альбомы"),
-            ("playlists", "Плейлисты"),
-            ("music-videos", "Видеоклипы"),
-            (crate::radio::KIND, crate::radio::SEARCH_GROUP),
-        ]
-    }
+    const LIBRARY: &[(&str, &str)] = &[
+        ("library-songs", n_("Песни")),
+        ("library-artists", n_("Артисты")),
+        ("library-albums", n_("Альбомы")),
+        ("library-playlists", n_("Плейлисты")),
+    ];
+    const CATALOG: &[(&str, &str)] = &[
+        ("songs", n_("Песни")),
+        ("artists", n_("Артисты")),
+        ("albums", n_("Альбомы")),
+        ("playlists", n_("Плейлисты")),
+        ("music-videos", n_("Видеоклипы")),
+        (crate::radio::KIND, crate::radio::SEARCH_GROUP),
+    ];
+    if library { LIBRARY } else { CATALOG }
 }
 
 fn search_groups(mut results: HashMap<String, Envelope>, library: bool, store: &str) -> Vec<Group> {
@@ -882,7 +889,7 @@ impl Catalog {
             ViewQuery::Browse(region) => self.browse(&region).await?,
             ViewQuery::ForYou => self.home().await?,
             ViewQuery::Recent => vec![Group::resources(
-                "Недавно слушали".into(),
+                RECENTLY_PLAYED.into(),
                 self.paged(&["me", "recent", "played"], &[("limit", "10")])
                     .await?,
                 &self.store,
@@ -898,7 +905,7 @@ impl Catalog {
                     Err(error) => return Err(error),
                 };
                 let received = !data.is_empty();
-                let group = Group::resources("Исполнители".into(), data, &self.store);
+                let group = Group::resources(n_("Исполнители").into(), data, &self.store);
                 if received && group.collections.is_empty() {
                     return Err(ApiError::Invalid);
                 }
@@ -1074,7 +1081,7 @@ impl Catalog {
         let (charts, editorial) = tokio::join!(charts, self.editorial(region));
         let mut groups = Vec::new();
         if !editorial.is_empty() {
-            groups.push(Group { title: "Выбор редакции Apple Music".into(), tracks: Vec::new(), collections: editorial });
+            groups.push(Group { title: EDITORIAL.into(), tracks: Vec::new(), collections: editorial });
         }
         let mut charts = match charts {
             Ok(charts) => charts,
@@ -1200,7 +1207,7 @@ impl Catalog {
             self.get::<Envelope>(&["me", "recent", "played"], &[("limit", "10")]),
         );
         let mut groups = recommendations.unwrap_or_default();
-        const RECENT: &str = "Недавно слушали";
+        const RECENT: &str = RECENTLY_PLAYED;
         let mut fallback = None;
         groups.retain_mut(|group| {
             if group.title == RECENT || group.title.eq_ignore_ascii_case("Recently Played") {
@@ -1262,7 +1269,7 @@ impl Catalog {
             let name = response
                 .attributes
                 .title
-                .map_or_else(|| "Рекомендации Apple Music".into(), |title| title.string);
+                .map_or_else(|| n_("Рекомендации Apple Music").into(), |title| title.string);
             groups.push(Group::resources(name, contents.data, &self.store));
         }
         Ok(groups)
@@ -1286,8 +1293,8 @@ impl Catalog {
             self.paged(&["me", "library", "playlists"], &[("limit", "100")]),
         )?;
         Ok(vec![
-            Group::resources("Альбомы".into(), albums, &self.store),
-            Group::resources("Плейлисты".into(), playlists, &self.store),
+            Group::resources(n_("Альбомы").into(), albums, &self.store),
+            Group::resources(n_("Плейлисты").into(), playlists, &self.store),
         ])
     }
 
@@ -1310,7 +1317,7 @@ impl Catalog {
                     resolved = artists.pop().ok_or(ApiError::Invalid)?;
                 } else {
                     return Ok((item.clone(), vec![Group {
-                        title: "Исполнители".into(), tracks: Vec::new(), collections: artists,
+                        title: n_("Исполнители").into(), tracks: Vec::new(), collections: artists,
                     }]));
                 }
             } else {
@@ -1331,7 +1338,7 @@ impl Catalog {
                 let tracks = self.library_tracks(&item.kind, id).await?;
                 Ok((
                     item.clone(),
-                    vec![Group::resources("Треки".into(), tracks, store)],
+                    vec![Group::resources(n_("Треки").into(), tracks, store)],
                 ))
             }
             "library-artists" => {
@@ -1377,7 +1384,7 @@ impl Catalog {
                         ArtistSection::TopSongs.api_view(),
                         ArtistSection::TopSongs.title(),
                     ),
-                    ("latest-release", "Последний релиз"),
+                    ("latest-release", LATEST_RELEASE),
                     (
                         ArtistSection::Albums.api_view(),
                         ArtistSection::Albums.title(),
@@ -1415,7 +1422,7 @@ impl Catalog {
                         ]
                     ),
                 );
-                let mut groups = vec![Group::resources("Треки".into(), tracks?, store)];
+                let mut groups = vec![Group::resources(n_("Треки").into(), tracks?, store)];
                 let mut detail = item.clone();
                 if let Some(mut album) = details
                     .ok()
@@ -1442,7 +1449,7 @@ impl Catalog {
                         }
                     }
                     if let Some(view) = album.views.remove("other-versions") {
-                        groups.push(Group::resources("Другие версии".to_owned(), view.data, store));
+                        groups.push(Group::resources(n_("Другие версии").to_owned(), view.data, store));
                     }
                     if let Some(credit) = detail.artist_credits.first() {
                         let releases_path = ["catalog", store, "artists", &credit.id, "albums"];
@@ -1452,11 +1459,11 @@ impl Catalog {
                         );
                         if let Ok(Ok(response)) = tokio::time::timeout(Duration::from_secs(2), releases).await {
                             let data = response.data.into_iter().filter(|release| release.id != id).collect();
-                            groups.push(Group::resources(format!("Ещё от {}", credit.name), data, store));
+                            groups.push(Group::resources(format!("{MORE_BY}{}", credit.name), data, store));
                         }
                     }
                     if let Some(view) = album.views.remove("related-albums") {
-                        groups.push(Group::resources("Вам может понравиться".to_owned(), view.data, store));
+                        groups.push(Group::resources(YOU_MIGHT_LIKE.to_owned(), view.data, store));
                     }
                 }
                 Ok((detail, groups))
@@ -1470,7 +1477,7 @@ impl Catalog {
                     .await?;
                 Ok((
                     item.clone(),
-                    vec![Group::resources("Треки".into(), tracks, store)],
+                    vec![Group::resources(n_("Треки").into(), tracks, store)],
                 ))
             }
             "music-videos" => {
@@ -1883,7 +1890,7 @@ fn save_snapshot(path: &std::path::Path, page: &Page) -> std::io::Result<()> {
 fn library_song_page(tracks: Vec<Track>) -> Arc<Page> {
     Arc::new(Page {
         groups: vec![Group {
-            title: "Песни".into(),
+            title: n_("Песни").into(),
             tracks,
             collections: Vec::new(),
         }],

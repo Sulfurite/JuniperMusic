@@ -14,6 +14,7 @@ mod preferences;
 
 use super::Ui;
 use crate::{
+    i18n::t,
     lyrics::{Line, Lyrics, LyricsContent, Word},
     model::{LyricsRenderer, LyricsRomanization, Playback},
 };
@@ -407,7 +408,7 @@ pub(super) fn TimedLines(
             button { class: "button lyric-follow", onclick: move |_| {
                 manual_until.set(None);
                 manual_scroll.set(false);
-            }, "К текущей строке" }
+            }, {t("К текущей строке")} }
         }
     }
 }
@@ -813,7 +814,7 @@ fn Interlude(entry: Entry, clock: Clock, options: LineOptions) -> Element {
     if mode.renderer == LyricsRenderer::Bloom {
         let position = frame.position;
         return rsx! {
-            span { class: "lyric-instrumental", "aria-label": "Инструментальный фрагмент",
+            span { class: "lyric-instrumental", "aria-label": t("Инструментальный фрагмент"),
                 for index in 0..3 {
                     {
                         let (scale, y, opacity) = dot(index, position, entry.start, entry.end, options.animate);
@@ -828,7 +829,7 @@ fn Interlude(entry: Entry, clock: Clock, options: LineOptions) -> Element {
     let mut motions = motions.borrow_mut();
     let group = dot_group_scale(frame.position, entry.start, entry.end, mode.animate);
     rsx! {
-        span { class: "lyric-instrumental", "data-renderer": "spring", "aria-label": "Инструментальный фрагмент",
+        span { class: "lyric-instrumental", "data-renderer": "spring", "aria-label": t("Инструментальный фрагмент"),
             style: "transform:scale({group:.4})",
             for (index, cue) in dot_cues(entry.start, entry.end).into_iter().enumerate() {
                 {

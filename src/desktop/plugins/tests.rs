@@ -26,6 +26,11 @@ pub(in crate::desktop) fn fixture_player() -> Option<Player> {
     FIXTURE.take()
 }
 
+/// Makes `player` the one the next `App` on this thread starts with.
+pub(in crate::desktop) fn set_fixture(player: Player) {
+    FIXTURE.set(Some(player));
+}
+
 fn track(id: &str, title: &str) -> Track {
     Track {
         id: id.into(),

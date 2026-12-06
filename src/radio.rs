@@ -8,21 +8,22 @@
 use crate::catalog::Collection;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
+use crate::i18n::{n_, t};
 
 /// `Collection::kind` of a station card.
 pub const KIND: &str = "stations";
 
 /// Group titles of the radio page.
-pub const LIVE_GROUP: &str = "Прямой эфир";
-pub const PERSONAL_GROUP: &str = "Ваша станция";
-pub const RECENT_GROUP: &str = "Недавние станции";
+pub const LIVE_GROUP: &str = n_("Прямой эфир");
+pub const PERSONAL_GROUP: &str = n_("Ваша станция");
+pub const RECENT_GROUP: &str = n_("Недавние станции");
 /// Group title of stations in catalog search results.
-pub const SEARCH_GROUP: &str = "Станции";
+pub const SEARCH_GROUP: &str = n_("Станции");
 
 /// Shown when the connected Native Core reports `"liveRadio": false` (no AAC decoder).
-pub const UNSUPPORTED: &str = "Это ядро не умеет играть радио: эфир Apple Music идёт в AAC, а в Native Core нет декодера AAC. Обновите ядро или установите кодек AAC.";
+pub const UNSUPPORTED: &str = n_("Это ядро не умеет играть радио: эфир Apple Music идёт в AAC, а в Native Core нет декодера AAC. Обновите ядро или установите кодек AAC.");
 /// Shown when a card carries no usable station id.
-pub const INVALID: &str = "Apple Music вернул станцию без идентификатора.";
+pub const INVALID: &str = n_("Apple Music вернул станцию без идентификатора.");
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Station {
@@ -55,7 +56,7 @@ impl Station {
 
     /// The label of the now-playing badge.
     pub fn badge(&self) -> &'static str {
-        if self.live { "В ЭФИРЕ" } else { "Радио" }
+        if self.live { t("В ЭФИРЕ") } else { t("Радио") }
     }
 
     /// Second line under the station name.
@@ -63,9 +64,9 @@ impl Station {
         if !self.provider.is_empty() {
             self.provider.clone()
         } else if self.live {
-            "Радио Apple Music".to_owned()
+            t("Радио Apple Music").to_owned()
         } else {
-            "Станция Apple Music".to_owned()
+            t("Станция Apple Music").to_owned()
         }
     }
 

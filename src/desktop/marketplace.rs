@@ -11,7 +11,10 @@ use super::{
     plugins::{Plugin, features, manifest::Feature},
     preferences::SpicyOptions,
 };
-use crate::model::{ArtistListenersSource, WaveMode};
+use crate::{
+    i18n::{t, tf},
+    model::{ArtistListenersSource, WaveMode},
+};
 use dioxus::prelude::*;
 
 /// Something in the catalogue: a package, bundled with Juniper or installed by the user.
@@ -35,10 +38,10 @@ impl Item {
         let manifest = &self.0.manifest;
         Info {
             key: &manifest.id,
-            name: &manifest.name,
+            name: manifest.display_name(),
             author: &manifest.author,
-            description: &manifest.description,
-            tags: manifest.tags.iter().map(String::as_str).collect(),
+            description: manifest.display_description(),
+            tags: manifest.display_tags().iter().map(String::as_str).collect(),
             updated: manifest.updated.as_deref().and_then(super::plugins::manifest::parse_date).unwrap_or((2000, 1, 1)),
             source: manifest.homepage.as_deref(),
         }
@@ -100,10 +103,17 @@ impl Item {
         if filter.is_empty() {
             return true;
         }
+        // The text of every language, so a search in either one finds the item.
         let info = self.info();
-        [info.name, info.author, info.description]
+        let manifest = &self.0.manifest;
+        [info.name, info.author, info.description, &manifest.name, &manifest.description]
             .into_iter()
             .chain(info.tags.iter().copied())
+            .chain(manifest.tags.iter().map(String::as_str))
+            .chain(manifest.translations.values().flat_map(|text| {
+                text.name.iter().chain(&text.description).chain(text.tags.iter().flatten()).map(String::as_str)
+            }))
+            .chain(self.third_party().then_some(t("сторонний")))
             .chain(self.third_party().then_some("сторонний"))
             .any(|text| text.to_lowercase().contains(filter))
     }
@@ -165,10 +175,7 @@ previews!(
 );
 
 fn date_text((year, month, day): (u16, u8, u8)) -> String {
-    const MONTHS: [&str; 12] = [
-        "янв.", "февр.", "мар.", "апр.", "мая", "июн.", "июл.", "авг.", "сент.", "окт.", "нояб.", "дек.",
-    ];
-    format!("{day} {} {year}", MONTHS[usize::from(month.clamp(1, 12) - 1)])
+    crate::i18n::short_date(day, month, i32::from(year))
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -183,9 +190,9 @@ impl Tab {
 
     fn label(self) -> &'static str {
         match self {
-            Self::Extensions => "Расширения",
-            Self::Themes => "Темы",
-            Self::Installed => "Установленное",
+            Self::Extensions => t("Расширения"),
+            Self::Themes => t("Темы"),
+            Self::Installed => t("Установленное"),
         }
     }
 
@@ -218,9 +225,9 @@ impl Sort {
 
     fn label(self) -> &'static str {
         match self {
-            Self::Updated => "сначала недавно обновлённые",
-            Self::Name => "по названию",
-            Self::Installed => "сначала установленные",
+            Self::Updated => t("сначала недавно обновлённые"),
+            Self::Name => t("по названию"),
+            Self::Installed => t("сначала установленные"),
         }
     }
 }
@@ -268,18 +275,18 @@ pub(super) fn Marketplace() -> Element {
         .collect::<Vec<_>>();
     drop(player);
     let heading = match tab {
-        Tab::Extensions => "Все расширения",
-        Tab::Themes => "Все темы",
-        Tab::Installed => "Установлено сейчас",
+        Tab::Extensions => t("Все расширения"),
+        Tab::Themes => t("Все темы"),
+        Tab::Installed => t("Установлено сейчас"),
     };
     let placeholder = match tab {
-        Tab::Themes => "Искать темы…",
-        Tab::Installed => "Искать установленное…",
-        Tab::Extensions => "Искать расширения…",
+        Tab::Themes => t("Искать темы…"),
+        Tab::Installed => t("Искать установленное…"),
+        Tab::Extensions => t("Искать расширения…"),
     };
     rsx! {
         div { class: "market",
-            div { class: "market-tabs", role: "tablist", "aria-label": "Каталог",
+            div { class: "market-tabs", role: "tablist", "aria-label": t("Каталог"),
                 for item in Tab::ALL {
                     button { key: "{item.key()}", class: "market-tab", role: "tab", "data-tab": item.key(),
                         "aria-selected": (tab == item).to_string(),
@@ -290,8 +297,8 @@ pub(super) fn Marketplace() -> Element {
             }
             div { class: "market-toolbar",
                 div { class: "market-sort",
-                    span { class: "market-sort-label", "Сортировать:" }
-                    Dropdown { label: "Сортировка",
+                    span { class: "market-sort-label", {t("Сортировать:")} }
+                    Dropdown { label: t("Сортировка"),
                         value: sort().key(),
                         change: move |value: String| {
                             if let Some(item) = Sort::ALL.into_iter().find(|item| item.key() == value) {
@@ -314,7 +321,7 @@ pub(super) fn Marketplace() -> Element {
             h3 { class: "market-heading", "{heading}", span { class: "market-count", "{items.len()}" } }
             if items.is_empty() {
                 p { class: "market-empty",
-                    if filter.is_empty() { "Здесь пока ничего нет." } else { "Ничего не нашлось. Попробуйте другое слово." }
+                    if filter.is_empty() { {t("Здесь пока ничего нет.")} } else { {t("Ничего не нашлось. Попробуйте другое слово.")} }
                 }
             } else {
                 div { class: "market-grid",
@@ -338,16 +345,16 @@ fn InstallState(item: Item, installed: bool) -> Element {
     };
     rsx! {
         if installed {
-            span { class: "market-installed", "✓ Установлено" }
+            span { class: "market-installed", {t("✓ Установлено")} }
             if item.removable() {
-                button { class: "button market-remove", "aria-label": "Удалить {name}",
-                    onclick: move |event| set(event, false), "Удалить"
+                button { class: "button market-remove", "aria-label": tf("Удалить {}", &[&name]),
+                    onclick: move |event| set(event, false), {t("Удалить")}
                 }
             }
         } else {
-            button { class: "button primary market-install", "aria-label": "Установить {name}",
+            button { class: "button primary market-install", "aria-label": tf("Установить {}", &[&name]),
                 onclick: move |event| set(event, true),
-                if item.is_theme() { "Применить" } else { "Установить" }
+                if item.is_theme() { {t("Применить")} } else { {t("Установить")} }
             }
         }
     }
@@ -360,7 +367,7 @@ fn Card(item: Item, installed: bool) -> Element {
     rsx! {
         article { class: "market-card", "data-key": info.key, "data-installed": installed.to_string(),
             "data-source": if third_party { "third-party" } else { "built-in" },
-            button { class: "market-open", "aria-label": "{info.name}: подробнее",
+            button { class: "market-open", "aria-label": tf("{}: подробнее", &[&info.name]),
                 onclick: move |_| *OPEN.write() = Some(item),
                 span { class: "market-preview",
                     img { src: preview_url(info.key), alt: "", draggable: "false" }
@@ -368,9 +375,9 @@ fn Card(item: Item, installed: bool) -> Element {
                 strong { class: "market-name", "{info.name}" }
                 span { class: "market-author", "{info.author}" }
                 span { class: "market-description", "{info.description}" }
-                span { class: "market-updated", "Обновлено: {date_text(info.updated)}" }
+                span { class: "market-updated", {tf("Обновлено: {}", &[&date_text(info.updated)])} }
                 span { class: "market-tags",
-                    if third_party { span { class: "market-tag market-third-party", "Сторонний" } }
+                    if third_party { span { class: "market-tag market-third-party", {t("Сторонний")} } }
                     for tag in info.tags.iter().copied() { span { key: "{tag}", class: "market-tag", "{tag}" } }
                 }
             }
@@ -406,7 +413,7 @@ pub(super) fn Detail() -> Element {
             },
             div { class: "modal-title",
                 h2 { "{info.name}" }
-                IconButton { icon: "close", label: "Закрыть", action: move |_| *OPEN.write() = None }
+                IconButton { icon: "close", label: t("Закрыть"), action: move |_| *OPEN.write() = None }
             }
             div { class: "market-detail", "data-key": info.key,
                 div { class: "market-detail-head",
@@ -414,8 +421,8 @@ pub(super) fn Detail() -> Element {
                         img { src: preview_url(info.key), alt: "", draggable: "false" }
                     }
                     div { class: "market-detail-meta",
-                        span { class: "market-author", "Автор: {info.author}" }
-                        span { class: "market-updated", "Обновлено: {date_text(info.updated)}" }
+                        span { class: "market-author", {tf("Автор: {}", &[&info.author])} }
+                        span { class: "market-updated", {tf("Обновлено: {}", &[&date_text(info.updated)])} }
                         span { class: "market-tags",
                             for tag in info.tags.iter().copied() { span { key: "{tag}", class: "market-tag", "{tag}" } }
                         }
@@ -423,20 +430,20 @@ pub(super) fn Detail() -> Element {
                         div { class: "market-footer", InstallState { item, installed } }
                         if let Some(source) = info.source {
                             a { class: "market-source", href: source, target: "_blank", rel: "noreferrer",
-                                "Исходный проект"
+                                {t("Исходный проект")}
                             }
                         }
                     }
                 }
                 div { class: "market-options",
                     FeatureOptions { item, installed, wave_mode, artist_listeners }
-                    if let Some(note) = item.0.manifest.note.as_deref() {
+                    if let Some(note) = item.0.manifest.display_note() {
                         p { class: "market-note", "{note}" }
                     }
                     if item.third_party() || item.0.wasm.is_some() {
                         super::plugins::ui::Details { plugin: item.0, installed }
-                    } else if item.0.manifest.note.is_none() && !has_options(item) {
-                        p { class: "market-note", "Дополнительных настроек нет." }
+                    } else if item.0.manifest.display_note().is_none() && !has_options(item) {
+                        p { class: "market-note", {t("Дополнительных настроек нет.")} }
                     }
                 }
             }
@@ -464,7 +471,7 @@ fn FeatureOptions(
         return rsx! {};
     }
     if !installed {
-        return rsx! { p { class: "market-note", "Настройки появятся, когда расширение установлено." } };
+        return rsx! { p { class: "market-note", {t("Настройки появятся, когда расширение установлено.")} } };
     }
     let has = |feature| item.0.manifest.has(feature);
     rsx! {
@@ -480,14 +487,14 @@ fn FeatureOptions(
         if has(Feature::ArtistStats) {
             div { class: "group-card",
                 super::preferences::SettingRow {
-                    label: "Слушатели за месяц",
-                    hint: "Предстоящие релизы доступны, когда включена Яндекс Музыка.",
+                    label: t("Слушатели за месяц"),
+                    hint: t("Предстоящие релизы доступны, когда включена Яндекс Музыка."),
                     dropdown: true,
                     Dropdown {
-                        label: "Как показывать слушателей",
+                        label: t("Как показывать слушателей"),
                         value: artist_listeners.choice().0,
                         options: ArtistListenersSource::CHOICES.iter()
-                            .map(|&(_, key, label)| DropdownOption::new(key, label)).collect::<Vec<_>>().into(),
+                            .map(|&(_, key, label)| DropdownOption::new(key, t(label))).collect::<Vec<_>>().into(),
                         change: move |value: String| {
                             if let Some((source, _, _)) = ArtistListenersSource::CHOICES.into_iter()
                                 .find(|&(_, key, _)| key == value)
@@ -505,8 +512,8 @@ fn FeatureOptions(
         }
         if has(Feature::SmartQueue) {
             div { class: "group-card",
-                super::preferences::SettingRow { label: "Режим", hint: "Откуда брать музыку после очереди.", dropdown: true,
-                    Dropdown { label: "Режим Smart Wave",
+                super::preferences::SettingRow { label: t("Режим"), hint: t("Откуда брать музыку после очереди."), dropdown: true,
+                    Dropdown { label: t("Режим Smart Wave"),
                         value: match wave_mode { WaveMode::Off => "off", WaveMode::Library => "library", WaveMode::Flow => "flow", WaveMode::Discovery => "discovery" },
                         change: move |value: String| ui.settings(|s| {
                             s.extensions.wave_mode = match value.as_str() {
@@ -514,9 +521,9 @@ fn FeatureOptions(
                             };
                         }),
                         options: [
-                            DropdownOption::new("library", "Медиатека"),
-                            DropdownOption::new("flow", "По вкусу"),
-                            DropdownOption::new("discovery", "Открытия"),
+                            DropdownOption::new("library", t("Медиатека")),
+                            DropdownOption::new("flow", t("По вкусу")),
+                            DropdownOption::new("discovery", t("Открытия")),
                         ].into(),
                     }
                 }

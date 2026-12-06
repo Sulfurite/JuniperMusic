@@ -1,4 +1,5 @@
 use crate::{
+    i18n::{n_, t},
     artist_data::{ArtistInfo, Lookup, Provider},
     catalog::{
         ApiError, ArtistSection, Collection, FavoriteKey, FavoriteTarget, Page, Storefront,
@@ -71,16 +72,16 @@ pub(super) enum View {
 impl View {
     pub(super) fn title(self) -> &'static str {
         match self {
-            Self::Browse => "Обзор",
-            Self::ForYou => "Главная",
-            Self::Library => "Медиатека",
-            Self::Favorites => "Избранное",
-            Self::Queue => "Очередь",
-            Self::Recent => "Недавно слушали",
-            Self::Settings | Self::Connections => "Настройки",
-            Self::Collection => "Подборка",
+            Self::Browse => t("Обзор"),
+            Self::ForYou => t("Главная"),
+            Self::Library => t("Медиатека"),
+            Self::Favorites => t("Избранное"),
+            Self::Queue => t("Очередь"),
+            Self::Recent => t("Недавно слушали"),
+            Self::Settings | Self::Connections => t("Настройки"),
+            Self::Collection => t("Подборка"),
             Self::ArtistSection(section) => section.title(),
-            Self::Plugin(plugin) => plugin.manifest.contributes.page.as_ref().map_or(plugin.manifest.name.as_str(), |page| page.title.as_str()),
+            Self::Plugin(plugin) => plugin.manifest.page_title(),
         }
     }
 }
@@ -90,10 +91,10 @@ impl LibraryTab {
 
     pub(super) fn label(self) -> &'static str {
         match self {
-            Self::Songs => "Песни",
-            Self::Artists => "Артисты",
-            Self::Albums => "Альбомы",
-            Self::Playlists => "Плейлисты",
+            Self::Songs => t("Песни"),
+            Self::Artists => t("Артисты"),
+            Self::Albums => t("Альбомы"),
+            Self::Playlists => t("Плейлисты"),
         }
     }
 
@@ -148,7 +149,7 @@ struct Location {
 }
 
 /// Tooltip of the favorite controls while no Apple Music account is connected.
-pub(super) const FAVORITES_SIGN_IN: &str = "Войдите в Apple Music, чтобы добавлять в избранное";
+pub(super) const FAVORITES_SIGN_IN: &str = n_("Войдите в Apple Music, чтобы добавлять в избранное");
 /// How long a confirmed change outranks an Apple Music index that has not caught up yet.
 const FAVORITE_GRACE: Duration = Duration::from_secs(120);
 
@@ -169,7 +170,7 @@ fn favorite_error(error: ApiError) -> &'static str {
         ApiError::NoSession | ApiError::Authorization | ApiError::NotInCatalog | ApiError::Region => {
             error.message()
         }
-        _ => "Apple Music не сохранил изменение избранного. Состояние восстановлено.",
+        _ => t("Apple Music не сохранил изменение избранного. Состояние восстановлено."),
     }
 }
 
@@ -238,8 +239,9 @@ pub(super) struct Player {
 
 impl Player {
     pub(super) fn from_settings(settings: Settings, file: PathBuf, engine: Option<Engine>) -> Self {
+        crate::i18n::apply(settings.language);
         let connection = if engine.is_some() {
-            Connection::Connecting("Проверяем Native Core…")
+            Connection::Connecting(t("Проверяем Native Core…"))
         } else {
             Connection::Fault(crate::core::CoreError::Pipe)
         };
@@ -497,9 +499,9 @@ impl Player {
                         self.favorite_overrides.insert(key, (wanted, now));
                         self.favorite_overrides.insert(changed, (wanted, now));
                         self.notice(if wanted {
-                            "Добавлено в избранное Apple Music."
+                            t("Добавлено в избранное Apple Music.")
                         } else {
-                            "Удалено из избранного Apple Music."
+                            t("Удалено из избранного Apple Music.")
                         });
                         self.send(Command::FavoriteIds(self.settings.favorites_playlist.clone()));
                         if self.view == View::Favorites {
@@ -533,7 +535,7 @@ impl Player {
                         self.settings.queue.upcoming = tracks;
                         self.next(false);
                     }
-                    Ok(_) => self.notice("Волна не нашла подходящих треков."),
+                    Ok(_) => self.notice(t("Волна не нашла подходящих треков.")),
                     Err(error) => self.notice(error.message()),
                 }
             }
@@ -762,7 +764,7 @@ impl Player {
         };
         self.settings_write = None;
         if !result {
-            self.notice("Не удалось сохранить настройки и очередь.");
+            self.notice(t("Не удалось сохранить настройки и очередь."));
         }
         !result
     }
@@ -773,7 +775,7 @@ impl Player {
             .take()
             .is_some_and(|write| write.recv() != Ok(true));
         if (failed || self.dirty.take().is_some()) && self.settings.save(&self.file).is_err() {
-            self.notice("Не удалось сохранить настройки и очередь.");
+            self.notice(t("Не удалось сохранить настройки и очередь."));
         }
     }
 
@@ -784,7 +786,7 @@ impl Player {
         self.stores.clear();
         self.stores_error = None;
         self.clear_catalog();
-        self.connection = Connection::Connecting("Проверяем Native Core…");
+        self.connection = Connection::Connecting(t("Проверяем Native Core…"));
         self.send(Command::Connect(
             self.settings.core.clone(),
             self.effective_volume(),
@@ -852,7 +854,7 @@ impl Player {
             .collect::<Vec<_>>();
         self.notice = None;
         if tracks.is_empty() {
-            self.notice("В подборке нет доступных треков.");
+            self.notice(t("В подборке нет доступных треков."));
             return;
         }
         match action {
@@ -867,7 +869,7 @@ impl Player {
                 };
                 queue.splice(index..index, tracks);
                 self.changed();
-                self.notice("Треки добавлены в очередь.");
+                self.notice(t("Треки добавлены в очередь."));
             }
         }
     }
@@ -884,7 +886,7 @@ impl Player {
 
     pub(super) fn play(&mut self, track: Track) {
         if !self.playable() {
-            self.notice("Подключите Apple Music в настройках.");
+            self.notice(t("Подключите Apple Music в настройках."));
             return;
         }
         let track = self.settings.queue.start(track);
@@ -932,7 +934,7 @@ impl Player {
 
     pub(super) fn toggle(&mut self) {
         if !self.playable() {
-            self.notice("Подключите Apple Music в настройках.");
+            self.notice(t("Подключите Apple Music в настройках."));
             return;
         }
         let pending_pause = self.video.was_waiting() && self.playback_running();
@@ -1046,12 +1048,12 @@ impl Player {
             TrackAction::Next => {
                 self.settings.queue.upcoming.insert(0, track.clone());
                 self.changed();
-                self.notice("Трек будет следующим в очереди.");
+                self.notice(t("Трек будет следующим в очереди."));
             }
             TrackAction::Queue => {
                 self.settings.queue.upcoming.push(track.clone());
                 self.changed();
-                self.notice("Трек добавлен в очередь.");
+                self.notice(t("Трек добавлен в очередь."));
             }
             TrackAction::Favorite => self.toggle_favorite(FavoriteTarget::Song(track.clone())),
             TrackAction::Artist => self.open_artist_for(track),
@@ -1159,14 +1161,14 @@ impl Player {
         let active = self.has_catalog() && self.is_favorite(target);
         let busy = key.as_ref().is_some_and(|key| self.favorite_pending.contains(key));
         let label = if active {
-            "Убрать из избранного Apple Music"
+            t("Убрать из избранного Apple Music")
         } else {
-            "В избранное Apple Music"
+            t("В избранное Apple Music")
         };
         let tooltip = if !self.has_catalog() {
-            FAVORITES_SIGN_IN
+            t(FAVORITES_SIGN_IN)
         } else if key.is_none() {
-            "Этого нет в каталоге Apple Music, поэтому его нельзя добавить в избранное"
+            t("Этого нет в каталоге Apple Music, поэтому его нельзя добавить в избранное")
         } else {
             label
         };
@@ -1280,13 +1282,13 @@ impl Player {
                 catalog_error: Some(error),
                 ..
             } => error.message(),
-            Connection::Ready { .. } => "Аккаунт Apple Music подключён.",
+            Connection::Ready { .. } => t("Аккаунт Apple Music подключён."),
             Connection::SignedOut { .. } => {
-                "Войдите в Apple Music, чтобы слушать музыку с подпиской."
+                t("Войдите в Apple Music, чтобы слушать музыку с подпиской.")
             }
             Connection::Fault(error) => error.message(),
             Connection::ProtectionFailed => {
-                "Windows не смогла включить EFS для папки сессии. Выберите доступную папку на локальном диске NTFS."
+                t("Windows не смогла включить EFS для папки сессии. Выберите доступную папку на локальном диске NTFS.")
             }
         }
     }

@@ -760,13 +760,13 @@ mod platform {
                 ..Default::default()
             };
             Some([
-                button(PREVIOUS, icons.previous, "Предыдущий", state.can_previous),
+                button(PREVIOUS, icons.previous, crate::i18n::t("Предыдущий"), state.can_previous),
                 if playing {
-                    button(TOGGLE, icons.pause, "Пауза", state.can_toggle)
+                    button(TOGGLE, icons.pause, crate::i18n::t("Пауза"), state.can_toggle)
                 } else {
-                    button(TOGGLE, icons.play, "Воспроизвести", state.can_toggle)
+                    button(TOGGLE, icons.play, crate::i18n::t("Воспроизвести"), state.can_toggle)
                 },
-                button(NEXT, icons.next, "Следующий", state.can_next),
+                button(NEXT, icons.next, crate::i18n::t("Следующий"), state.can_next),
             ])
         }
 

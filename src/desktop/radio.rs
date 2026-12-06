@@ -11,6 +11,7 @@ use super::{
     time_text,
 };
 use crate::{
+    i18n::{n_, t, tf},
     catalog::{Collection, Page},
     engine::{Command, Connection},
     model::{Playback, State},
@@ -23,7 +24,7 @@ impl Player {
     /// Tunes in to `station`; the queue stays as it is and resumes with the next song played.
     pub(super) fn play_station(&mut self, station: Station) {
         if !self.playable() {
-            self.notice("Подключите Apple Music в настройках.");
+            self.notice(t("Подключите Apple Music в настройках."));
             return;
         }
         if !self.radio_supported() {
@@ -75,7 +76,7 @@ impl Player {
 
 /// `Collection::kind` of the radio page.
 const PAGE_KIND: &str = "radio";
-const TITLE: &str = "Радио";
+const TITLE: &str = n_("Радио");
 
 fn page_collection() -> Collection {
     Collection {
@@ -90,6 +91,11 @@ fn is_page(item: &Collection) -> bool {
     item.kind == PAGE_KIND && item.id == PAGE_KIND
 }
 
+/// The name a page shows for a collection: the radio page's own title is translated.
+pub(super) fn collection_title(item: &Collection) -> &str {
+    if is_page(item) { t(TITLE) } else { &item.name }
+}
+
 /// The «Радио» sidebar entry, styled like the other navigation buttons.
 #[component]
 pub(super) fn RadioNav() -> Element {
@@ -99,12 +105,12 @@ pub(super) fn RadioNav() -> Element {
     rsx! {
         button {
             class: "nav-item",
-            title: TITLE,
-            "aria-label": TITLE,
+            title: t(TITLE),
+            "aria-label": t(TITLE),
             "aria-current": if selected { "page" } else { "false" },
             onclick: move |_| ui.update(Player::open_radio),
             Glyph { name: "radio" }
-            span { "{TITLE}" }
+            span { {t(TITLE)} }
         }
     }
 }
@@ -117,10 +123,10 @@ pub(super) fn StationMenu(station: Station) -> Element {
     let can_play = player.playable() && player.radio_supported() && station.playable();
     rsx! {
         if can_play {
-            button { onclick: move |_| ui.update(|p| p.play_station(station.clone())), "Слушать станцию" }
+            button { onclick: move |_| ui.update(|p| p.play_station(station.clone())), {t("Слушать станцию")} }
             hr {}
         }
-        button { onclick: move |_| ui.update(Player::open_radio), "Все радиостанции" }
+        button { onclick: move |_| ui.update(Player::open_radio), {t("Все радиостанции")} }
     }
 }
 
@@ -157,19 +163,19 @@ pub(super) fn RadioPage(page: RadioData) -> Element {
         .collect::<Vec<_>>();
     let empty = live.is_empty() && shelves.is_empty();
     rsx! {
-        h1 { "{TITLE}" }
+        h1 { {t(TITLE)} }
         if !supported {
             div { class: "radio-note", role: "status",
                 Glyph { name: "info" }
-                p { "{radio::UNSUPPORTED}" }
+                p { {t(radio::UNSUPPORTED)} }
             }
         }
         if empty {
-            p { class: "empty", "Apple Music не вернул радиостанции для этого региона." }
+            p { class: "empty", {t("Apple Music не вернул радиостанции для этого региона.")} }
         }
         if !live.is_empty() {
             section { class: "shelf radio-live",
-                h2 { "{radio::LIVE_GROUP}" }
+                h2 { {t(radio::LIVE_GROUP)} }
                 div { class: "featured-grid",
                     for station in live {
                         StationCard { key: "{station.id}", station, featured: true }
@@ -201,9 +207,9 @@ pub(super) fn StationCard(station: Station, #[props(default)] featured: bool) ->
     let subtitle = station.subtitle();
     let editorial = station.notes.clone().filter(|_| featured);
     let (icon, label) = if on_air && player.playback_running() {
-        ("pause", "Поставить радио на паузу")
+        ("pause", t("Поставить радио на паузу"))
     } else {
-        ("play", "Слушать станцию")
+        ("play", t("Слушать станцию"))
     };
     let listen = station.clone();
     let tune = station.clone();
@@ -246,10 +252,10 @@ pub(super) fn StationNowPlaying(station: Station) -> Element {
     let player = ui.player.peek();
     let mini = player.settings.mini;
     let line = match player.state.status {
-        Playback::Buffering => "Подключаемся к эфиру…".to_owned(),
-        Playback::Paused => format!("{} · пауза", station.subtitle()),
-        Playback::Error => "Станция недоступна".to_owned(),
-        Playback::Idle | Playback::Ended => format!("{} · остановлено", station.subtitle()),
+        Playback::Buffering => t("Подключаемся к эфиру…").to_owned(),
+        Playback::Paused => tf("{} · пауза", &[&station.subtitle()]),
+        Playback::Error => t("Станция недоступна").to_owned(),
+        Playback::Idle | Playback::Ended => tf("{} · остановлено", &[&station.subtitle()]),
         Playback::Playing => station.subtitle(),
     };
     // A live broadcast has no length; song-sequence stations may report the current song's.
@@ -275,7 +281,7 @@ pub(super) fn StationNowPlaying(station: Station) -> Element {
                     }
                     Slider {
                         min: 0.0, max: duration as f64, step: 100.0, value: position as f64,
-                        disabled: true, label: "Позиция в песне станции",
+                        disabled: true, label: t("Позиция в песне станции"),
                         change: move |_| {},
                     }
                 }

@@ -14,6 +14,7 @@ use super::{
     preferences::{SettingRow, Switch},
 };
 use crate::{
+    i18n::{n_, t, tn},
     catalog::Catalog,
     engine::Command,
     model::{
@@ -68,10 +69,10 @@ impl AlbumKind {
     /// Upstream upper-cases the badge with CSS; Blitz draws the text as given.
     fn badge(self) -> &'static str {
         match self {
-            Self::Album => "АЛЬБОМ",
-            Self::Single => "СИНГЛ",
+            Self::Album => t("АЛЬБОМ"),
+            Self::Single => t("СИНГЛ"),
             Self::Ep => "EP",
-            Self::Compilation => "СБОРНИК",
+            Self::Compilation => t("СБОРНИК"),
         }
     }
 }
@@ -150,7 +151,7 @@ fn oldest<'a>(dates: impl IntoIterator<Item = &'a str>) -> Option<&'a str> {
 
 fn format_date(day: Option<Day>, format: ReleaseDateFormat) -> String {
     let Some(day) = day else {
-        return "Дата неизвестна".into();
+        return t("Дата неизвестна").into();
     };
     let (year, month, date) = (day.year, day.month(), day.day());
     match format {
@@ -160,13 +161,13 @@ fn format_date(day: Option<Day>, format: ReleaseDateFormat) -> String {
     }
 }
 
-/// «г.» for 1, 21, 2–4…, «л.» (лет) for 5–20, 25…
-fn years_unit(years: i32) -> &'static str {
-    match (years % 10, years % 100) {
-        (_, 11..=14) => "л.",
-        (1..=4, _) => "г.",
-        _ => "л.",
-    }
+/// «1 г.», «5 л.», «21 г.» (год / лет).
+fn years_text(years: i32) -> String {
+    tn(years.unsigned_abs().into(), "{n} г.|{n} г.|{n} л.")
+}
+
+fn months_text(months: i32) -> String {
+    tn(months.unsigned_abs().into(), "{n} мес.")
 }
 
 /// Upstream's `computeAgeString` (`1y 6m`, `2y`, `0m`) in Russian; nothing for a future date.
@@ -182,9 +183,9 @@ fn age(day: Day, today: time::Date) -> Option<String> {
     }
     match years {
         ..0 => None,
-        0 => Some(format!("{months} мес.")),
-        _ if months > 0 => Some(format!("{years} {} {months} мес.", years_unit(years))),
-        _ => Some(format!("{years} {}", years_unit(years))),
+        0 => Some(months_text(months)),
+        _ if months > 0 => Some(format!("{} {}", years_text(years), months_text(months))),
+        _ => Some(years_text(years)),
     }
 }
 
@@ -498,50 +499,50 @@ trait Choice: Copy + PartialEq + 'static {
 }
 
 macro_rules! choices {
-    ($kind:ty { $($variant:ident => $key:literal, $label:literal;)* }) => {
+    ($kind:ty { $($variant:ident => $key:literal, $label:expr;)* }) => {
         impl Choice for $kind {
             const ALL: &'static [Self] = &[$(<$kind>::$variant),*];
             fn key(self) -> &'static str { match self { $(<$kind>::$variant => $key),* } }
-            fn label(self) -> &'static str { match self { $(<$kind>::$variant => $label),* } }
+            fn label(self) -> &'static str { t(match self { $(<$kind>::$variant => $label),* }) }
         }
     };
 }
 
 choices!(ReleaseDatePosition {
-    SongName => "song", "Название трека";
-    Artist => "artist", "Артист";
-    Pill => "pill", "Плавающая капсула";
+    SongName => "song", n_("Название трека");
+    Artist => "artist", n_("Артист");
+    Pill => "pill", n_("Плавающая капсула");
 });
 choices!(ReleaseDateFormat {
-    DayMonthYear => "dmy", "ДД-ММ-ГГГГ";
-    MonthDayYear => "mdy", "ММ-ДД-ГГГГ";
-    YearMonthDay => "ymd", "ГГГГ-ММ-ДД";
+    DayMonthYear => "dmy", n_("ДД-ММ-ГГГГ");
+    MonthDayYear => "mdy", n_("ММ-ДД-ГГГГ");
+    YearMonthDay => "ymd", n_("ГГГГ-ММ-ДД");
 });
 choices!(ReleaseDateSeparator {
-    Dot => "dot", "Точка (•)";
-    Dash => "dash", "Тире (-)";
-    Off => "none", "Нет";
+    Dot => "dot", n_("Точка (•)");
+    Dash => "dash", n_("Тире (-)");
+    Off => "none", n_("Нет");
 });
 choices!(ReleaseDateColor {
-    Default => "default", "По умолчанию";
-    Text => "text", "Цвет текста";
-    Subtext => "subtext", "Второстепенный текст";
-    Accent => "accent", "Акцент";
-    AccentText => "accent-text", "Активный акцент";
-    White => "white", "Белый";
-    Green => "green", "Зелёный";
-    Blue => "blue", "Голубой";
-    Red => "red", "Красный";
+    Default => "default", n_("По умолчанию");
+    Text => "text", n_("Цвет текста");
+    Subtext => "subtext", n_("Второстепенный текст");
+    Accent => "accent", n_("Акцент");
+    AccentText => "accent-text", n_("Активный акцент");
+    White => "white", n_("Белый");
+    Green => "green", n_("Зелёный");
+    Blue => "blue", n_("Голубой");
+    Red => "red", n_("Красный");
 });
 choices!(ReleaseDateSize {
-    Small => "small", "Мелкий";
-    Default => "default", "Обычный";
-    Large => "large", "Крупный";
+    Small => "small", n_("Мелкий");
+    Default => "default", n_("Обычный");
+    Large => "large", n_("Крупный");
 });
 choices!(ReleaseDateWeight {
-    Normal => "400", "Обычный";
-    SemiBold => "600", "Полужирный";
-    Black => "900", "Очень жирный";
+    Normal => "400", n_("Обычный");
+    SemiBold => "600", n_("Полужирный");
+    Black => "900", n_("Очень жирный");
 });
 
 fn color(color: ReleaseDateColor) -> Option<&'static str> {
@@ -643,7 +644,7 @@ pub(super) fn ReleaseDate(placement: Placement) -> Element {
             if live {
                 button { class: "release-date-link", style: link_style.clone(),
                     "data-anniversary": text.anniversary.then_some("true"),
-                    title: "Настройки Beautiful Release Date",
+                    title: t("Настройки Beautiful Release Date"),
                     onmousedown: stop_window_drag,
                     onclick: move |event| {
                         event.stop_propagation();
@@ -660,7 +661,7 @@ pub(super) fn ReleaseDate(placement: Placement) -> Element {
             }
             if let Some(age) = &text.age { span { class: "release-date-age", "({age})" } }
             if let Some(badge) = text.badge { span { class: "release-date-badge", "{badge}" } }
-            if text.explicit { span { class: "release-date-explicit", title: "Ненормативная лексика", "E" } }
+            if text.explicit { span { class: "release-date-explicit", title: t("Ненормативная лексика"), "E" } }
             if let Some(label) = &text.label {
                 span { class: "release-date-label",
                     svg { class: "release-date-icon", view_box: "0 0 24 24", "aria-hidden": "true",
@@ -671,13 +672,13 @@ pub(super) fn ReleaseDate(placement: Placement) -> Element {
                 }
             }
             if refresh && live {
-                button { class: "release-date-refresh", title: "Обновить дату и данные трека",
-                    "aria-label": "Обновить дату релиза",
+                button { class: "release-date-refresh", title: t("Обновить дату и данные трека"),
+                    "aria-label": t("Обновить дату релиза"),
                     onmousedown: stop_window_drag,
                     onclick: move |event| {
                         event.stop_propagation();
                         forget(&id);
-                        ui.update(|p| p.notice("Обновляем данные трека…"));
+                        ui.update(|p| p.notice(t("Обновляем данные трека…")));
                     },
                     svg { class: "release-date-icon", view_box: "0 0 24 24", "aria-hidden": "true",
                         path { d: REFRESH_ICON, fill: "currentColor" }
@@ -739,9 +740,9 @@ impl Tab {
 
     fn label(self) -> &'static str {
         match self {
-            Self::Layout => "Расположение",
-            Self::Style => "Стиль",
-            Self::Data => "Данные",
+            Self::Layout => t("Расположение"),
+            Self::Style => t("Стиль"),
+            Self::Data => t("Данные"),
         }
     }
 }
@@ -755,8 +756,8 @@ pub(super) fn Options() -> Element {
     let mut tab = use_signal(|| Tab::Layout);
     rsx! {
         div { class: "release-date-options",
-            div { class: "release-date-preview", "aria-label": "Предпросмотр", ReleaseDate { placement: Placement::Preview } }
-            div { class: "release-date-tabs", role: "tablist", "aria-label": "Разделы настроек даты релиза",
+            div { class: "release-date-preview", "aria-label": t("Предпросмотр"), ReleaseDate { placement: Placement::Preview } }
+            div { class: "release-date-tabs", role: "tablist", "aria-label": t("Разделы настроек даты релиза"),
                 for item in Tab::ALL {
                     button { key: "{item.label()}", class: "release-date-tab", role: "tab",
                         "aria-selected": (tab() == item).to_string(),
@@ -768,23 +769,23 @@ pub(super) fn Options() -> Element {
             div { class: "release-date-tab-body", role: "tabpanel",
                 match tab() {
                     Tab::Layout => rsx! {
-                        {choice(ui, "Расположение", options.position, |o, v| o.position = v)}
-                        {choice(ui, "Формат даты", options.format, |o, v| o.format = v)}
-                        {choice(ui, "Разделитель", options.separator, |o, v| o.separator = v)}
-                        {toggle(ui, "Кнопка обновления", options.refresh_button, |o, v| o.refresh_button = v)}
-                        {toggle(ui, "Дата в полноэкранном Spicy Lyrics", options.lyrics_fullscreen, |o, v| o.lyrics_fullscreen = v)}
+                        {choice(ui, t("Расположение"), options.position, |o, v| o.position = v)}
+                        {choice(ui, t("Формат даты"), options.format, |o, v| o.format = v)}
+                        {choice(ui, t("Разделитель"), options.separator, |o, v| o.separator = v)}
+                        {toggle(ui, t("Кнопка обновления"), options.refresh_button, |o, v| o.refresh_button = v)}
+                        {toggle(ui, t("Дата в полноэкранном Spicy Lyrics"), options.lyrics_fullscreen, |o, v| o.lyrics_fullscreen = v)}
                     },
                     Tab::Style => rsx! {
-                        {choice(ui, "Цвет даты", options.color, |o, v| o.color = v)}
-                        {choice(ui, "Размер шрифта", options.size, |o, v| o.size = v)}
-                        {choice(ui, "Насыщенность шрифта", options.weight, |o, v| o.weight = v)}
+                        {choice(ui, t("Цвет даты"), options.color, |o, v| o.color = v)}
+                        {choice(ui, t("Размер шрифта"), options.size, |o, v| o.size = v)}
+                        {choice(ui, t("Насыщенность шрифта"), options.weight, |o, v| o.weight = v)}
                     },
                     Tab::Data => rsx! {
-                        {toggle(ui, "Знак «E» для откровенных треков", options.explicit_badge, |o, v| o.explicit_badge = v)}
-                        {toggle(ui, "Время с выхода", options.age, |o, v| o.age = v)}
-                        {toggle(ui, "Лейбл", options.label, |o, v| o.label = v)}
-                        {toggle(ui, "Тип релиза", options.album_badge, |o, v| o.album_badge = v)}
-                        {toggle(ui, "Подсветка годовщины", options.anniversary, |o, v| o.anniversary = v)}
+                        {toggle(ui, t("Знак «E» для откровенных треков"), options.explicit_badge, |o, v| o.explicit_badge = v)}
+                        {toggle(ui, t("Время с выхода"), options.age, |o, v| o.age = v)}
+                        {toggle(ui, t("Лейбл"), options.label, |o, v| o.label = v)}
+                        {toggle(ui, t("Тип релиза"), options.album_badge, |o, v| o.album_badge = v)}
+                        {toggle(ui, t("Подсветка годовщины"), options.anniversary, |o, v| o.anniversary = v)}
                     },
                 }
             }

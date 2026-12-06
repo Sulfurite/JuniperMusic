@@ -4,6 +4,7 @@
 //! the services of [`super::manifest::Feature`], theme schemes and stylesheets.
 
 use super::{Plugin, manifest::Manifest, sandbox};
+use crate::i18n::tf;
 use std::{path::PathBuf, sync::OnceLock};
 
 /// One bundled package: its folder name, `plugin.json`, the stylesheets it names, and the
@@ -62,14 +63,14 @@ fn load(bundle: &Bundle) -> Result<Plugin, String> {
     let mut css = String::new();
     let sheets = manifest.styles.iter().chain(manifest.theme.iter().flat_map(|theme| &theme.css));
     for sheet in sheets {
-        let (_, text) = bundle.files.iter().find(|(name, _)| name == sheet).ok_or_else(|| format!("нет файла {sheet}"))?;
+        let (_, text) = bundle.files.iter().find(|(name, _)| name == sheet).ok_or_else(|| tf("нет файла {}", &[&sheet]))?;
         css.push_str(&sandbox::sanitize_css(text).map_err(|reason| format!("{sheet}: {reason}"))?);
         css.push('\n');
     }
     let wasm = match (&manifest.main, bundle.main) {
         (Some(file), Some((name, bytes))) if file == name && bytes.starts_with(b"\0asm") => Some(bytes.to_vec()),
         (None, None) => None,
-        _ => return Err(format!("{}: main не совпадает с модулем пакета", manifest.id)),
+        _ => return Err(tf("{}: main не совпадает с модулем пакета", &[&manifest.id])),
     };
     Ok(Plugin { manifest, folder: PathBuf::new(), css, preview: None, wasm, bundled: true })
 }

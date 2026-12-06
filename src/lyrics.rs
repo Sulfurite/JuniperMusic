@@ -1,4 +1,5 @@
 use crate::{
+    i18n::t,
     catalog::{Catalog, http_client, limited_body},
     model::Track,
 };
@@ -84,7 +85,7 @@ impl Provider {
             Self::Lrclib => "LRCLIB",
             Self::SpicyCommunity => "Spicy Lyrics",
             Self::Spotify => "Spotify",
-            Self::Unknown => "Неизвестный источник",
+            Self::Unknown => t("Неизвестный источник"),
         }
     }
 }
@@ -159,9 +160,9 @@ pub enum LyricsError {
 impl LyricsError {
     pub fn label(self) -> &'static str {
         match self {
-            Self::Missing => "Для этой версии трека текст пока не найден.",
-            Self::Network => "Не удалось связаться с сервисом текстов.",
-            Self::Invalid => "Сервис текстов вернул неожиданный ответ.",
+            Self::Missing => t("Для этой версии трека текст пока не найден."),
+            Self::Network => t("Не удалось связаться с сервисом текстов."),
+            Self::Invalid => t("Сервис текстов вернул неожиданный ответ."),
         }
     }
 }

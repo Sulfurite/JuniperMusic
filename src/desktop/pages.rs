@@ -13,6 +13,7 @@ use super::{
 };
 use crate::{
     artist_data::Provider,
+    i18n::{t, tf, tn, tnf, tr},
     catalog::{ArtistSection, Collection, FavoriteKey, FavoriteTarget, Group, Page, public_music_url},
     engine::Connection,
     lyrics::LyricsContent,
@@ -47,12 +48,12 @@ pub(super) fn Content() -> Element {
                     .map_or("", |item| item.id.as_str())
             )
         }
-        (_, View::Connections) => "Подключения".to_owned(),
+        (_, View::Connections) => t("Подключения").to_owned(),
         _ => view.title().to_owned(),
     };
     let artist = !split_artist && view == View::Collection && collection.is_some_and(is_artist);
     let title = if view == View::Collection {
-        collection.map_or(view.title(), |item| &item.name)
+        collection.map_or(view.title(), super::radio::collection_title)
     } else {
         view.title()
     };
@@ -76,7 +77,7 @@ pub(super) fn Content() -> Element {
                 if let Some(tab) = active_tab {
                     div { class: "library-heading",
                         h1 { "{tab.label()}" }
-                        div { class: "tabs", "aria-label": "Разделы медиатеки",
+                        div { class: "tabs", "aria-label": t("Разделы медиатеки"),
                             for candidate in LibraryTab::ALL {
                                 button { key: "{candidate.label()}", "aria-pressed": (tab == candidate).to_string(),
                                     onclick: move |_| ui.update(|p| p.select_library_tab(candidate)), "{candidate.label()}"
@@ -98,7 +99,7 @@ pub(super) fn Content() -> Element {
                 } else if let Some(Err(error)) = page {
                     div { class: "empty", role: "status",
                         p { "{error.message()}" }
-                        button { class: "button", onclick: move |_| ui.update(Player::refresh), "Повторить" }
+                        button { class: "button", onclick: move |_| ui.update(Player::refresh), {t("Повторить")} }
                     }
                 } else if !player.has_catalog() && !matches!(player.connection, Connection::Connecting(_)) {
                     if view == View::Recent && player.settings.queue.recent().next().is_some() {
@@ -107,9 +108,9 @@ pub(super) fn Content() -> Element {
                         div { class: "empty",
                             p { "{player.connection_message()}" }
                             if matches!(player.connection, Connection::SignedOut { embedded_auth: true }) {
-                                button { class: "button primary", onclick: move |_| ui.update(super::preferences::begin_login), "Войти в Apple Music" }
+                                button { class: "button primary", onclick: move |_| ui.update(super::preferences::begin_login), {t("Войти в Apple Music")} }
                             } else {
-                                button { class: "button primary", onclick: move |_| ui.update(|p| p.navigate(View::Connections)), "Настройки подключения" }
+                                button { class: "button primary", onclick: move |_| ui.update(|p| p.navigate(View::Connections)), {t("Настройки подключения")} }
                             }
                         }
                     }
@@ -117,7 +118,7 @@ pub(super) fn Content() -> Element {
                     if view == View::Collection { h1 { "{title}" } }
                     Loading { label: match player.connection {
                         Connection::Connecting(message) => message,
-                        _ => "Загружаем музыку…",
+                        _ => t("Загружаем музыку…"),
                     } }
                 }
             }
@@ -143,7 +144,7 @@ fn ArtistListRow(item: Collection, selected: bool) -> Element {
                 Cover { art: item.art.clone(), pixels: 96 }
                 span { "{item.name}" }
             }
-            ContextMenu { label: "Действия с артистом", scope: menu,
+            ContextMenu { label: t("Действия с артистом"), scope: menu,
                 CollectionMenu { item: item.clone() }
             }
         }
@@ -165,16 +166,16 @@ fn ArtistBrowser() -> Element {
         .flatten();
     rsx! {
         div { class: "artist-browser",
-            nav { class: "artist-list", "aria-label": "Артисты медиатеки",
+            nav { class: "artist-list", "aria-label": t("Артисты медиатеки"),
                 for item in artists {
                     ArtistListRow { key: "{item.id}", item: item.clone(), selected: selected.is_some_and(|current| current.id == item.id) }
                 }
             }
-            section { class: "artist-preview", "aria-label": "Альбомы артиста",
+            section { class: "artist-preview", "aria-label": t("Альбомы артиста"),
                 if let Some(item) = selected {
                     div { class: "artist-preview-heading",
                         h2 { "{item.name}" }
-                        ContextMenu { label: "Действия с артистом",
+                        ContextMenu { label: t("Действия с артистом"),
                             CollectionMenu { item: item.clone() }
                         }
                     }
@@ -186,17 +187,17 @@ fn ArtistBrowser() -> Element {
                                 }
                             }
                         },
-                        Some(Ok(_)) => rsx! { p { class: "empty", "У этого артиста пока нет альбомов в медиатеке." } },
+                        Some(Ok(_)) => rsx! { p { class: "empty", {t("У этого артиста пока нет альбомов в медиатеке.")} } },
                         Some(Err(error)) => rsx! {
                             p { class: "empty", "{error.message()}" }
-                            button { class: "button", onclick: move |_| ui.update(Player::refresh), "Повторить" }
+                            button { class: "button", onclick: move |_| ui.update(Player::refresh), {t("Повторить")} }
                         },
-                        None => rsx! { Loading { label: "Загружаем альбомы…" } },
+                        None => rsx! { Loading { label: t("Загружаем альбомы…") } },
                     }
                 } else if player.library_artists.as_ref().is_some_and(|page| page.empty()) {
-                    p { class: "empty", "В медиатеке пока нет артистов." }
+                    p { class: "empty", {t("В медиатеке пока нет артистов.")} }
                 } else {
-                    p { class: "empty", "Выберите артиста, чтобы открыть его альбомы." }
+                    p { class: "empty", {t("Выберите артиста, чтобы открыть его альбомы.")} }
                 }
             }
         }
@@ -241,7 +242,7 @@ fn PageBody(page: VisiblePage, view: View, tab: LibraryTab) -> Element {
     let picks = if view == View::ForYou {
         page.groups
             .iter()
-            .filter(|group| group.title != View::Recent.title())
+            .filter(|group| group.title != crate::catalog::RECENTLY_PLAYED)
             .filter_map(|group| group.collections.iter().find(|item| item.art.is_some()))
             .take(4)
             .cloned()
@@ -249,7 +250,7 @@ fn PageBody(page: VisiblePage, view: View, tab: LibraryTab) -> Element {
     } else if view == View::Browse {
         page.groups
             .iter()
-            .filter(|group| group.title == "Выбор редакции Apple Music")
+            .filter(|group| group.title == crate::catalog::EDITORIAL)
             .flat_map(|group| &group.collections)
             .filter(|item| item.art.is_some())
             .take(2)
@@ -277,7 +278,7 @@ fn PageBody(page: VisiblePage, view: View, tab: LibraryTab) -> Element {
         _ => None,
     };
     let top = ArtistSection::TopSongs.title();
-    let latest = "Последний релиз";
+    let latest = crate::catalog::LATEST_RELEASE;
     let groups = page.groups.iter().enumerate().filter(|(index, group)| {
         library_group.is_none_or(|selected| *index == selected)
             && (artist.is_none() || (group.title != top && group.title != latest))
@@ -307,9 +308,9 @@ fn PageBody(page: VisiblePage, view: View, tab: LibraryTab) -> Element {
                     }
                 }
             } else if let Some(item) = data.filter(|item| item.kind == "artist-of-song") {
-                h1 { "Исполнители песни" }
+                h1 { {t("Исполнители песни")} }
                 p { class: "subtle", "{item.name}" }
-                if page.empty() { p { class: "empty", "В каталоге Apple Music не удалось найти исполнителя этой песни." } }
+                if page.empty() { p { class: "empty", {t("В каталоге Apple Music не удалось найти исполнителя этой песни.")} } }
             } else if let Some(item) = data.filter(|item| item.kind == "music-videos").cloned() {
                 super::video::MusicVideo { item }
             } else if let Some(item) = data.cloned() {
@@ -318,7 +319,7 @@ fn PageBody(page: VisiblePage, view: View, tab: LibraryTab) -> Element {
         }
         if !picks.is_empty() {
             section { class: "shelf",
-                h2 { if view == View::ForYou { "Для вас" } else { "Выбор редакции" } }
+                h2 { if view == View::ForYou { {t("Для вас")} } else { {t("Выбор редакции")} } }
                 div { class: if view == View::ForYou { "featured-grid" } else { "discover-grid" },
                     for (index, item) in picks.iter().cloned().enumerate() {
                         Card { key: "{index}-{item.id}", item, featured: true, animated: animation && Some(index) == motion_index }
@@ -327,12 +328,12 @@ fn PageBody(page: VisiblePage, view: View, tab: LibraryTab) -> Element {
             }
         }
         if content_empty {
-            p { class: "empty", "В этом разделе пока нет музыки." }
+            p { class: "empty", {t("В этом разделе пока нет музыки.")} }
         }
         for (index, group) in groups {
             if !(group.collections.is_empty() && group.tracks.is_empty()) {
                 {
-                    let recent_home = view == View::ForYou && group.title == View::Recent.title();
+                    let recent_home = view == View::ForYou && group.title == crate::catalog::RECENTLY_PLAYED;
                     let collections = group.collections.iter().filter(|item| {
                         view != View::Browse || !picks.iter().any(|pick| pick.id == item.id && pick.kind == item.kind)
                     }).collect::<Vec<_>>();
@@ -345,11 +346,12 @@ fn PageBody(page: VisiblePage, view: View, tab: LibraryTab) -> Element {
                     let release_year = matches!(artist_section, Some(ArtistSection::Albums | ArtistSection::Singles));
                     let videos = collections.iter().all(|item| item.kind == "music-videos");
                     let artist_link = artist.cloned();
-                    let more_by_artist = album && group.title.starts_with("Ещё от ");
-                    let album_shelf = album && (more_by_artist || group.title == "Вам может понравиться");
+                    let more_by_artist = album && group.title.starts_with(crate::catalog::MORE_BY);
+                    let album_shelf = album && (more_by_artist || group.title == crate::catalog::YOU_MIGHT_LIKE);
+                    let title = shelf_title(&group.title);
                     rsx! {
                         if album_shelf && !collections.is_empty() {
-                            AlbumShelf { key: "{index}", title: group.title.clone(), items: group.collections.clone(),
+                            AlbumShelf { key: "{index}", title: title.clone(), items: group.collections.clone(),
                                 artist: if more_by_artist { data.and_then(|album| {
                                     let credit = album.artist_credits.first()?;
                                     Some(credited_artist(album, &credit.id, &credit.name))
@@ -358,15 +360,15 @@ fn PageBody(page: VisiblePage, view: View, tab: LibraryTab) -> Element {
                         } else if !collections.is_empty() || !group.tracks.is_empty() {
                           section { key: "{index}", class: "shelf",
                             if recent_home {
-                                h2 { button { class: "section-link", onclick: move |_| ui.update(|p| p.navigate(View::Recent)), "{group.title}", Glyph { name: "forward" } } }
+                                h2 { button { class: "section-link", onclick: move |_| ui.update(|p| p.navigate(View::Recent)), "{title}", Glyph { name: "forward" } } }
                             } else if let (Some(item), Some(section)) = (artist_link, artist_section) {
-                                h2 { button { class: "section-link", onclick: move |_| ui.update(|p| p.open_section(item.clone(), section)), "{group.title}", Glyph { name: "forward" } } }
+                                h2 { button { class: "section-link", onclick: move |_| ui.update(|p| p.open_section(item.clone(), section)), "{title}", Glyph { name: "forward" } } }
                             } else if view != View::Library && !matches!(view, View::Recent | View::ArtistSection(_)) && (view != View::Collection || artist.is_some() || group.tracks.is_empty()) {
-                                h2 { "{group.title}" }
+                                h2 { "{title}" }
                             }
                             if !collections.is_empty() {
                                 if one_row {
-                                    CardStrip { label: group.title.clone(), videos,
+                                    CardStrip { label: title.clone(), videos,
                                         for item in collections.into_iter().take(if recent_home { 20 } else { usize::MAX }) {
                                             Card { key: "{item.kind}-{item.id}", item: item.clone(), release_year }
                                         }
@@ -399,9 +401,9 @@ fn PageBody(page: VisiblePage, view: View, tab: LibraryTab) -> Element {
                 }
             }
         }
-        if view == View::ForYou && !recent_empty && !page.groups.iter().any(|group| group.title == View::Recent.title()) {
+        if view == View::ForYou && !recent_empty && !page.groups.iter().any(|group| group.title == crate::catalog::RECENTLY_PLAYED) {
             section { class: "shelf",
-                h2 { button { class: "section-link", onclick: move |_| ui.update(|p| p.navigate(View::Recent)), "Недавно слушали", Glyph { name: "forward" } } }
+                h2 { button { class: "section-link", onclick: move |_| ui.update(|p| p.navigate(View::Recent)), {t("Недавно слушали")}, Glyph { name: "forward" } } }
                 RecentStrip { tracks: recent.clone() }
             }
         }
@@ -413,7 +415,7 @@ fn PageBody(page: VisiblePage, view: View, tab: LibraryTab) -> Element {
         {
             footer { class: "album-footer",
                 p { "{item.release_date}" }
-                p { "{track_count} треков" }
+                p { {tn(track_count as u64, "{n} трек|{n} трека|{n} треков")} }
                 p { "{item.copyright}" }
             }
         }
@@ -438,11 +440,11 @@ fn FavoritesBody(page: VisiblePage) -> Element {
     }).filter(|group| !group.tracks.is_empty() || !group.collections.is_empty()).collect::<Vec<_>>();
     rsx! {
         if groups.is_empty() {
-            p { class: "empty", "Добавьте песни, альбомы, артистов или плейлисты в избранное Apple Music — они появятся здесь." }
+            p { class: "empty", {t("Добавьте песни, альбомы, артистов или плейлисты в избранное Apple Music — они появятся здесь.")} }
         }
         for group in groups {
             section { key: "{group.title}", class: "shelf",
-                h2 { "{group.title}" }
+                h2 { {shelf_title(&group.title)} }
                 if !group.collections.is_empty() {
                     div { class: "cards",
                         for item in group.collections {
@@ -531,11 +533,11 @@ fn Card(
                 }
             }
             if can_play {
-                IconButton { class: "card-play", icon: "play", label: "Воспроизвести подборку",
+                IconButton { class: "card-play", icon: "play", label: t("Воспроизвести подборку"),
                     action: move |_| ui.update(|p| p.collection_action(play.clone(), CollectionAction::Play))
                 }
             }
-            ContextMenu { scope: menu, label: "Действия с карточкой", class: "card-menu",
+            ContextMenu { scope: menu, label: t("Действия с карточкой"), class: "card-menu",
                 CollectionMenu { item }
             }
         }
@@ -685,9 +687,9 @@ fn CardStrip(label: String, #[props(default)] videos: bool, children: Element) -
 #[component]
 fn StripStep(target: String, previous: bool) -> Element {
     let (direction, class, label, icon) = if previous {
-        (-1, "strip-back", "Прокрутить влево", "back")
+        (-1, "strip-back", t("Прокрутить влево"), "back")
     } else {
-        (1, "strip-forward", "Прокрутить вправо", "forward")
+        (1, "strip-forward", t("Прокрутить вправо"), "forward")
     };
     rsx! {
         button { class: "strip-step {class}", "data-strip-step": "{direction}",
@@ -716,7 +718,7 @@ fn RecentStrip(tracks: Vec<Track>) -> Element {
     let ui = use_context::<Ui>();
     let player = ui.player.peek();
     rsx! {
-        CardStrip { label: "Недавно слушали".to_owned(),
+        CardStrip { label: t("Недавно слушали").to_owned(),
             for (index, track) in tracks.iter().take(20).enumerate() {
                 {
                     let action_track = track.clone();
@@ -753,9 +755,9 @@ fn ArtistHero(item: Collection, tracks: Vec<Track>) -> Element {
     let running = current && player.playback_running();
     let playable = player.playable() && !tracks.is_empty();
     let (play_icon, play_label) = if running {
-        ("pause", "Пауза")
+        ("pause", t("Пауза"))
     } else {
-        ("play", "Воспроизвести песни артиста")
+        ("play", t("Воспроизвести песни артиста"))
     };
     // Apple Music favorites: disabled, with the reason as a tooltip, while signed out.
     let favorite_target = FavoriteTarget::Collection(Box::new(item.clone()));
@@ -780,13 +782,13 @@ fn ArtistHero(item: Collection, tracks: Vec<Track>) -> Element {
     let menu_link = share.clone();
     let search = item.name.clone();
     let info = has_info(&item);
-    let info_label = if info { "Об артисте" } else { "Сведений об артисте нет" };
+    let info_label = if info { t("Об артисте") } else { t("Сведений об артисте нет") };
     let catalog = player.has_catalog();
     // Apple Music's groups: playback, then the library and facts, then links out.
     let menu_playback = [
-        (CollectionAction::Shuffle, format!("Перемешать «{}»", item.name)),
-        (CollectionAction::Next, "Воспроизвести следующим".to_owned()),
-        (CollectionAction::Append, "Добавить в очередь".to_owned()),
+        (CollectionAction::Shuffle, tf("Перемешать «{}»", &[&item.name])),
+        (CollectionAction::Next, t("Воспроизвести следующим").to_owned()),
+        (CollectionAction::Append, t("Добавить в очередь").to_owned()),
     ];
     let links = catalog || menu_link.is_some();
     rsx! {
@@ -794,11 +796,11 @@ fn ArtistHero(item: Collection, tracks: Vec<Track>) -> Element {
             Cover { art: item.portrait_art.clone().or_else(|| item.art.clone()), motion, pixels: 1600, class: art_class, eager: true }
             div { class: "artist-side-actions",
                 if let Some(url) = share {
-                    IconButton { icon: "share", label: "Поделиться: скопировать ссылку на артиста", class: "artist-share",
+                    IconButton { icon: "share", label: t("Поделиться: скопировать ссылку на артиста"), class: "artist-share",
                         action: move |_| copy_music_link(ui, url.clone())
                     }
                 }
-                ContextMenu { label: "Действия с артистом", class: "artist-menu",
+                ContextMenu { label: t("Действия с артистом"), class: "artist-menu",
                     if playable {
                         for (action, label) in menu_playback {
                             {
@@ -814,14 +816,14 @@ fn ArtistHero(item: Collection, tracks: Vec<Track>) -> Element {
                         onclick: move |_| ui.update(|p| p.toggle_favorite(menu_favorite.clone())),
                         "{favorite.label}"
                     }
-                    if info { button { onclick: move |_| ui.update(|p| p.artist_info = true), "Об артисте" } }
+                    if info { button { onclick: move |_| ui.update(|p| p.artist_info = true), {t("Об артисте")} } }
                     if links { hr {} }
                     if catalog {
-                        button { onclick: move |_| super::search::open(ui, &search), "Найти в Apple Music" }
+                        button { onclick: move |_| super::search::open(ui, &search), {t("Найти в Apple Music")} }
                     }
                     if let Some(url) = menu_link {
-                        super::controls::Submenu { label: "Поделиться",
-                            button { onclick: move |_| copy_music_link(ui, url.clone()), "Скопировать ссылку" }
+                        super::controls::Submenu { label: t("Поделиться"),
+                            button { onclick: move |_| copy_music_link(ui, url.clone()), {t("Скопировать ссылку")} }
                         }
                     }
                 }
@@ -866,8 +868,8 @@ fn ArtistListeners() -> Element {
     {
         return listener_count(
             u128::from(yandex) + u128::from(spotify),
-            "Яндекс Музыка + Spotify",
-            Some("Один человек может учитываться в обоих сервисах."),
+            t("Яндекс Музыка + Spotify"),
+            Some(t("Один человек может учитываться в обоих сервисах.")),
         );
     }
     rsx! {
@@ -880,18 +882,11 @@ fn ArtistListeners() -> Element {
 }
 
 fn listener_count(count: u128, source: &str, hint: Option<&str>) -> Element {
-    let count = count.to_string();
-    let mut formatted = String::new();
-    for (index, digit) in count.bytes().enumerate() {
-        if index > 0 && (count.len() - index) % 3 == 0 {
-            formatted.push('\u{202f}');
-        }
-        formatted.push(char::from(digit));
-    }
+    let count = u64::try_from(count).unwrap_or(u64::MAX);
+    // Russian keeps «слушателей» for every number, as Apple Music does.
+    let text = tnf(count, "{n} слушателей в месяц · {}", &[&source]);
     rsx! {
-        p { class: "artist-monthly-listeners", title: hint,
-            "{formatted} слушателей в месяц · {source}"
-        }
+        p { class: "artist-monthly-listeners", title: hint, "{text}" }
     }
 }
 
@@ -906,7 +901,7 @@ fn upcoming_release(release: &crate::yandex::Upcoming) -> Element {
             }
             div { class: "artist-release-copy",
                 strong { "{release.title}" }
-                if let Some(date) = date { time { datetime: "{release.date}", "Выйдет {date}" } }
+                if let Some(date) = date { time { datetime: "{release.date}", {tf("Выйдет {}", &[&date])} } }
             }
         }
     }
@@ -921,9 +916,9 @@ fn copy_music_link(ui: Ui, url: String) {
         .is_ok_and(|result| result.is_ok());
         ui.update(|p| {
             p.notice(if copied {
-                "Ссылка скопирована."
+                t("Ссылка скопирована.")
             } else {
-                "Не удалось скопировать ссылку."
+                t("Не удалось скопировать ссылку.")
             })
         });
     });
@@ -956,7 +951,7 @@ fn ArtistHighlights(
         div { class: "artist-highlights",
             if has_release {
                 section { class: "artist-release",
-                    h2 { if upcoming.is_some() { "Предстоящий релиз" } else { "Последний релиз" } }
+                    h2 { if upcoming.is_some() { {t("Предстоящий релиз")} } else { {t("Последний релиз")} } }
                     if let Some(release) = upcoming {
                         {upcoming_release(release)}
                     } else if let Some(item) = latest_release {
@@ -991,7 +986,7 @@ fn ArtistHighlights(
                     }
                 }
                 if tracks_empty {
-                    p { class: "artist-missing", "Нет данных о популярных песнях." }
+                    p { class: "artist-missing", {t("Нет данных о популярных песнях.")} }
                 } else {
                     div { id: ARTIST_TOP_GRID, class: "artist-top-grid", role: "list", "aria-label": "{top}",
                         for (index, track) in tracks.into_iter().take(ARTIST_TOP_SONGS).enumerate() {
@@ -1020,53 +1015,26 @@ pub(super) fn localized_release_date(raw: &str) -> Option<String> {
         return Some(year.to_string());
     };
     let month = time::Month::try_from(month.parse::<u8>().ok()?).ok()?;
-    const MONTHS: [&str; 12] = [
-        "январь",
-        "февраль",
-        "март",
-        "апрель",
-        "май",
-        "июнь",
-        "июль",
-        "август",
-        "сентябрь",
-        "октябрь",
-        "ноябрь",
-        "декабрь",
-    ];
-    const MONTHS_WITH_DAY: [&str; 12] = [
-        "января",
-        "февраля",
-        "марта",
-        "апреля",
-        "мая",
-        "июня",
-        "июля",
-        "августа",
-        "сентября",
-        "октября",
-        "ноября",
-        "декабря",
-    ];
-    let index = usize::from(u8::from(month)) - 1;
     let Some(day) = parts.next() else {
-        return Some(format!("{} {year}", MONTHS[index]));
+        return Some(crate::i18n::month_year(u8::from(month), year));
     };
     if parts.next().is_some() {
         return None;
     }
     let date = time::Date::from_calendar_date(year, month, day.parse().ok()?).ok()?;
-    Some(format!("{} {} {year}", date.day(), MONTHS_WITH_DAY[index]))
+    Some(crate::i18n::date(date.day(), u8::from(month), year))
+}
+
+/// A shelf title for display: the app's own titles translated, Apple Music's as they are.
+pub(super) fn shelf_title(title: &str) -> String {
+    match title.strip_prefix(crate::catalog::MORE_BY) {
+        Some(artist) => tf("Ещё от {}", &[&artist]),
+        None => tr(title).to_owned(),
+    }
 }
 
 fn track_count_text(count: u32) -> String {
-    let label = match (count % 100, count % 10) {
-        (11..=14, _) => "треков",
-        (_, 1) => "трек",
-        (_, 2..=4) => "трека",
-        _ => "треков",
-    };
-    format!("{count} {label}")
+    tn(u64::from(count), "{n} трек|{n} трека|{n} треков")
 }
 
 #[component]
@@ -1083,9 +1051,9 @@ fn ArtistTopTrack(track: Track) -> Element {
         .as_ref()
         .is_some_and(|song| song.same_song(&track));
     let (icon, label) = if active && player.playback_running() {
-        ("pause", "Пауза")
+        ("pause", t("Пауза"))
     } else {
-        ("play", "Воспроизвести")
+        ("play", t("Воспроизвести"))
     };
     let subtitle = [track.album.as_str(), track.year.as_str()]
         .into_iter()
@@ -1120,7 +1088,7 @@ fn ArtistTopTrack(track: Track) -> Element {
                     span { class: "artist-track-subtitle", title: "{subtitle}", "{subtitle}" }
                 }
             }
-            ContextMenu { scope: menu, label: "Действия с треком", class: "artist-track-menu",
+            ContextMenu { scope: menu, label: t("Действия с треком"), class: "artist-track-menu",
                 TrackMenu { track: track.clone() }
             }
         }
@@ -1419,18 +1387,18 @@ fn CollectionHeader(item: Collection, tracks: Vec<Track>) -> Element {
                 if !description.is_empty() { p { class: "subtle", "{description}" } }
                 div { class: "action-row", class: if album { "album-actions" },
                     if album {
-                        IconButton { class: "album-shuffle", icon: "shuffle", label: "Перемешать альбом", disabled: !playable,
+                        IconButton { class: "album-shuffle", icon: "shuffle", label: t("Перемешать альбом"), disabled: !playable,
                             action: shuffle,
                         }
                     }
                     button { class: "button collection-play", disabled: !playable,
                         onclick: move |_| ui.update(|p| p.play_collection(tracks.clone(), false)),
-                        Glyph { name: "play" } "Воспроизвести"
+                        Glyph { name: "play" } {t("Воспроизвести")}
                     }
                     if !album {
                         button { class: "button", disabled: !playable,
                             onclick: move |event| shuffle.call(event),
-                            Glyph { name: "shuffle" } "Случайно"
+                            Glyph { name: "shuffle" } {t("Случайно")}
                         }
                     }
                     div { class: "collection-links",
@@ -1438,10 +1406,10 @@ fn CollectionHeader(item: Collection, tracks: Vec<Track>) -> Element {
                             super::controls::FavoriteButton { class: "collection-favorite", target: favorite_target.clone() }
                         }
                         if let Some(url) = share {
-                            IconButton { icon: "share", label: "Поделиться: скопировать ссылку",
+                            IconButton { icon: "share", label: t("Поделиться: скопировать ссылку"),
                                 action: move |_| copy_music_link(ui, url.clone()) }
                         }
-                        ContextMenu { label: "Действия с подборкой",
+                        ContextMenu { label: t("Действия с подборкой"),
                             CollectionMenu { item: item.clone() }
                         }
                     }
@@ -1481,7 +1449,7 @@ fn AlbumCredits(item: Collection) -> Element {
                     }
                 }
                 if credits.len() > 1 {
-                    ContextMenu { scope: menu, label: "Выбрать артиста", class: "credit-menu",
+                    ContextMenu { scope: menu, label: t("Выбрать артиста"), class: "credit-menu",
                         for credit in &credits {
                             button { key: "{credit.id}",
                                 onclick: {
@@ -1551,9 +1519,9 @@ pub(super) fn ArtistInfo() -> Element {
     rsx! {
         Modal { title: item.name.clone(), dismiss: move |_| ui.update(|p| p.artist_info = false),
             dl { class: "artist-facts",
-                if let Some(origin) = &item.origin { div { dt { "Родом из" } dd { "{origin}" } } }
-                if let Some(born) = &item.born_or_formed { div { dt { "Рождение или основание" } dd { "{born}" } } }
-                if !item.genre.is_empty() { div { dt { "Жанр" } dd { "{item.genre}" } } }
+                if let Some(origin) = &item.origin { div { dt { {t("Родом из")} } dd { "{origin}" } } }
+                if let Some(born) = &item.born_or_formed { div { dt { {t("Рождение или основание")} } dd { "{born}" } } }
+                if !item.genre.is_empty() { div { dt { {t("Жанр")} } dd { "{item.genre}" } } }
             }
             if let Some(bio) = &item.biography { p { class: "biography", "{bio}" } }
         }
@@ -1582,13 +1550,13 @@ fn Tracks(
             .or_else(|| player.settings.queue.play_count(track))
     };
     let columns = [
-        "Название",
-        "Время",
-        "Артист",
-        "Альбом",
-        "Дата добавления",
-        "Жанр",
-        "Прослушивания",
+        t("Название"),
+        t("Время"),
+        t("Артист"),
+        t("Альбом"),
+        t("Дата добавления"),
+        t("Жанр"),
+        t("Прослушивания"),
     ];
     let dates_available = tracks.iter().any(|track| track.date_added.is_some());
     let total = tracks.len();
@@ -1631,8 +1599,8 @@ fn Tracks(
                         button {
                             key: "{label}", class: "column-{column}",
                             title: match column {
-                                4 if !dates_available => "Apple Music не предоставил даты добавления",
-                                6 => "Прослушивания Apple Music, если доступны, или прослушивания в Juniper",
+                                4 if !dates_available => t("Apple Music не предоставил даты добавления"),
+                                6 => t("Прослушивания Apple Music, если доступны, или прослушивания в Juniper"),
                                 _ => label,
                             },
                             disabled: column == 4 && !dates_available,
@@ -1643,7 +1611,7 @@ fn Tracks(
                             },
                             "{label}"
                             if let Some((index, reversed)) = sorting.filter(|(index, _)| *index == column) {
-                                span { key: "{index}", "aria-label": if reversed { "По убыванию" } else { "По возрастанию" }, if reversed { " ↓" } else { " ↑" } }
+                                span { key: "{index}", "aria-label": if reversed { t("По убыванию") } else { t("По возрастанию") }, if reversed { " ↓" } else { " ↑" } }
                             }
                         }
                     }
@@ -1659,7 +1627,7 @@ fn Tracks(
             }
         }
         if count < total {
-            button { class: "button more-tracks", onclick: move |_| *limit.write() += 90, "Показать ещё" }
+            button { class: "button more-tracks", onclick: move |_| *limit.write() += 90, {t("Показать ещё")} }
         }
     }
 }
@@ -1729,7 +1697,7 @@ fn TrackRow(
     let source = if track.play_count.is_some() {
         "Apple Music"
     } else {
-        "Прослушивания в Juniper"
+        t("Прослушивания в Juniper")
     };
     let menu_order = library_order.clone();
     rsx! {
@@ -1765,12 +1733,12 @@ fn TrackRow(
                     onclick: move |_| ui.update(|p| p.track_action(&open_album, TrackAction::Album)), "{track.album}"
                 }
                 if table {
-                    span { class: "track-added", title: date.as_deref().unwrap_or("Apple Music не предоставил дату добавления"), {date.as_deref().unwrap_or("—")} }
+                    span { class: "track-added", title: date.as_deref().unwrap_or(t("Apple Music не предоставил дату добавления")), {date.as_deref().unwrap_or("—")} }
                     span { class: "track-genre", title: "{track.genre}", "{track.genre}" }
                     span { class: "track-plays", title: "{source}", "{plays}" }
                 }
             }
-            ContextMenu { scope: menu, label: "Действия с треком", class: "track-menu",
+            ContextMenu { scope: menu, label: t("Действия с треком"), class: "track-menu",
                 TrackMenu { track: track.clone(), queue_index: queue.then_some(index),
                     library: menu_order.map(|order| (order, position)),
                 }
@@ -1781,14 +1749,14 @@ fn TrackRow(
 
 #[component]
 fn ExplicitBadge() -> Element {
-    rsx! { span { class: "explicit-badge", title: "Ненормативный контент", "aria-label": "Ненормативный контент", "E" } }
+    rsx! { span { class: "explicit-badge", title: t("Ненормативный контент"), "aria-label": t("Ненормативный контент"), "E" } }
 }
 
 #[component]
 fn FavoriteMark() -> Element {
     rsx! {
         span { class: "track-badges",
-            span { title: "Избранное Apple Music", "aria-label": "Избранное Apple Music", Glyph { name: "star-filled" } }
+            span { title: t("Избранное Apple Music"), "aria-label": t("Избранное Apple Music"), Glyph { name: "star-filled" } }
         }
     }
 }
@@ -1810,20 +1778,20 @@ fn Queue(#[props(default)] panel: bool) -> Element {
         .fold(0_u64, |total, track| total.saturating_add(track.duration));
     rsx! {
         div { class: "queue-header",
-            if !panel { h1 { "Очередь" } }
-            div { class: "tabs queue-tabs", "aria-label": "Прослушивание",
-                for (value, label) in [(false, "Далее"), (true, "История")] {
+            if !panel { h1 { {t("Очередь")} } }
+            div { class: "tabs queue-tabs", "aria-label": t("Прослушивание"),
+                for (value, label) in [(false, t("Далее")), (true, t("История"))] {
                     button { "aria-pressed": (history == value).to_string(), onclick: move |_| ui.update(|p| p.show_history = value), "{label}" }
                 }
             }
             if panel {
-                IconButton { icon: "close", label: "Закрыть очередь", action: move |_| ui.update(Player::toggle_queue_panel) }
+                IconButton { icon: "close", label: t("Закрыть очередь"), action: move |_| ui.update(Player::toggle_queue_panel) }
             }
         }
         div { class: "queue-heading",
-            h2 { if history { "История" } else { "На очереди" } }
+            h2 { if history { {t("История")} } else { {t("На очереди")} } }
             if !history && remaining > 0 && player.settings.extensions.queue_time {
-                span { class: "queue-length", title: "Суммарная длительность следующих треков",
+                span { class: "queue-length", title: t("Суммарная длительность следующих треков"),
                     "{tracks.len()} · {time_text(remaining)}"
                 }
             }
@@ -1831,11 +1799,11 @@ fn Queue(#[props(default)] panel: bool) -> Element {
                 button { class: "queue-clear", onclick: move |_| ui.update(|p| {
                     if p.settings.confirm_queue { p.confirmation = Some(Confirmation::ClearQueue); }
                     else { p.clear_queue(); }
-                }), "Очистить" }
+                }), {t("Очистить")} }
             }
         }
         if tracks.is_empty() {
-            p { class: "empty", if history { "В истории пока нет треков." } else { "Добавьте треки, чтобы продолжить прослушивание." } }
+            p { class: "empty", if history { {t("В истории пока нет треков.")} } else { {t("Добавьте треки, чтобы продолжить прослушивание.")} } }
         } else {
             Tracks { key: "{history}", tracks, queue: !history }
         }
@@ -1849,7 +1817,7 @@ pub(super) fn ListeningPanel() -> Element {
     let player = ui.player.peek();
     let lyrics = player.lyrics_open;
     rsx! {
-        aside { class: "listen-panel", class: if lyrics { "lyrics-panel" }, "aria-label": if lyrics { "Текст песни" } else { "Очередь" },
+        aside { class: "listen-panel", class: if lyrics { "lyrics-panel" }, "aria-label": if lyrics { t("Текст песни") } else { t("Очередь") },
             if lyrics {
                 LyricsPanel {}
             } else { Queue { panel: true } }
@@ -1874,7 +1842,7 @@ pub(super) fn LyricsStage() -> Element {
         .flatten();
     let now = options.now_playing.then_some(track).flatten();
     rsx! {
-        main { class: "lyrics-stage", "aria-label": "Текст на весь экран",
+        main { class: "lyrics-stage", "aria-label": t("Текст на весь экран"),
             "data-artwork": if artwork { "left" } else { "hidden" },
             "data-background": if has_backdrop { "artwork" } else { "theme" },
             if let Some(backdrop) = backdrop {
@@ -1906,11 +1874,11 @@ pub(super) fn LyricsStage() -> Element {
                 }
             }
             if let Some(next) = next {
-                button { class: "lyrics-stage-next", "aria-label": "Далее — {next.title}. Включить",
+                button { class: "lyrics-stage-next", "aria-label": tf("Далее — {}. Включить", &[&next.title]),
                     onclick: move |_| ui.update(|player| player.next(false)),
                     Cover { art: next.art.clone(), pixels: 96, class: "lyrics-stage-next-art" }
                     div { class: "lyrics-stage-next-copy",
-                        span { class: "lyrics-stage-next-label", "Далее" }
+                        span { class: "lyrics-stage-next-label", {t("Далее")} }
                         strong { title: "{next.title}", "{next.title}" }
                         span { class: "lyrics-stage-next-artist", title: "{next.artist}", "{next.artist}" }
                     }
@@ -1983,16 +1951,16 @@ fn LyricsPanel(#[props(default)] stage: bool) -> Element {
     let track = player.settings.queue.current.clone();
     let stage_icon = if stage { "mini" } else { "expand" };
     let stage_label = if stage {
-        "Вернуть боковую панель"
+        t("Вернуть боковую панель")
     } else {
-        "Развернуть текст песни"
+        t("Развернуть текст песни")
     };
     let size = player.settings.lyrics_size;
     let spicy = player.settings.extensions.lyrics_style == LyricsStyle::Spicy;
     let options_label = if spicy {
-        "Настройки Spicy Lyrics"
+        t("Настройки Spicy Lyrics")
     } else {
-        "Настройки текста на весь экран"
+        t("Настройки текста на весь экран")
     };
     let options = &player.settings.extensions.spicy_lyrics;
     let seekable = player.playable() && track.as_ref().is_some_and(Track::playable);
@@ -2082,7 +2050,7 @@ fn LyricsPanel(#[props(default)] stage: bool) -> Element {
                 div { class: "lyrics-track",
                     h2 { title: "{track.title}", "{track.title}" }
                     if player.has_catalog() && !track.artist.trim().is_empty() {
-                        button { class: "artist-link", title: "Открыть артиста — {track.artist}",
+                        button { class: "artist-link", title: tf("Открыть артиста — {}", &[&track.artist]),
                             onclick: {
                                 let track = track.clone();
                                 move |_| ui.update(|p| p.open_artist_for(&track))
@@ -2090,7 +2058,7 @@ fn LyricsPanel(#[props(default)] stage: bool) -> Element {
                     } else { span { "{track.artist}" } }
                 }
             } else {
-                h2 { "Текст песни" }
+                h2 { {t("Текст песни")} }
             }
           }
             div { class: "lyrics-actions",
@@ -2110,18 +2078,18 @@ fn LyricsPanel(#[props(default)] stage: bool) -> Element {
                         action: move |_| ui.update(|p| p.lyrics_stage = !p.lyrics_stage)
                     }
                 }
-                IconButton { icon: "close", label: "Закрыть текст песни", action: move |_| ui.update(Player::toggle_lyrics) }
+                IconButton { icon: "close", label: t("Закрыть текст песни"), action: move |_| ui.update(Player::toggle_lyrics) }
             }
         }
-        div { id: SCROLL_ID, class: "lyric-scroll", "data-timed": timed.to_string(), tabindex: "0", "aria-label": "Строки песни",
+        div { id: SCROLL_ID, class: "lyric-scroll", "data-timed": timed.to_string(), tabindex: "0", "aria-label": t("Строки песни"),
           if track.is_none() {
-            p { class: "empty", "Выберите песню." }
+            p { class: "empty", {t("Выберите песню.")} }
           } else {
             match &player.lyrics {
-                None => rsx! { Loading { label: "Загружаем текст…" } },
+                None => rsx! { Loading { label: t("Загружаем текст…") } },
                 Some(Err(error)) => rsx! {
                     p { class: "empty", "{error.label()}" }
-                    button { class: "button", onclick: move |_| ui.update(Player::refresh_lyrics), "Повторить" }
+                    button { class: "button", onclick: move |_| ui.update(Player::refresh_lyrics), {t("Повторить")} }
                 },
                 Some(Ok(lyrics)) => rsx! {
                     match &lyrics.content {
@@ -2133,7 +2101,7 @@ fn LyricsPanel(#[props(default)] stage: bool) -> Element {
                                 }
                             }
                         },
-                        LyricsContent::Instrumental => rsx! { p { class: "empty", "Инструментальный трек" } },
+                        LyricsContent::Instrumental => rsx! { p { class: "empty", {t("Инструментальный трек")} } },
                         LyricsContent::Timed(_) => rsx! {
                             TimedLines { key: "{version}", lyrics: SharedLyrics(lyrics.clone()),
                             size, hide_past: stage && spicy && options.minimal,

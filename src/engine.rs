@@ -6,6 +6,7 @@ use crate::{
 #[cfg(feature = "dioxus-app")]
 use crate::artist_data::{self, ArtistInfo, Lookup, Provider};
 use crate::{
+    i18n::t,
     catalog::{self, ApiError, Catalog, Page, Storefront, ViewQuery},
     core::{AuthFields, AuthStage, AuthStatus, Core, CoreError, Doctor, Hello, ResolvedPaths},
     discord::{self, Presence},
@@ -370,7 +371,7 @@ impl Actor {
         match command {
             Command::Connect(paths, volume, prewarm) => {
                 self.prewarm = prewarm;
-                self.report(Connection::Connecting("Проверяем Native Core…"));
+                self.report(Connection::Connecting(t("Проверяем Native Core…")));
                 self.disconnect().await;
                 if let Err(fault) = self.connect(paths, volume).await {
                     self.disconnect().await;
@@ -559,7 +560,7 @@ impl Actor {
                 } else if !track.store.is_empty() && self.catalog.is_none() {
                     self.failed(
                         generation,
-                        "Регион аккаунта недоступен. Подключите каталог и попробуйте снова.",
+                        t("Регион аккаунта недоступен. Подключите каталог и попробуйте снова."),
                     );
                 } else if track.playable() {
                     let catalog = self.catalog.clone();
@@ -793,7 +794,7 @@ impl Actor {
             if !paths.exe.trim().is_empty() {
                 return Err(Connection::Fault(CoreError::Missing));
             }
-            self.report(Connection::Connecting("Загружаем Native Core 0.2.0…"));
+            self.report(Connection::Connecting(t("Загружаем Native Core 0.2.0…")));
             release::install(app_data().join("native-core"))
                 .await
                 .map_err(Connection::Fault)?;
@@ -825,7 +826,7 @@ impl Actor {
             .await
             .map_err(Connection::Fault)?;
         if !doctor.helper_present || !core.paths.runtime_ready() {
-            self.report(Connection::Connecting("Готовим библиотеки Native Core…"));
+            self.report(Connection::Connecting(t("Готовим библиотеки Native Core…")));
             core.rpc.slow("setup").await.map_err(Connection::Fault)?;
             doctor = core
                 .rpc
@@ -926,7 +927,7 @@ impl Actor {
     fn authenticate(&mut self, result: &mpsc::UnboundedSender<Result<(), CoreError>>) {
         if self.auth.is_some() || !self.embedded_auth() {
             self.events.send(Event::AuthFinished(Err(
-                "Для встроенного входа требуется amcore-juniper.exe.",
+                t("Для встроенного входа требуется amcore-juniper.exe."),
             )));
             return;
         }
@@ -968,7 +969,7 @@ impl Actor {
             } else {
                 self.events.send(Event::AuthStage(self.auth_stage));
                 self.events
-                    .send(Event::Notice("Проверьте данные и повторите отправку."));
+                    .send(Event::Notice(t("Проверьте данные и повторите отправку.")));
             }
         }
     }
@@ -982,7 +983,7 @@ impl Actor {
             self.disconnect().await;
             self.report(Connection::ProtectionFailed);
             self.events.send(Event::AuthFinished(Err(
-                "Не удалось зашифровать папку сессии.",
+                t("Не удалось зашифровать папку сессии."),
             )));
             return;
         }
@@ -997,11 +998,11 @@ impl Actor {
             self.events.send(Event::AuthFinished(Ok(())));
         } else {
             self.events.send(Event::AuthFinished(
-                result.map_err(|_| "Apple Music отклонил вход. Проверьте пароль и код."),
+                result.map_err(|_| t("Apple Music отклонил вход. Проверьте пароль и код.")),
             ));
         }
         self.catalog = None;
-        self.report(Connection::Connecting("Проверяем аккаунт…"));
+        self.report(Connection::Connecting(t("Проверяем аккаунт…")));
         self.open_catalog().await;
     }
 
@@ -1124,7 +1125,7 @@ impl Actor {
                     let _ = self.control::<Value>("stop", None).await;
                     self.failed(
                         generation,
-                        "Ядро вернуло другой кодек. Выберите подходящее качество в настройках.",
+                        t("Ядро вернуло другой кодек. Выберите подходящее качество в настройках."),
                     );
                     return;
                 }
@@ -1145,7 +1146,7 @@ impl Actor {
                         .is_some_and(|format| format.quality() == Some("Lossless"))
                 {
                     self.events
-                        .send(Event::Notice("Для этой песни доступен Lossless до 48 кГц."));
+                        .send(Event::Notice(t("Для этой песни доступен Lossless до 48 кГц.")));
                 }
                 if state != self.state {
                     self.publish(state);

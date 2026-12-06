@@ -5,6 +5,7 @@
 //! from a client of their own, without cookies, without the app's tokens or headers, and with a
 //! timeout, a response cap and a rate limit per package.
 
+use crate::i18n::{t, tf};
 use serde::Deserialize;
 use serde_json::json;
 use std::{
@@ -83,31 +84,31 @@ pub(super) fn host_allowed(patterns: &[String], host: &str) -> bool {
 /// Checks an address against the package's list: HTTPS, the default port, a listed domain.
 pub(super) fn check_url(patterns: &[String], url: &Url) -> Result<(), String> {
     if url.scheme() != "https" {
-        return Err(format!("только https: {}", url.scheme()));
+        return Err(tf("только https: {}", &[&url.scheme()]));
     }
     if !url.username().is_empty() || url.password().is_some() {
-        return Err("логин и пароль в адресе не разрешены".into());
+        return Err(t("логин и пароль в адресе не разрешены").into());
     }
     if url.port().is_some() {
-        return Err("разрешён только порт 443".into());
+        return Err(t("разрешён только порт 443").into());
     }
     let Some(host) = url.domain() else {
-        return Err(if url.host_str().is_some() { "IP-адреса не разрешены, только имена сайтов" } else { "в адресе нет сайта" }.into());
+        return Err(if url.host_str().is_some() { t("IP-адреса не разрешены, только имена сайтов") } else { t("в адресе нет сайта") }.into());
     };
     if !valid_domain(host.strip_suffix('.').unwrap_or(host)) {
-        return Err(format!("сайт {host} не из интернета"));
+        return Err(tf("сайт {} не из интернета", &[&host]));
     }
     if !host_allowed(patterns, host) {
-        return Err(format!("сайта {host} нет в списке network пакета"));
+        return Err(tf("сайта {} нет в списке network пакета", &[&host]));
     }
     Ok(())
 }
 
 pub(super) fn parse_url(patterns: &[String], text: &str) -> Result<Url, String> {
     if text.len() > 8192 {
-        return Err("адрес длиннее 8 КБ".into());
+        return Err(t("адрес длиннее 8 КБ").into());
     }
-    let url = Url::parse(text).map_err(|error| format!("адрес «{}»: {error}", text.chars().take(80).collect::<String>()))?;
+    let url = Url::parse(text).map_err(|error| tf("адрес «{}»: {}", &[&text.chars().take(80).collect::<String>(), &error]))?;
     check_url(patterns, &url)?;
     Ok(url)
 }
@@ -176,32 +177,32 @@ struct RawRequest {
 
 /// Reads and checks the JSON of an `http` call.
 pub(super) fn parse_request(patterns: &[String], json: &str) -> Result<Request, String> {
-    let raw: RawRequest = serde_json::from_str(json).map_err(|error| format!("запрос: {error}"))?;
+    let raw: RawRequest = serde_json::from_str(json).map_err(|error| tf("запрос: {}", &[&error]))?;
     let method = match raw.method.as_deref().unwrap_or("GET") {
         "GET" => Method::Get,
         "POST" => Method::Post,
-        other => return Err(format!("метод {other}: только GET и POST")),
+        other => return Err(tf("метод {}: только GET и POST", &[&other])),
     };
     let url = parse_url(patterns, &raw.url)?;
     if raw.headers.len() > MAX_HEADERS {
-        return Err(format!("не больше {MAX_HEADERS} заголовков"));
+        return Err(tf("не больше {} заголовков", &[&MAX_HEADERS]));
     }
     let mut headers = Vec::new();
     for (name, value) in raw.headers {
         let lower = name.to_ascii_lowercase();
         if FORBIDDEN_HEADERS.contains(&lower.as_str()) || lower.starts_with("proxy-") || lower.starts_with("sec-") {
-            return Err(format!("заголовок {name} ставит Juniper"));
+            return Err(tf("заголовок {} ставит Juniper", &[&name]));
         }
         if reqwest::header::HeaderName::from_bytes(lower.as_bytes()).is_err()
             || value.len() > MAX_HEADER_VALUE
             || reqwest::header::HeaderValue::from_str(&value).is_err()
         {
-            return Err(format!("заголовок {name}: недопустимое имя или значение"));
+            return Err(tf("заголовок {}: недопустимое имя или значение", &[&name]));
         }
         headers.push((lower, value));
     }
     if method == Method::Get && !raw.body.is_empty() {
-        return Err("у GET нет тела".into());
+        return Err(t("у GET нет тела").into());
     }
     Ok(Request { method, url, headers, body: raw.body })
 }
@@ -243,7 +244,7 @@ impl Limiter {
             self.times.pop_front();
         }
         if self.times.len() >= PER_MINUTE {
-            return Err(format!("больше {PER_MINUTE} запросов в минуту"));
+            return Err(tf("больше {} запросов в минуту", &[&PER_MINUTE]));
         }
         self.times.push_back(now);
         Ok(())
@@ -264,7 +265,7 @@ async fn resolve_public(host: String) -> Result<reqwest::dns::Addrs, Box<dyn std
     let addresses = tokio::net::lookup_host((host.as_str(), 0)).await?;
     let public = addresses.filter(|address| is_public(address.ip())).collect::<Vec<_>>();
     if public.is_empty() {
-        return Err(format!("{host} ведёт во внутреннюю сеть или не найден").into());
+        return Err(tf("{} ведёт во внутреннюю сеть или не найден", &[&host]).into());
     }
     Ok(Box::new(public.into_iter()))
 }
@@ -286,11 +287,11 @@ impl Client {
         let patterns = patterns.to_vec();
         let redirects = reqwest::redirect::Policy::custom(move |attempt| {
             if attempt.previous().len() >= MAX_REDIRECTS {
-                return attempt.error("слишком много перенаправлений");
+                return attempt.error(t("слишком много перенаправлений"));
             }
             match check_url(&patterns, attempt.url()) {
                 Ok(()) => attempt.follow(),
-                Err(reason) => attempt.error(format!("перенаправление отклонено: {reason}")),
+                Err(reason) => attempt.error(tf("перенаправление отклонено: {}", &[&reason])),
             }
         });
         let client = reqwest::Client::builder()
@@ -341,7 +342,7 @@ impl Client {
         };
         let mut response = builder.send().await.map_err(describe)?;
         if response.content_length().is_some_and(|length| length > MAX_RESPONSE as u64) {
-            return Err(format!("ответ больше {} КБ", MAX_RESPONSE / 1024));
+            return Err(tf("ответ больше {} КБ", &[&(MAX_RESPONSE / 1024)]));
         }
         let status = response.status().as_u16();
         let mut headers = BTreeMap::<String, String>::new();
@@ -361,7 +362,7 @@ impl Client {
         let mut body = Vec::new();
         while let Some(chunk) = response.chunk().await.map_err(describe)? {
             if body.len() + chunk.len() > MAX_RESPONSE {
-                return Err(format!("ответ больше {} КБ", MAX_RESPONSE / 1024));
+                return Err(tf("ответ больше {} КБ", &[&(MAX_RESPONSE / 1024)]));
             }
             body.extend_from_slice(&chunk);
         }

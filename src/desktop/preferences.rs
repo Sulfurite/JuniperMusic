@@ -5,6 +5,7 @@ use super::{
     player::Player,
 };
 use crate::{
+    i18n::{LanguageChoice, n_, t, tf},
     core::AuthStage,
     discord::{self, Status},
     engine::{Command, Connection},
@@ -37,40 +38,46 @@ impl Category {
     ];
 
     pub(super) fn label(self) -> &'static str {
+        t(self.label_key())
+    }
+
+    /// The Russian name, which the search finds in any interface language.
+    fn label_key(self) -> &'static str {
         match self {
-            Self::General => "Основные",
-            Self::Playback => "Воспроизведение",
-            Self::Appearance => "Внешний вид",
-            Self::Lyrics => "Тексты песен",
-            Self::Extensions => "Расширения и темы",
+            Self::General => n_("Основные"),
+            Self::Playback => n_("Воспроизведение"),
+            Self::Appearance => n_("Внешний вид"),
+            Self::Lyrics => n_("Тексты песен"),
+            Self::Extensions => n_("Расширения и темы"),
             Self::Discord => "Discord",
-            Self::Account => "Аккаунт",
+            Self::Account => n_("Аккаунт"),
         }
     }
 
     /// One line under the page title.
     fn summary(self) -> &'static str {
         match self {
-            Self::General => "Запуск, подтверждения и сочетания клавиш.",
-            Self::Playback => "Громкость, качество потока и быстрый старт.",
-            Self::Appearance => "Цвета, акцент и плотность интерфейса.",
-            Self::Lyrics => "Синхронизация, размер и источники текстов.",
-            Self::Extensions => "Каталог расширений и тем: установка, удаление и настройки.",
-            Self::Discord => "Что вы слушаете — в вашем профиле Discord.",
-            Self::Account => "Apple Music, регион, клипы и версия.",
+            Self::General => t("Язык, запуск, подтверждения и сочетания клавиш."),
+            Self::Playback => t("Громкость, качество потока и быстрый старт."),
+            Self::Appearance => t("Цвета, акцент и плотность интерфейса."),
+            Self::Lyrics => t("Синхронизация, размер и источники текстов."),
+            Self::Extensions => t("Каталог расширений и тем: установка, удаление и настройки."),
+            Self::Discord => t("Что вы слушаете — в вашем профиле Discord."),
+            Self::Account => t("Apple Music, регион, клипы и версия."),
         }
     }
 
-    /// More words the section search finds the page by.
+    /// More words the section search finds the page by, in Russian; the search also
+    /// tries their translation, so both languages find the page.
     fn keywords(self) -> &'static str {
         match self {
-            Self::General => "запуск экран очередь выход мини-плеер поверх окон клавиши сочетания горячие",
-            Self::Playback => "звук громкость качество aac lossless поток подготовка фон",
-            Self::Appearance => "цвет акцент светлая тёмная меню компакт анимации обложки видео",
-            Self::Lyrics => "текст синхронизация сдвиг размер spicy beautiful перевод транслитерация ключ",
-            Self::Extensions => "расширения темы тема палитра каталог маркетплейс wave queue cosmic glass звёзды дата релиза артист smart",
-            Self::Discord => "discord статус presence активность профиль",
-            Self::Account => "apple music аккаунт вход регион версия программа",
+            Self::General => n_("язык language запуск экран очередь выход мини-плеер поверх окон клавиши сочетания горячие"),
+            Self::Playback => n_("звук громкость качество aac lossless поток подготовка фон"),
+            Self::Appearance => n_("цвет акцент светлая тёмная меню компакт анимации обложки видео"),
+            Self::Lyrics => n_("текст синхронизация сдвиг размер spicy beautiful перевод транслитерация ключ"),
+            Self::Extensions => n_("расширения темы тема палитра каталог маркетплейс wave queue cosmic glass звёзды дата релиза артист smart"),
+            Self::Discord => n_("discord статус presence активность профиль"),
+            Self::Account => n_("apple music аккаунт вход регион версия программа"),
         }
     }
 
@@ -104,8 +111,9 @@ impl Category {
 
     fn matches(self, filter: &str) -> bool {
         filter.is_empty()
-            || self.label().to_lowercase().contains(filter)
-            || self.keywords().contains(filter)
+            || [self.label_key(), self.label(), self.keywords(), t(self.keywords())]
+                .into_iter()
+                .any(|text| text.to_lowercase().contains(filter))
     }
 }
 
@@ -148,13 +156,13 @@ pub(super) fn Preferences(connections: bool) -> Element {
         items.first().copied()
     };
     rsx! {
-        h1 { "Настройки" }
+        h1 { {t("Настройки")} }
         div { class: "settings-layout", "data-section": selected.map(Category::key),
-            nav { class: "settings-nav", "aria-label": "Разделы настроек",
+            nav { class: "settings-nav", "aria-label": t("Разделы настроек"),
                 label { class: "search-field",
                     Glyph { name: "search" }
-                    Placeholder { text: "Поиск", shown: search.read().is_empty() }
-                    input { r#type: "search", placeholder: "Поиск", "aria-label": "Поиск настроек",
+                    Placeholder { text: t("Поиск"), shown: search.read().is_empty() }
+                    input { r#type: "search", placeholder: t("Поиск"), "aria-label": t("Поиск настроек"),
                         value: "{search}", oninput: move |event| search.set(event.value()),
                         onkeydown: move |event| event.stop_propagation(),
                     }
@@ -189,7 +197,7 @@ pub(super) fn Preferences(connections: bool) -> Element {
                         Category::Account => rsx! { Connections {} },
                     }
                 } else {
-                    p { class: "settings-empty", "Ничего не найдено. Попробуйте другое слово." }
+                    p { class: "settings-empty", {t("Ничего не найдено. Попробуйте другое слово.")} }
                 }
             }
         }
@@ -202,9 +210,22 @@ fn GeneralSettings() -> Element {
     let _ = ui.structure.read();
     let player = ui.player.peek();
     rsx! {
-        Group { title: "Запуск",
-            SettingRow { label: "Экран при запуске", hint: "Что открывается после старта приложения.", dropdown: true,
-                Dropdown { label: "Экран при запуске",
+        Group { title: t("Язык"),
+            SettingRow { label: t("Язык интерфейса"), hint: t("Названия песен, альбомов и артистов не переводятся."), dropdown: true,
+                Dropdown { label: t("Язык интерфейса"),
+                    value: player.settings.language.key(),
+                    change: move |value: String| {
+                        if let Some(choice) = LanguageChoice::ALL.into_iter().find(|choice| choice.key() == value) {
+                            ui.settings(|s| s.language = choice);
+                        }
+                    },
+                    options: LanguageChoice::ALL.into_iter().map(|choice| DropdownOption::new(choice.key(), choice.label())).collect::<Vec<_>>(),
+                }
+            }
+        }
+        Group { title: t("Запуск"),
+            SettingRow { label: t("Экран при запуске"), hint: t("Что открывается после старта приложения."), dropdown: true,
+                Dropdown { label: t("Экран при запуске"),
                     value: match player.settings.start_page { StartPage::Home => "home", StartPage::Browse => "browse", StartPage::Library => "library" },
                     change: move |value: String| match value.as_str() {
                         "home" => ui.settings(|s| s.start_page = StartPage::Home),
@@ -213,25 +234,25 @@ fn GeneralSettings() -> Element {
                         _ => {}
                     },
                     options: [
-                        DropdownOption::new("home", "Главная"),
-                        DropdownOption::new("browse", "Обзор"),
-                        DropdownOption::new("library", "Медиатека"),
+                        DropdownOption::new("home", t("Главная")),
+                        DropdownOption::new("browse", t("Обзор")),
+                        DropdownOption::new("library", t("Медиатека")),
                     ].into(),
                 }
             }
         }
-        Group { title: "Подтверждения",
-            Switch { label: "Замена очереди", hint: "Спрашивать, прежде чем заменить или очистить очередь.",
+        Group { title: t("Подтверждения"),
+            Switch { label: t("Замена очереди"), hint: t("Спрашивать, прежде чем заменить или очистить очередь."),
                 checked: player.settings.confirm_queue, change: move |checked| ui.settings(|s| s.confirm_queue = checked) }
-            Switch { label: "Выход из приложения", hint: "Спрашивать перед закрытием окна.",
+            Switch { label: t("Выход из приложения"), hint: t("Спрашивать перед закрытием окна."),
                 checked: player.settings.confirm_exit, change: move |checked| ui.settings(|s| s.confirm_exit = checked) }
         }
-        Group { title: "Мини-плеер",
-            Switch { label: "Поверх других окон", hint: "Мини-плеер не прячется за другими окнами.",
+        Group { title: t("Мини-плеер"),
+            Switch { label: t("Поверх других окон"), hint: t("Мини-плеер не прячется за другими окнами."),
                 checked: player.settings.mini_on_top, change: move |checked| ui.settings(|s| s.mini_on_top = checked) }
         }
-        Group { title: "Сочетания клавиш",
-            for (action, key) in [("Воспроизведение / пауза", "Пробел"), ("Предыдущий / следующий", "Ctrl + ← / →"), ("Громкость", "Ctrl + ↑ / ↓"), ("Назад / вперёд", "Mouse 4 / 5"), ("Поиск", "Ctrl + K / F"), ("Настройки", "Ctrl + ,"), ("Во весь экран", "Ctrl + Shift + F")] {
+        Group { title: t("Сочетания клавиш"),
+            for (action, key) in [(t("Воспроизведение / пауза"), t("Пробел")), (t("Предыдущий / следующий"), "Ctrl + ← / →"), (t("Громкость"), "Ctrl + ↑ / ↓"), (t("Назад / вперёд"), "Mouse 4 / 5"), (t("Поиск"), "Ctrl + K / F"), (t("Настройки"), "Ctrl + ,"), (t("Во весь экран"), "Ctrl + Shift + F")] {
                 SettingRow { key: "{action}", label: action, kbd { "{key}" } }
             }
         }
@@ -245,8 +266,8 @@ fn AppearanceSettings() -> Element {
     let _ = ui.structure.read();
     let player = ui.player.peek();
     rsx! {
-        Group { title: "Тема",
-            SettingRow { label: "Тема оформления", hint: "Темы ставятся и меняются в каталоге расширений и тем.",
+        Group { title: t("Тема"),
+            SettingRow { label: t("Тема оформления"), hint: t("Темы ставятся и меняются в каталоге расширений и тем."),
                 button { class: "button theme-catalogue",
                     onclick: move |_| {
                         *super::marketplace::TAB.write() = super::marketplace::Tab::Themes;
@@ -254,14 +275,14 @@ fn AppearanceSettings() -> Element {
                             category.set(Category::Extensions);
                         }
                     },
-                    "Открыть темы"
+                    {t("Открыть темы")}
                 }
             }
         }
         if player.settings.palette == Palette::Default {
-            Group { title: "Цвета",
-                SettingRow { label: "Оформление", hint: "Светлое, тёмное или как в системе.", dropdown: true,
-                    Dropdown { label: "Оформление",
+            Group { title: t("Цвета"),
+                SettingRow { label: t("Оформление"), hint: t("Светлое, тёмное или как в системе."), dropdown: true,
+                    Dropdown { label: t("Оформление"),
                         value: match player.settings.appearance { Theme::System => "system", Theme::Dark => "dark", Theme::Light => "light" },
                         change: move |value: String| match value.as_str() {
                             "dark" => ui.settings(|s| s.appearance = Theme::Dark),
@@ -270,29 +291,29 @@ fn AppearanceSettings() -> Element {
                             _ => {}
                         },
                         options: [
-                            DropdownOption::new("system", "Как в системе"),
-                            DropdownOption::new("light", "Светлое"),
-                            DropdownOption::new("dark", "Тёмное"),
+                            DropdownOption::new("system", t("Как в системе")),
+                            DropdownOption::new("light", t("Светлое")),
+                            DropdownOption::new("dark", t("Тёмное")),
                         ].into(),
                     }
                 }
-                SettingRow { label: "Цвет акцента", hint: "Кнопки, переключатели и выделение.",
+                SettingRow { label: t("Цвет акцента"), hint: t("Кнопки, переключатели и выделение."),
                     AccentColor { color: player.settings.accent }
                 }
             }
         }
-        Group { title: "Интерфейс",
-            Switch { label: "Свёрнутое боковое меню", hint: "Только значки разделов слева.",
+        Group { title: t("Интерфейс"),
+            Switch { label: t("Свёрнутое боковое меню"), hint: t("Только значки разделов слева."),
                 checked: player.settings.collapsed, change: move |checked| ui.settings(|s| s.collapsed = checked) }
-            Switch { label: "Компактные списки", hint: "Меньше отступов в списках треков.",
+            Switch { label: t("Компактные списки"), hint: t("Меньше отступов в списках треков."),
                 checked: player.settings.compact, change: move |checked| ui.settings(|s| s.compact = checked) }
-            Switch { label: "Анимации", hint: "Плавные переходы и движение интерфейса.",
+            Switch { label: t("Анимации"), hint: t("Плавные переходы и движение интерфейса."),
                 checked: player.settings.animations, change: move |checked| ui.settings(|s| s.animations = checked) }
         }
-        Group { title: "Обложки",
-            Switch { label: "Акцент из обложки", hint: "Цвет выделения берётся из текущей обложки.",
+        Group { title: t("Обложки"),
+            Switch { label: t("Акцент из обложки"), hint: t("Цвет выделения берётся из текущей обложки."),
                 checked: player.settings.cover_accent, change: move |checked| ui.settings(|s| s.cover_accent = checked) }
-            Switch { label: "Видеообложки", hint: "Анимированные обложки и фоны артистов Apple Music.",
+            Switch { label: t("Видеообложки"), hint: t("Анимированные обложки и фоны артистов Apple Music."),
                 checked: player.settings.motion_artwork, change: move |checked| ui.settings(|s| s.motion_artwork = checked) }
         }
     }
@@ -306,42 +327,42 @@ fn LyricsSettings() -> Element {
     let offset = player.settings.lyrics_offset_ms;
     let style = player.settings.extensions.lyrics_style;
     rsx! {
-        Group { title: "Отображение",
-            SettingRow { label: "Стиль текста", hint: "Как подсвечивается текущая строка.", dropdown: true,
-                Dropdown { label: "Стиль текста",
+        Group { title: t("Отображение"),
+            SettingRow { label: t("Стиль текста"), hint: t("Как подсвечивается текущая строка."), dropdown: true,
+                Dropdown { label: t("Стиль текста"),
                     value: match style { LyricsStyle::Plain => "plain", LyricsStyle::Beautiful => "beautiful", LyricsStyle::Spicy => "spicy" },
                     change: move |value: String| ui.settings(|s| s.extensions.lyrics_style = match value.as_str() {
                         "beautiful" => LyricsStyle::Beautiful, "spicy" => LyricsStyle::Spicy, _ => LyricsStyle::Plain,
                     }),
                     options: [
-                        DropdownOption::new("plain", "Обычный"),
+                        DropdownOption::new("plain", t("Обычный")),
                         DropdownOption::new("beautiful", "Beautiful Lyrics"),
                         DropdownOption::new("spicy", "Spicy Lyrics"),
                     ].into(),
                 }
             }
-            SettingRow { label: "Размер текста",
+            SettingRow { label: t("Размер текста"),
                 span { class: "setting-value", "{player.settings.lyrics_size:.0} px" }
                 Slider { min: 16.0, max: 36.0, step: 1.0,
-                    value: f64::from(player.settings.lyrics_size), label: "Размер текста",
+                    value: f64::from(player.settings.lyrics_size), label: t("Размер текста"),
                     value_text: Some(format!("{:.0} px", player.settings.lyrics_size)),
                     change: move |size| ui.settings(|s| s.lyrics_size = size as f32),
                 }
             }
         }
-        Group { title: "Синхронизация",
-            Switch { label: "Следовать за текстом", hint: "Текущая строка держится в центре.",
+        Group { title: t("Синхронизация"),
+            Switch { label: t("Следовать за текстом"), hint: t("Текущая строка держится в центре."),
                 checked: player.settings.lyrics_follow, change: move |checked| ui.settings(|s| s.lyrics_follow = checked) }
-            SettingRow { label: "Сдвиг", hint: "Больше нуля — строки появляются раньше.",
-                span { class: "setting-value", "{offset:+} мс" }
-                Slider { min: -5000.0, max: 5000.0, step: 100.0, value: f64::from(offset), label: "Сдвиг синхронизации",
-                    value_text: Some(format!("{offset:+} мс")),
+            SettingRow { label: t("Сдвиг"), hint: t("Больше нуля — строки появляются раньше."),
+                span { class: "setting-value", {tf("{} мс", &[&format!("{offset:+}")])} }
+                Slider { min: -5000.0, max: 5000.0, step: 100.0, value: f64::from(offset), label: t("Сдвиг синхронизации"),
+                    value_text: Some(tf("{} мс", &[&format!("{offset:+}")])),
                     change: move |value: f64| ui.settings(|s| s.lyrics_offset_ms = (value as i32).clamp(-5000, 5000)),
                 }
             }
         }
         if player.settings.extensions.lyric_stage {
-            Group { title: "Текст на весь экран", LyricStageOptions {} }
+            Group { title: t("Текст на весь экран"), LyricStageOptions {} }
         }
         if style == LyricsStyle::Spicy {
             Group { title: "Spicy Lyrics", SpicyOptions {} }
@@ -360,33 +381,33 @@ pub(super) fn LyricStageOptions() -> Element {
     let options = &player.settings.extensions.lyric_stage_options;
     let spicy = player.settings.extensions.lyrics_style == LyricsStyle::Spicy;
     rsx! {
-        Switch { label: "Название песни слева внизу", hint: "Название и исполнитель в углу экрана.",
+        Switch { label: t("Название песни слева внизу"), hint: t("Название и исполнитель в углу экрана."),
             checked: options.now_playing,
             change: move |checked| ui.settings(|s| s.extensions.lyric_stage_options.now_playing = checked) }
-        Switch { label: "Следующий трек", hint: "Блок «Далее» под текстом, пока в очереди есть песни.",
+        Switch { label: t("Следующий трек"), hint: t("Блок «Далее» под текстом, пока в очереди есть песни."),
             checked: options.up_next,
             change: move |checked| ui.settings(|s| s.extensions.lyric_stage_options.up_next = checked) }
-        SettingRow { label: "Обложка", dropdown: true,
-            Dropdown { label: "Обложка на весь экран",
+        SettingRow { label: t("Обложка"), dropdown: true,
+            Dropdown { label: t("Обложка на весь экран"),
                 value: match options.artwork { LyricStageArtwork::Left => "left", LyricStageArtwork::Hidden => "hidden" },
                 change: move |value: String| ui.settings(|s| s.extensions.lyric_stage_options.artwork =
                     if value == "hidden" { LyricStageArtwork::Hidden } else { LyricStageArtwork::Left }),
                 options: [
-                    DropdownOption::new("left", "Слева"),
-                    DropdownOption::new("hidden", "Скрыта"),
+                    DropdownOption::new("left", t("Слева")),
+                    DropdownOption::new("hidden", t("Скрыта")),
                 ].into(),
             }
         }
-        SettingRow { label: "Фон",
-            hint: if spicy { Some("Вид размытого фона Spicy Lyrics задаётся в его настройках.".to_owned()) } else { None },
+        SettingRow { label: t("Фон"),
+            hint: if spicy { Some(t("Вид размытого фона Spicy Lyrics задаётся в его настройках.").to_owned()) } else { None },
             dropdown: true,
-            Dropdown { label: "Фон на весь экран",
+            Dropdown { label: t("Фон на весь экран"),
                 value: match options.background { LyricStageBackground::Artwork => "artwork", LyricStageBackground::Theme => "theme" },
                 change: move |value: String| ui.settings(|s| s.extensions.lyric_stage_options.background =
                     if value == "theme" { LyricStageBackground::Theme } else { LyricStageBackground::Artwork }),
                 options: [
-                    DropdownOption::new("artwork", "Размытая обложка"),
-                    DropdownOption::new("theme", "Цвет темы"),
+                    DropdownOption::new("artwork", t("Размытая обложка")),
+                    DropdownOption::new("theme", t("Цвет темы")),
                 ].into(),
             }
         }
@@ -403,11 +424,11 @@ pub(super) fn SpicyOptions(
     let player = ui.player.peek();
     let spicy = &player.settings.extensions.spicy_lyrics;
     rsx! {
-        Switch { label: "Простой режим", checked: spicy.simple, change: move |checked| ui.settings(|s| s.extensions.spicy_lyrics.simple = checked) }
-        Switch { label: "Скрывать пропетые строки на весь экран", checked: spicy.minimal, change: move |checked| ui.settings(|s| s.extensions.spicy_lyrics.minimal = checked) }
-        if spicy.romanization && has_romanization == Some(false) { p { class: "menu-note", "У этого текста нет транслитерации." } }
-        Switch { label: "Перевод", checked: spicy.translation, change: move |checked| ui.settings(|s| s.extensions.spicy_lyrics.translation = checked) }
-        if spicy.translation && has_translation == Some(false) { p { class: "menu-note", "У этого текста нет перевода." } }
+        Switch { label: t("Простой режим"), checked: spicy.simple, change: move |checked| ui.settings(|s| s.extensions.spicy_lyrics.simple = checked) }
+        Switch { label: t("Скрывать пропетые строки на весь экран"), checked: spicy.minimal, change: move |checked| ui.settings(|s| s.extensions.spicy_lyrics.minimal = checked) }
+        if spicy.romanization && has_romanization == Some(false) { p { class: "menu-note", {t("У этого текста нет транслитерации.")} } }
+        Switch { label: t("Перевод"), checked: spicy.translation, change: move |checked| ui.settings(|s| s.extensions.spicy_lyrics.translation = checked) }
+        if spicy.translation && has_translation == Some(false) { p { class: "menu-note", {t("У этого текста нет перевода.")} } }
         super::lyric_sync::LyricsPresentationOptions { has_romanization: has_romanization.unwrap_or(true) }
     }
 }
@@ -442,7 +463,7 @@ fn AccentColor(color: [u8; 3]) -> Element {
                 span { class: "accent-preview", style: "background:{format_color(color)}", "aria-hidden": "true" }
                 span { class: "native-field",
                     Placeholder { text: "#179cff", shown: draft.read().is_empty() }
-                    input { r#type: "text", "aria-label": "Цвет акцента в HEX", "aria-invalid": invalid.to_string(),
+                    input { r#type: "text", "aria-label": t("Цвет акцента в HEX"), "aria-invalid": invalid.to_string(),
                         maxlength: "7", value: "{draft}", placeholder: "#179cff",
                         oninput: move |event| draft.set(event.value()),
                         onkeydown: move |event| if event.key() == Key::Enter {
@@ -452,13 +473,13 @@ fn AccentColor(color: [u8; 3]) -> Element {
                         },
                     }
                 }
-                button { class: "button", disabled: invalid, onclick: move |_| { apply(&draft.peek()); }, "Применить" }
+                button { class: "button", disabled: invalid, onclick: move |_| { apply(&draft.peek()); }, {t("Применить")} }
             }
         };
     }
     #[cfg(not(feature = "blitz-ui"))]
     rsx! {
-        input { r#type: "color", "aria-label": "Цвет акцента", value: format_color(color),
+        input { r#type: "color", "aria-label": t("Цвет акцента"), value: format_color(color),
             oninput: move |event| { apply(&event.value()); },
         }
     }
@@ -477,7 +498,7 @@ fn SpicyConnection() -> Element {
         match tokio::task::spawn_blocking(spicy::has_key).await {
             Ok(Ok(value)) => has_key.set(Some(value)),
             Ok(Err(error)) => status.set(Some(error.message())),
-            Err(_) => status.set(Some("Не удалось прочитать данные подключения.")),
+            Err(_) => status.set(Some(t("Не удалось прочитать данные подключения."))),
         }
     });
     let set_mode = move |mode| {
@@ -496,32 +517,32 @@ fn SpicyConnection() -> Element {
     };
     let saved = has_key() == Some(true);
     let secret_label = if saved {
-        "Заменить ключ"
+        t("Заменить ключ")
     } else {
-        "Добавить ключ"
+        t("Добавить ключ")
     };
     rsx! {
         Group { title: "Spicy Lyrics Developer API",
-            note: "Неофициальная интеграция. Без ключа используются Apple Music и LRCLIB.",
-            Switch { label: "Использовать Spicy Lyrics API", checked: mode != SpicyMode::Disabled,
+            note: t("Неофициальная интеграция. Без ключа используются Apple Music и LRCLIB."),
+            Switch { label: t("Использовать Spicy Lyrics API"), checked: mode != SpicyMode::Disabled,
                 change: move |enabled| {
                     status.set(None);
                     set_mode(if enabled { SpicyMode::CommunityFirst } else { SpicyMode::Disabled });
                 },
             }
             if mode != SpicyMode::Disabled {
-                SettingRow { label: "Приоритет источников", dropdown: true,
-                    Dropdown { label: "Приоритет источников", value: if mode == SpicyMode::FillGaps { "gaps" } else { "community" },
+                SettingRow { label: t("Приоритет источников"), dropdown: true,
+                    Dropdown { label: t("Приоритет источников"), value: if mode == SpicyMode::FillGaps { "gaps" } else { "community" },
                         options: [
-                            DropdownOption::new("community", "Сначала сообщество"),
-                            DropdownOption::new("gaps", "Дополнять Apple Music"),
+                            DropdownOption::new("community", t("Сначала сообщество")),
+                            DropdownOption::new("gaps", t("Дополнять Apple Music")),
                         ].into(),
                         change: move |value: String| set_mode(if value == "gaps" { SpicyMode::FillGaps } else { SpicyMode::CommunityFirst }),
                     }
                 }
             }
-            SettingRow { label: "Публикуемый ключ",
-                hint: "Поддерживается ключ sl_pk_ с разрешением запросов без Origin.",
+            SettingRow { label: t("Публикуемый ключ"),
+                hint: t("Поддерживается ключ sl_pk_ с разрешением запросов без Origin."),
                 SecretInput { service: crate::credentials::Service::SpicyLyrics,
                     label: secret_label,
                     save: move |key: Zeroizing<String>| {
@@ -530,11 +551,11 @@ fn SpicyConnection() -> Element {
                             match tokio::task::spawn_blocking(move || spicy::save_key(&key)).await {
                                 Ok(Ok(())) => {
                                     has_key.set(Some(true));
-                                    status.set(Some("Ключ сохранён."));
+                                    status.set(Some(t("Ключ сохранён.")));
                                     refresh();
                                 }
                                 Ok(Err(error)) => status.set(Some(error.message())),
-                                Err(_) => status.set(Some("Не удалось сохранить ключ.")),
+                                Err(_) => status.set(Some(t("Не удалось сохранить ключ."))),
                             }
                         });
                     },
@@ -549,13 +570,13 @@ fn SpicyConnection() -> Element {
                             status.set(None);
                             spawn(async move {
                                 status.set(Some(match spicy::check_key().await {
-                                    Ok(()) => "Ключ проверен.",
+                                    Ok(()) => t("Ключ проверен."),
                                     Err(error) => error.message(),
                                 }));
                                 checking.set(false);
                             });
                         },
-                        if checking() { "Проверяем…" } else { "Проверить ключ" }
+                        if checking() { {t("Проверяем…")} } else { {t("Проверить ключ")} }
                     }
                     button { class: "button", disabled: checking(),
                         onclick: move |_| {
@@ -565,24 +586,24 @@ fn SpicyConnection() -> Element {
                                 match tokio::task::spawn_blocking(spicy::remove_key).await {
                                     Ok(Ok(())) => {
                                         has_key.set(Some(false));
-                                        status.set(Some("Ключ удалён."));
+                                        status.set(Some(t("Ключ удалён.")));
                                         refresh();
                                     }
                                     Ok(Err(error)) => status.set(Some(error.message())),
-                                    Err(_) => status.set(Some("Не удалось удалить ключ.")),
+                                    Err(_) => status.set(Some(t("Не удалось удалить ключ."))),
                                 }
                                 checking.set(false);
                             });
                         },
-                        "Удалить ключ"
+                        {t("Удалить ключ")}
                     }
                 }
-                button { class: "button", onclick: move |_| { let _ = webbrowser::open("https://developers.spicylyrics.org/"); }, "Портал разработчика" }
+                button { class: "button", onclick: move |_| { let _ = webbrowser::open("https://developers.spicylyrics.org/"); }, {t("Портал разработчика")} }
             }
             if let Some(message) = status() {
                 p { class: "connection-status", role: "status", "{message}" }
             } else if saved {
-                p { class: "connection-status", role: "status", "Ключ сохранён" }
+                p { class: "connection-status", role: "status", {t("Ключ сохранён")} }
             }
         }
     }
@@ -619,7 +640,7 @@ pub(super) fn SecretInput(
                 onkeydown: move |event| if cfg!(feature = "blitz-ui") && activation_key(&event) { keyboard(); },
                 "{label}"
             }
-            if failed() { small { role: "alert", "Не удалось открыть защищённый ввод." } }
+            if failed() { small { role: "alert", {t("Не удалось открыть защищённый ввод.")} } }
         }
     }
 }
@@ -694,10 +715,10 @@ fn AudioSettings() -> Element {
     let supports_aac = !matches!(player.connection, Connection::Ready { aac: false, .. });
     let volume = player.effective_volume();
     rsx! {
-        Group { title: "Звук",
-            SettingRow { label: "Громкость",
+        Group { title: t("Звук"),
+            SettingRow { label: t("Громкость"),
                 span { class: "setting-value", "{volume:.0} %" }
-                Slider { min: 0.0, max: 100.0, step: 1.0, value: f64::from(volume), label: "Громкость",
+                Slider { min: 0.0, max: 100.0, step: 1.0, value: f64::from(volume), label: t("Громкость"),
                     value_text: Some(format!("{volume:.0} %")),
                     change: move |volume| {
                         let mut state = ui.player;
@@ -707,9 +728,9 @@ fn AudioSettings() -> Element {
                 }
             }
         }
-        Group { title: "Качество",
-            SettingRow { label: "Качество потока", hint: "Действует со следующего трека или после перемотки.", dropdown: true,
-                Dropdown { label: "Качество", value: player.settings.quality.wire(),
+        Group { title: t("Качество"),
+            SettingRow { label: t("Качество потока"), hint: t("Действует со следующего трека или после перемотки."), dropdown: true,
+                Dropdown { label: t("Качество"), value: player.settings.quality.wire(),
                     change: move |value: String| if let Some(quality) = Quality::ALL.into_iter().find(|q| q.wire() == value) {
                         ui.settings(|s| s.quality = quality);
                     },
@@ -719,13 +740,13 @@ fn AudioSettings() -> Element {
                 }
             }
             if matches!(player.state.status, Playback::Playing | Playback::Paused) {
-                SettingRow { label: "Текущий трек", hint: "Перезапустить его с новым качеством.",
-                    button { class: "button", onclick: move |_| ui.update(|p| p.seek_to(p.position())), "Применить сейчас" }
+                SettingRow { label: t("Текущий трек"), hint: t("Перезапустить его с новым качеством."),
+                    button { class: "button", onclick: move |_| ui.update(|p| p.seek_to(p.position())), {t("Применить сейчас")} }
                 }
             }
         }
-        Group { title: "Быстродействие",
-            Switch { label: "Подготовка в фоне", hint: "Первый трек начинает играть быстрее.",
+        Group { title: t("Быстродействие"),
+            Switch { label: t("Подготовка в фоне"), hint: t("Первый трек начинает играть быстрее."),
                 checked: player.settings.prewarm,
                 change: move |enabled| ui.update(|p| {
                     p.settings.prewarm = enabled;
@@ -770,34 +791,34 @@ fn Connections() -> Element {
             player.connection,
             Connection::SignedOut { .. } | Connection::Ready { .. }
         ))
-    .then_some("Вход внутри приложения доступен с ядром из сборки Juniper Music.");
+    .then_some(t("Вход внутри приложения доступен с ядром из сборки Juniper Music."));
     rsx! {
         Group { title: "Apple Music", note: login_note.map(String::from),
             SettingRow {
                 label: player.connection_message().to_string(),
-                hint: (!account_region.is_empty()).then(|| format!("Регион аккаунта · {account_region}")),
+                hint: (!account_region.is_empty()).then(|| tf("Регион аккаунта · {}", &[&account_region])),
                 if connecting { super::controls::Loading { label: "", inline: true } }
                 if embedded_auth {
-                    button { class: "button primary", onclick: move |_| ui.update(begin_login), "Войти" }
+                    button { class: "button primary", onclick: move |_| ui.update(begin_login), {t("Войти")} }
                 }
-                button { class: "button", disabled: connecting, onclick: move |_| ui.update(Player::reconnect), "Переподключить" }
+                button { class: "button", disabled: connecting, onclick: move |_| ui.update(Player::reconnect), {t("Переподключить")} }
             }
-            SettingRow { label: "Регион обзора", hint: player.stores_error.map(|error| error.message().to_string()).or(Some("Чей каталог показывать в «Обзоре».".into())), dropdown: true,
-                Dropdown { label: "Регион обзора", value: player.settings.region.clone(), disabled: player.stores.is_empty(),
+            SettingRow { label: t("Регион обзора"), hint: player.stores_error.map(|error| error.message().to_string()).or(Some(t("Чей каталог показывать в «Обзоре».").into())), dropdown: true,
+                Dropdown { label: t("Регион обзора"), value: player.settings.region.clone(), disabled: player.stores.is_empty(),
                     change: move |value| ui.update(|p| {
                         p.settings.region = value;
                         p.changed();
                         p.refresh();
                     }),
-                    options: std::iter::once(DropdownOption::new("", "По региону аккаунта"))
+                    options: std::iter::once(DropdownOption::new("", t("По региону аккаунта")))
                         .chain(player.stores.iter().map(|store| DropdownOption::new(store.id.clone(), store.name.clone())))
                         .collect(),
                 }
             }
         }
-        Group { title: "О программе",
-            SettingRow { label: crate::model::APP_NAME, hint: "Неофициальный клиент Apple Music.",
-                span { class: "setting-value", "Версия {env!(\"CARGO_PKG_VERSION\")}" }
+        Group { title: t("О программе"),
+            SettingRow { label: crate::model::APP_NAME, hint: t("Неофициальный клиент Apple Music."),
+                span { class: "setting-value", {tf("Версия {}", &[&env!("CARGO_PKG_VERSION")])} }
             }
         }
     }
@@ -806,11 +827,11 @@ fn Connections() -> Element {
 /// What the status of the presence says, and whether it is a problem.
 fn discord_status(status: Status, custom: bool) -> (&'static str, &'static str, Option<&'static str>) {
     match status {
-        Status::Connected => ("Подключено", "ok", Some("Трек виден в вашем профиле, пока играет музыка.")),
-        Status::NotRunning => ("Discord не запущен", "waiting", Some("Подключимся сами, когда Discord откроется.")),
-        Status::Rejected if custom => ("Discord не принял ID", "error", Some("Проверьте свой ID приложения в разделе «Дополнительно».")),
-        Status::Rejected => ("Discord не принял ID", "error", Some("Попробуем ещё раз через минуту.")),
-        Status::Off | Status::Connecting => ("Подключаемся…", "waiting", None),
+        Status::Connected => (t("Подключено"), "ok", Some(t("Трек виден в вашем профиле, пока играет музыка."))),
+        Status::NotRunning => (t("Discord не запущен"), "waiting", Some(t("Подключимся сами, когда Discord откроется."))),
+        Status::Rejected if custom => (t("Discord не принял ID"), "error", Some(t("Проверьте свой ID приложения в разделе «Дополнительно»."))),
+        Status::Rejected => (t("Discord не принял ID"), "error", Some(t("Попробуем ещё раз через минуту."))),
+        Status::Off | Status::Connecting => (t("Подключаемся…"), "waiting", None),
     }
 }
 
@@ -834,18 +855,18 @@ fn DiscordSettings() -> Element {
     let custom = discord::custom_application_id(&player.settings).is_some();
     let (state, tone, detail) = discord_status(status(), custom);
     let id_hint = if custom {
-        "Используется вместо встроенного приложения Juniper Music."
+        t("Используется вместо встроенного приложения Juniper Music.")
     } else if !raw.is_empty() && raw != discord::built_in_application_id() {
-        "Это не ID приложения — используется встроенный."
+        t("Это не ID приложения — используется встроенный.")
     } else {
-        "Необязательно. Пустое поле — приложение Juniper Music."
+        t("Необязательно. Пустое поле — приложение Juniper Music.")
     };
     rsx! {
-        Group { title: "Статус в Discord",
-            Switch { label: "Показывать трек в Discord", hint: "Название, исполнитель и обложка в вашем профиле.",
+        Group { title: t("Статус в Discord"),
+            Switch { label: t("Показывать трек в Discord"), hint: t("Название, исполнитель и обложка в вашем профиле."),
                 checked: enabled, change: move |checked| ui.settings(|s| s.discord_enabled = checked) }
             if enabled {
-                SettingRow { label: "Подключение", hint: detail.map(str::to_owned),
+                SettingRow { label: t("Подключение"), hint: detail.map(str::to_owned),
                     span { class: "status-badge", "data-tone": tone, role: "status",
                         i { "aria-hidden": "true" }
                         "{state}"
@@ -853,22 +874,22 @@ fn DiscordSettings() -> Element {
                 }
             }
         }
-        Disclosure { label: "Дополнительно", hint: "Своё приложение Discord вместо встроенного.", open: !raw.is_empty(),
-            SettingRow { label: "ID приложения", hint: id_hint,
+        Disclosure { label: t("Дополнительно"), hint: t("Своё приложение Discord вместо встроенного."), open: !raw.is_empty(),
+            SettingRow { label: t("ID приложения"), hint: id_hint,
                 span { class: "native-field id-field",
-                    Placeholder { text: "Встроенный", shown: raw.is_empty() }
-                    input { r#type: "text", maxlength: "20", inputmode: "numeric", placeholder: "Встроенный",
-                        "aria-label": "Свой ID приложения Discord",
+                    Placeholder { text: t("Встроенный"), shown: raw.is_empty() }
+                    input { r#type: "text", maxlength: "20", inputmode: "numeric", placeholder: t("Встроенный"),
+                        "aria-label": t("Свой ID приложения Discord"),
                         value: "{player.settings.discord_id}", onkeydown: move |event| event.stop_propagation(),
                         oninput: move |event| ui.settings(|s| s.discord_id = event.value().trim().to_owned()),
                     }
                 }
             }
-            SettingRow { label: "Discord Developer Portal", hint: "Здесь создаётся своё приложение и его ID.",
+            SettingRow { label: "Discord Developer Portal", hint: t("Здесь создаётся своё приложение и его ID."),
                 if !raw.is_empty() {
-                    button { class: "button", onclick: move |_| ui.settings(|s| s.discord_id.clear()), "Сбросить" }
+                    button { class: "button", onclick: move |_| ui.settings(|s| s.discord_id.clear()), {t("Сбросить")} }
                 }
-                button { class: "button", onclick: move |_| { let _ = webbrowser::open("https://discord.com/developers/applications"); }, "Открыть" }
+                button { class: "button", onclick: move |_| { let _ = webbrowser::open("https://discord.com/developers/applications"); }, {t("Открыть")} }
             }
         }
     }
@@ -900,11 +921,11 @@ pub(super) fn SignIn() -> Element {
     let stage = player.login.stage;
     let error = player.login.error;
     rsx! {
-        Modal { title: "Вход в Apple Music",
+        Modal { title: t("Вход в Apple Music"),
             dismiss: move |_| ui.update(|p| { p.send(Command::AuthCancel); p.login = Default::default(); }),
             if let Some(error) = error {
                 p { class: "subtle", role: "alert", "{error}" }
-                button { class: "button primary", onclick: move |_| ui.update(begin_login), "Попробовать ещё раз" }
+                button { class: "button primary", onclick: move |_| ui.update(begin_login), {t("Попробовать ещё раз")} }
             } else if stage == Some(AuthStage::Credentials) {
                 if cfg!(feature = "blitz-ui") {
                     NativeAppleCredentials {}
@@ -929,13 +950,13 @@ pub(super) fn SignIn() -> Element {
                             });
                         }
                     },
-                    label { "Почта или телефон",
+                    label { {t("Почта или телефон")},
                         input { r#type: "text", name: "account", autofocus: true, required: true, maxlength: "256", autocomplete: "off" }
                     }
-                    label { "Пароль",
+                    label { {t("Пароль")},
                         input { r#type: "password", name: "pass", required: true, maxlength: "512", autocomplete: "new-password" }
                     }
-                    button { class: "button primary", r#type: "submit", "Продолжить" }
+                    button { class: "button primary", r#type: "submit", {t("Продолжить")} }
                 } }
             } else if stage == Some(AuthStage::Code) {
                 if cfg!(feature = "blitz-ui") {
@@ -950,18 +971,18 @@ pub(super) fn SignIn() -> Element {
                             }
                         }
                     },
-                    label { "Шестизначный код с доверенного устройства",
+                    label { {t("Шестизначный код с доверенного устройства")},
                         input { r#type: "text", name: "code", inputmode: "numeric", pattern: "[0-9]{6}",
                             autocomplete: "off", autofocus: true, required: true, maxlength: "6" }
                     }
-                    button { class: "button primary", r#type: "submit", "Подтвердить" }
+                    button { class: "button primary", r#type: "submit", {t("Подтвердить")} }
                 } }
             } else {
                 super::controls::Loading {
                     label: match stage {
-                        Some(AuthStage::Verifying) => "Проверяем код…",
-                        Some(AuthStage::Session) => "Сохраняем сессию…",
-                        _ => "Подключаемся к Apple Music…",
+                        Some(AuthStage::Verifying) => t("Проверяем код…"),
+                        Some(AuthStage::Session) => t("Сохраняем сессию…"),
+                        _ => t("Подключаемся к Apple Music…"),
                     },
                 }
             }
@@ -1007,7 +1028,7 @@ fn NativeAppleCredentials() -> Element {
     let mut submit = prompt;
     rsx! {
         div { class: "login-form",
-            label { "Почта или телефон",
+            label { {t("Почта или телефон")},
                 input { r#type: "text", name: "account", maxlength: "256", autocomplete: "off",
                     oninput: move |event| account.set(Zeroizing::new(event.value())),
                     onkeydown: move |event| if event.key() == Key::Enter && activation_key(&event) { submit(); },
@@ -1015,9 +1036,9 @@ fn NativeAppleCredentials() -> Element {
             }
             button { class: "button primary", disabled: !enabled, onclick: move |_| click(),
                 onkeydown: move |event| if activation_key(&event) { keyboard(); },
-                "Ввести пароль"
+                {t("Ввести пароль")}
             }
-            if failed() { p { class: "subtle", role: "alert", "Не удалось открыть защищённый ввод." } }
+            if failed() { p { class: "subtle", role: "alert", {t("Не удалось открыть защищённый ввод.")} } }
         }
     }
 }
@@ -1041,7 +1062,7 @@ fn NativeAppleCode() -> Element {
     };
     rsx! {
         div { class: "login-form",
-            label { "Шестизначный код с доверенного устройства",
+            label { {t("Шестизначный код с доверенного устройства")},
                 input { r#type: "text", name: "code", inputmode: "numeric", autocomplete: "off", maxlength: "6",
                     oninput: move |event| code.set(Zeroizing::new(event.value())),
                     onkeydown: move |event| if event.key() == Key::Enter && activation_key(&event) { submit(); },
@@ -1049,7 +1070,7 @@ fn NativeAppleCode() -> Element {
             }
             button { class: "button primary", disabled: !valid_apple_code(&code.read()), onclick: move |_| submit(),
                 onkeydown: move |event| if activation_key(&event) { submit(); },
-                "Подтвердить"
+                {t("Подтвердить")}
             }
         }
     }

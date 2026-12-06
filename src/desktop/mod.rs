@@ -19,11 +19,14 @@ mod system_media;
 #[cfg(feature = "blitz-ui")]
 mod starfield;
 #[cfg(all(test, feature = "blitz-ui", not(feature = "dioxus-ui")))] mod stress;
+#[cfg(all(test, feature = "blitz-ui", not(feature = "dioxus-ui")))]
+mod i18n_tests;
 mod themes;
 mod video;
 
 use crate::{
     engine::{Engine, Event as CoreEvent},
+    i18n::t,
     model::{Settings, settings_path},
 };
 use controls::{ContextMenu, Glyph, IconButton, Transport};
@@ -34,6 +37,7 @@ use tokio::sync::Notify;
 
 pub fn launch() {
     let settings = Settings::load(&settings_path());
+    crate::i18n::apply(settings.language);
     let runtime = tokio::runtime::Builder::new_multi_thread()
         .worker_threads(2)
         .enable_all()
@@ -139,6 +143,8 @@ impl Ui {
     fn settings(self, f: impl FnOnce(&mut Settings)) {
         self.update(|player| {
             f(&mut player.settings);
+            // A new language re-renders the whole interface (see the key in `App`).
+            crate::i18n::apply(player.settings.language);
             player.changed();
         });
     }
@@ -381,17 +387,23 @@ fn App() -> Element {
     };
     #[cfg(not(feature = "blitz-ui"))]
     let breakpoints = "";
+    // Keyed by the interface language, so a new language mounts every component afresh
+    // instead of leaving a memoized one with the old text.
+    let language = crate::i18n::current().code();
     rsx! {
         if cfg!(feature = "blitz-ui") {
             NativeBackground { enabled: settings.extensions.cosmic_sky, animated: animations, motion: settings.extensions.cosmic_motion, resizing: rail.is_some() }
         }
         plugins::ui::Styles {}
+        for language in [language] {
         div {
+            key: "{language}",
             id: "juniper",
+            lang: language,
             class: if mini { "app mini" } else { "app" },
             "data-theme": theme,
             "data-renderer": if cfg!(feature = "blitz-ui") { "native" } else { "webview" },
-            "data-content-width": breakpoints,
+            "data-content-width": breakpoints.clone(),
             "data-palette": settings.palette.key(),
             "data-plugin-theme": plugin_theme.map(|plugin| plugin.manifest.id.as_str()),
             "data-stars": settings.extensions.cosmic_sky.to_string(),
@@ -407,7 +419,7 @@ fn App() -> Element {
             "data-compact": settings.compact.to_string(),
             "data-collapsed": collapsed.to_string(),
             "data-resizing": rail.is_some().then_some("true"),
-            style: css,
+            style: css.clone(),
             onpointerdown: move |event| {
                 use dioxus::html::{input_data::MouseButton, point_interaction::PointerInteraction};
                 match event.trigger_button() {
@@ -439,6 +451,7 @@ fn App() -> Element {
             marketplace::Detail {}
             if player.login.visible { preferences::SignIn {} }
             controls::Overlay {}
+        }
         }
     }
 }
@@ -486,13 +499,13 @@ fn PlaybackFeedback() -> Element {
     let player = ui.player.peek();
     rsx! {
         if let Some((notice, _)) = player.notice {
-            div { class: "toast", role: "status", "{notice}" }
+            div { class: "toast", role: "status", {crate::i18n::tr(notice)} }
         } else if let Some((notice, _)) = &player.plugins.notice {
             div { class: "toast plugin-toast", role: "status", "{notice}" }
         } else if player.pending_collection.is_some() {
-            div { class: "toast", controls::Loading { label: "Загружаем треки подборки…", inline: true } }
+            div { class: "toast", controls::Loading { label: t("Загружаем треки подборки…"), inline: true } }
         } else if player.wave_pending {
-            div { class: "toast", controls::Loading { label: "Подбираем треки для волны…", inline: true } }
+            div { class: "toast", controls::Loading { label: t("Подбираем треки для волны…"), inline: true } }
         }
         if player.confirmation.is_some() { Confirm {} }
     }
@@ -508,13 +521,13 @@ fn Sidebar() -> Element {
     let active_tab = player.active_library_tab();
     let fade = themes::use_sidebar_fade(player.settings.palette);
     rsx! {
-        aside { class: "sidebar", "aria-label": "Навигация", "data-fade": fade,
+        aside { class: "sidebar", "aria-label": t("Навигация"), "data-fade": fade,
             nav { id: themes::SIDEBAR_LIST,
                 div { class: "nav-group",
-                    button { class: "nav-item", title: "Поиск (Ctrl+K)", "aria-label": "Поиск", "aria-haspopup": "dialog",
+                    button { class: "nav-item", title: t("Поиск (Ctrl+K)"), "aria-label": t("Поиск"), "aria-haspopup": "dialog",
                         onclick: move |_| search::open(ui, ""),
                         Glyph { name: "search" }
-                        span { "Поиск" }
+                        span { {t("Поиск")} }
                     }
                     NavButton { view: View::ForYou, icon: "home", selected: player.view == View::ForYou }
                     NavButton { view: View::Browse, icon: "browse", selected: player.view == View::Browse }
@@ -522,15 +535,15 @@ fn Sidebar() -> Element {
                 }
                 div { class: "nav-group",
                     div { class: "rail-library", "data-current": active_tab.is_some().to_string(),
-                            ContextMenu { icon: "library", label: "Разделы медиатеки", class: "library-flyout",
-                                div { class: "flyout-heading", "Медиатека" }
+                            ContextMenu { icon: "library", label: t("Разделы медиатеки"), class: "library-flyout",
+                                div { class: "flyout-heading", {t("Медиатека")} }
                                 LibraryLinks { active_tab }
                             }
                     }
                     div { class: "expanded-library",
                         button { class: "nav-item library-toggle", "aria-expanded": library_open().to_string(),
                             onclick: move |_| library_open.toggle(),
-                            Glyph { name: "library" } span { "Медиатека" } Glyph { name: "down" }
+                            Glyph { name: "library" } span { {t("Медиатека")} } Glyph { name: "down" }
                         }
                         if library_open() {
                             div { class: "library-links", LibraryLinks { active_tab } }
@@ -559,7 +572,7 @@ fn Sidebar() -> Element {
                     let mut rail = ui.rail;
                     rail.set(Some(RailDrag { start: x, offset: f64::from(width) - x, width: None }));
                 },
-                "aria-orientation": "vertical", "aria-label": "Ширина бокового меню",
+                "aria-orientation": "vertical", "aria-label": t("Ширина бокового меню"),
                 "aria-valuemin": "58", "aria-valuemax": "340",
                 "aria-valuenow": if collapsed { 58 } else { player.settings.sidebar_width.round() as i32 },
                 onkeydown: move |event| {
@@ -587,7 +600,7 @@ fn Sidebar() -> Element {
                     }
                 },
             }
-            span { class: "sr-only", if collapsed { "Меню свёрнуто" } }
+            span { class: "sr-only", if collapsed { {t("Меню свёрнуто")} } }
         }
     }
 }
@@ -697,18 +710,18 @@ fn Confirm() -> Element {
     let window = shell::use_window();
     let item = ui.player.peek().confirmation.clone();
     let (title, label) = match item {
-        Some(Confirmation::ClearQueue) => ("Очистить очередь?", "Очистить"),
+        Some(Confirmation::ClearQueue) => (t("Очистить очередь?"), t("Очистить")),
         Some(Confirmation::ReplaceQueue { .. } | Confirmation::ReplaceLibraryQueue { .. }) => {
-            ("Заменить очередь?", "Заменить")
+            (t("Заменить очередь?"), t("Заменить"))
         }
-        Some(Confirmation::Exit) => ("Закрыть Juniper Music?", "Закрыть"),
+        Some(Confirmation::Exit) => (t("Закрыть Juniper Music?"), t("Закрыть")),
         None => return rsx! {},
     };
     rsx! {
         Modal { title,
             dismiss: move |_| ui.update(|p| p.confirmation = None),
             div { class: "modal-actions",
-                button { class: "button", onclick: move |_| ui.update(|p| p.confirmation = None), "Отмена" }
+                button { class: "button", onclick: move |_| ui.update(|p| p.confirmation = None), {t("Отмена")} }
                 button { class: "button primary", onclick: move |_| {
                     let mut state = ui.player;
                     let item = state.write().confirmation.take();
@@ -735,7 +748,7 @@ fn Modal(title: String, dismiss: EventHandler<MouseEvent>, children: Element) ->
                 onkeydown: move |event| event.stop_propagation(),
                 div { class: "modal-title",
                     h2 { "{title}" }
-                    IconButton { icon: "close", label: "Закрыть", action: dismiss }
+                    IconButton { icon: "close", label: t("Закрыть"), action: dismiss }
                 }
                 {children}
             }

@@ -3,6 +3,8 @@
 //! attribute selector leaks what the page shows. Packages therefore get no network at all from
 //! CSS: only `data:` images, no imports, no escapes or entities that could spell either back.
 
+use crate::i18n::{t, tf};
+
 /// The largest stylesheet a package may ship, after comments are removed.
 pub const MAX_CSS: usize = 256 * 1024;
 
@@ -40,7 +42,7 @@ pub const PUBLIC_TOKENS: [&str; 26] = [
 /// of another token, a named colour or a length. Nothing that could close the declaration.
 pub fn check_token(name: &str, value: &str) -> Result<(), String> {
     if !PUBLIC_TOKENS.contains(&name) {
-        return Err(format!("токен «{name}» не из публичного списка"));
+        return Err(tf("токен «{}» не из публичного списка", &[&name]));
     }
     let lower = value.trim().to_ascii_lowercase();
     let allowed = |c: char| c.is_ascii_alphanumeric() || " #%.,()-+/".contains(c);
@@ -55,7 +57,7 @@ pub fn check_token(name: &str, value: &str) -> Result<(), String> {
             || function.iter().any(|f| lower.starts_with(f))
             || lower.chars().all(|c| c.is_ascii_lowercase())
             || lower.chars().next().is_some_and(|c| c.is_ascii_digit()));
-    if ok { Ok(()) } else { Err(format!("значение токена «{name}» — не цвет и не размер: {value}")) }
+    if ok { Ok(()) } else { Err(tf("значение токена «{}» — не цвет и не размер: {}", &[&name, &value])) }
 }
 
 /// Custom properties for `#juniper` from a theme's checked tokens.
@@ -72,7 +74,7 @@ fn strip_comments(css: &str) -> Result<String, String> {
     let mut rest = css;
     while let Some(start) = rest.find("/*") {
         out.push_str(&rest[..start]);
-        let end = rest[start + 2..].find("*/").ok_or("незакрытый комментарий")?;
+        let end = rest[start + 2..].find("*/").ok_or(t("незакрытый комментарий"))?;
         out.push(' ');
         rest = &rest[start + 2 + end + 2..];
     }
@@ -84,13 +86,13 @@ fn strip_comments(css: &str) -> Result<String, String> {
 pub fn sanitize_css(css: &str) -> Result<String, String> {
     let css = strip_comments(css)?;
     if css.len() > MAX_CSS {
-        return Err(format!("таблица стилей больше {} КБ", MAX_CSS / 1024));
+        return Err(tf("таблица стилей больше {} КБ", &[&(MAX_CSS / 1024)]));
     }
     if css.contains('\\') {
-        return Err("экранирование «\\» в CSS запрещено: пишите символы как есть".into());
+        return Err(t("экранирование «\\» в CSS запрещено: пишите символы как есть").into());
     }
     if css.chars().any(|c| c.is_control() && !matches!(c, '\n' | '\r' | '\t')) {
-        return Err("управляющие символы в CSS".into());
+        return Err(t("управляющие символы в CSS").into());
     }
     // Blitz decodes HTML entities in <style> text, so `&#58;` would turn back into `:`.
     let bytes = css.as_bytes();
@@ -102,22 +104,22 @@ pub fn sanitize_css(css: &str) -> Result<String, String> {
             letters > 0 && next.get(letters) == Some(&b';')
         };
         if numeric || named {
-            return Err("HTML-сущности в CSS запрещены".into());
+            return Err(t("HTML-сущности в CSS запрещены").into());
         }
     }
     let lower = css.to_ascii_lowercase();
     for forbidden in ["@import", "@namespace", "image-set(", "src(", "expression(", "javascript:", "-moz-binding", "behavior:"] {
         if lower.contains(forbidden) {
-            return Err(format!("«{forbidden}» в CSS пакета запрещено"));
+            return Err(tf("«{}» в CSS пакета запрещено", &[&forbidden]));
         }
     }
     if lower.contains("//") && lower.match_indices("//").any(|(index, _)| !inside_data_url(&lower, index)) {
-        return Err("адреса в CSS запрещены: пакет не ходит в сеть".into());
+        return Err(t("адреса в CSS запрещены: пакет не ходит в сеть").into());
     }
     for (index, _) in lower.match_indices("url(") {
         let target = lower[index + 4..].trim_start().trim_start_matches(['"', '\'']);
         if !target.starts_with("data:image/") {
-            return Err("url() в CSS пакета — только data:image/…".into());
+            return Err(t("url() в CSS пакета — только data:image/…").into());
         }
     }
     Ok(css)

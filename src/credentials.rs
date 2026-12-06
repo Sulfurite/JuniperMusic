@@ -18,7 +18,7 @@ impl Service {
 
     fn label(self) -> &'static str {
         match self {
-            Self::SpicyLyrics => "Ключ Spicy Lyrics Developer API",
+            Self::SpicyLyrics => crate::i18n::t("Ключ Spicy Lyrics Developer API"),
         }
     }
 }
@@ -175,11 +175,11 @@ mod platform {
     }
 
     pub(crate) fn prompt(service: Service) -> io::Result<Option<Zeroizing<String>>> {
-        prompt_secret(service.label(), "Введите ключ в поле «Пароль».")
+        prompt_secret(service.label(), crate::i18n::t("Введите ключ в поле «Пароль»."))
     }
 
     pub(crate) fn prompt_apple_password() -> io::Result<Option<Zeroizing<String>>> {
-        prompt_secret("Apple Music", "Введите пароль Apple Account.")
+        prompt_secret("Apple Music", crate::i18n::t("Введите пароль Apple Account."))
     }
 
     fn prompt_secret(label: &str, message: &str) -> io::Result<Option<Zeroizing<String>>> {
