@@ -1,0 +1,19 @@
+{
+  "api": 1,
+  "id": "lyric-stage",
+  "kind": "extension",
+  "name": "Текст на весь экран",
+  "version": "1.0.0",
+  "author": "Juniper",
+  "description": "Обложка, управление и текст песни на весь экран, как на сцене.",
+  "tags": [
+    "тексты",
+    "плеер"
+  ],
+  "updated": "2026-12-03",
+  "contributes": {
+    "features": [
+      "lyrics-stage"
+    ]
+  }
+}

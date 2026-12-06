@@ -1,0 +1,19 @@
+{
+  "api": 1,
+  "id": "artist-data",
+  "kind": "extension",
+  "name": "Данные об артистах",
+  "version": "1.0.0",
+  "author": "Juniper",
+  "description": "Слушатели Spotify и Яндекс Музыки по отдельности или суммой. Предстоящие релизы из Яндекс Музыки.",
+  "tags": [
+    "артисты",
+    "данные"
+  ],
+  "updated": "2026-12-02",
+  "contributes": {
+    "features": [
+      "artist-stats"
+    ]
+  }
+}

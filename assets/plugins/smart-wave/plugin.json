@@ -1,0 +1,20 @@
+{
+  "api": 1,
+  "id": "smart-wave",
+  "kind": "extension",
+  "name": "Smart Wave",
+  "version": "1.0.0",
+  "author": "Shinsha1337",
+  "description": "Продолжает музыку похожими треками, когда очередь закончилась.",
+  "tags": [
+    "очередь",
+    "рекомендации"
+  ],
+  "updated": "2026-12-02",
+  "homepage": "https://github.com/Shinsha1337/smart-wave",
+  "contributes": {
+    "features": [
+      "smart-queue"
+    ]
+  }
+}

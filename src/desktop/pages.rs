@@ -12,10 +12,11 @@ use super::{
     time_text,
 };
 use crate::{
+    artist_data::Provider,
     catalog::{ArtistSection, Collection, FavoriteKey, FavoriteTarget, Group, Page, public_music_url},
     engine::Connection,
     lyrics::LyricsContent,
-    model::{LyricsStyle, Playback, Track},
+    model::{ArtistListenersSource, LyricsStyle, Playback, Track},
 };
 use dioxus::prelude::*;
 use std::sync::Arc;
@@ -845,12 +846,29 @@ fn ArtistListeners() -> Element {
     let ui = use_context::<Ui>();
     let _ = ui.structure.read();
     let player = ui.player.peek();
-    let Some(info) = player.yandex_info.as_ref() else {
-        return rsx! {};
+    let mode = player.settings.extensions.artist_listeners;
+    let count = |provider: Provider| {
+        player.artist_data.get(&provider).and_then(|info| info.monthly_listeners)
     };
-    let Some(count) = info.monthly_listeners else {
-        return rsx! {};
-    };
+    if mode == ArtistListenersSource::BothSum
+        && let (Some(yandex), Some(spotify)) = (count(Provider::Yandex), count(Provider::Spotify))
+    {
+        return listener_count(
+            u128::from(yandex) + u128::from(spotify),
+            "Яндекс Музыка + Spotify",
+            Some("Один человек может учитываться в обоих сервисах."),
+        );
+    }
+    rsx! {
+        for provider in Provider::ALL {
+            if provider.enabled(mode) && let Some(count) = count(provider) {
+                {listener_count(u128::from(count), provider.label(), None)}
+            }
+        }
+    }
+}
+
+fn listener_count(count: u128, source: &str, hint: Option<&str>) -> Element {
     let count = count.to_string();
     let mut formatted = String::new();
     for (index, digit) in count.bytes().enumerate() {
@@ -860,8 +878,8 @@ fn ArtistListeners() -> Element {
         formatted.push(char::from(digit));
     }
     rsx! {
-        p { class: "artist-monthly-listeners",
-            "{formatted} слушателей в месяц"
+        p { class: "artist-monthly-listeners", title: hint,
+            "{formatted} слушателей в месяц · {source}"
         }
     }
 }
@@ -910,8 +928,8 @@ fn ArtistHighlights(
     let _ = ui.structure.read();
     let player = ui.player.peek();
     let upcoming = player
-        .yandex_info
-        .as_ref()
+        .artist_data
+        .get(&Provider::Yandex)
         .and_then(|info| info.upcoming.as_ref());
     let tracks_empty = tracks.is_empty();
     let release_date = latest_release
@@ -1136,7 +1154,9 @@ mod artist_layout {
     fn app() -> Element {
         let player = use_hook(|| {
             let mut player = Player::from_settings(crate::model::Settings::default(), std::path::PathBuf::new(), None);
-            player.yandex_info = Some(Arc::new(crate::yandex::ArtistInfo { monthly_listeners: Some(1_234_567), upcoming: None }));
+            player.artist_data.insert(Provider::Yandex, Arc::new(crate::artist_data::ArtistInfo {
+                monthly_listeners: Some(1_234_567), upcoming: None, cache_lifetime: crate::artist_data::CACHE_LIFETIME,
+            }));
             CopyValue::new(player)
         });
         use_context_provider(|| Ui {
@@ -1187,6 +1207,27 @@ mod artist_layout {
         rect.y + rect.height / 2.0
     }
 
+    #[test]
+    fn artist_listeners_show_available_counts_then_sum_or_two_rows() {
+        use dioxus::dioxus_core::{ScopeId, consume_context_from_scope};
+
+        WIDTH.set(1280);
+        let mut doc = Headless::new(app, 1280, 800);
+        let ui = doc.update(|| consume_context_from_scope::<Ui>(ScopeId::APP)).unwrap();
+        let selector = ".artist-monthly-listeners";
+        let yandex = "1\u{202f}234\u{202f}567 слушателей в месяц · Яндекс Музыка";
+        doc.update(|| ui.settings(|s| s.extensions.artist_listeners = ArtistListenersSource::BothSum));
+        assert_eq!(doc.texts(selector), [yandex]);
+        doc.update(|| ui.update(|p| {
+            p.artist_data.insert(Provider::Spotify, Arc::new(crate::artist_data::ArtistInfo {
+                monthly_listeners: Some(765_433), upcoming: None, cache_lifetime: crate::artist_data::CACHE_LIFETIME,
+            }));
+        }));
+        assert_eq!(doc.texts(selector), ["2\u{202f}000\u{202f}000 слушателей в месяц · Яндекс Музыка + Spotify"]);
+        doc.update(|| ui.settings(|s| s.extensions.artist_listeners = ArtistListenersSource::BothSeparate));
+        assert_eq!(doc.texts(selector), [yandex, "765\u{202f}433 слушателей в месяц · Spotify"]);
+    }
+
     /// Apple Music's artist page: a full-width portrait with the name and three round buttons
     /// centred at its foot, share and "…" in its top-right corner; below, the latest release on
     /// the left and two columns of three top songs on the right (under the release when
@@ -1216,7 +1257,7 @@ mod artist_layout {
             let name = rect(&doc, ".artist-hero h1");
             let listeners = rect(&doc, ".artist-monthly-listeners");
             let controls = rect(&doc, ".artist-hero-controls");
-            assert_eq!(doc.text(".artist-monthly-listeners").as_deref(), Some("1\u{202f}234\u{202f}567 слушателей в месяц"));
+            assert_eq!(doc.text(".artist-monthly-listeners").as_deref(), Some("1\u{202f}234\u{202f}567 слушателей в месяц · Яндекс Музыка"));
             for (what, block) in [("name", &name), ("listeners", &listeners), ("controls", &controls)] {
                 assert!((centre(block) - page / 2.0).abs() < 1.5, "{}: {block:?}", at(what));
             }

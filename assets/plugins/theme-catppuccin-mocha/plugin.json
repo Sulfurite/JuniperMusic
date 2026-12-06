@@ -1,0 +1,19 @@
+{
+  "api": 1,
+  "id": "theme-catppuccin-mocha",
+  "kind": "theme",
+  "name": "Dribbblish · Catppuccin Mocha",
+  "version": "1.0.0",
+  "author": "spicetify-themes",
+  "description": "Тёплая пастель Catppuccin Mocha в раскладке Dribbblish.",
+  "tags": [
+    "тема",
+    "тёмная",
+    "dribbblish"
+  ],
+  "updated": "2026-12-02",
+  "homepage": "https://github.com/spicetify/spicetify-themes",
+  "theme": {
+    "appearance": "follow"
+  }
+}

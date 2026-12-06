@@ -1,0 +1,18 @@
+{
+  "api": 1,
+  "id": "theme-sharkblue",
+  "kind": "theme",
+  "name": "SharkBlue",
+  "version": "1.0.0",
+  "author": "spicetify-themes",
+  "description": "Графитовые панели и яркий синий акцент.",
+  "tags": [
+    "тема",
+    "тёмная"
+  ],
+  "updated": "2026-12-04",
+  "homepage": "https://github.com/spicetify/spicetify-themes",
+  "theme": {
+    "appearance": "follow"
+  }
+}

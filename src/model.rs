@@ -352,6 +352,34 @@ pub enum WaveMode {
     Discovery,
 }
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum ArtistListenersSource {
+    #[default]
+    Yandex,
+    Spotify,
+    None,
+    BothSum,
+    BothSeparate,
+}
+
+#[cfg(feature = "dioxus-app")]
+impl ArtistListenersSource {
+    pub const CHOICES: [(Self, &str, &str); 5] = [
+        (Self::Yandex, "yandex", "Яндекс Музыка"),
+        (Self::Spotify, "spotify", "Spotify"),
+        (Self::BothSum, "both-sum", "Оба сервиса (сумма)"),
+        (Self::BothSeparate, "both-separate", "Оба сервиса (отдельно)"),
+        (Self::None, "none", "Не показывать"),
+    ];
+
+    pub fn choice(self) -> (&'static str, &'static str) {
+        Self::CHOICES
+            .into_iter()
+            .find_map(|(source, key, label)| (source == self).then_some((key, label)))
+            .expect("every source has a choice")
+    }
+}
+
 #[derive(Clone, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Extensions {
@@ -365,7 +393,9 @@ pub struct Extensions {
     pub cosmic_motion: bool,
     pub wave_mini: bool,
     pub wave_mode: WaveMode,
-    pub yandex_artist: bool,
+    #[serde(rename = "yandex_artist")]
+    pub artist_data: bool,
+    pub artist_listeners: ArtistListenersSource,
     /// Third-party packages (desktop::plugins) by id: on or off, and their settings.
     pub plugins: std::collections::BTreeMap<String, PluginState>,
     /// The id of the third-party theme in use, which replaces `Settings::palette`.
@@ -393,7 +423,8 @@ impl Default for Extensions {
             cosmic_motion: false,
             wave_mini: true,
             wave_mode: WaveMode::Off,
-            yandex_artist: true,
+            artist_data: true,
+            artist_listeners: ArtistListenersSource::default(),
             plugins: std::collections::BTreeMap::new(),
             plugin_theme: None,
         }

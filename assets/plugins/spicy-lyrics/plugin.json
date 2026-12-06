@@ -1,0 +1,21 @@
+{
+  "api": 1,
+  "id": "spicy-lyrics",
+  "kind": "extension",
+  "name": "Spicy Lyrics",
+  "version": "1.0.0",
+  "author": "GamerNation12",
+  "description": "Фон из цветов обложки, светящийся текст по слогам, перевод и транслитерация.",
+  "tags": [
+    "тексты",
+    "фон",
+    "перевод"
+  ],
+  "updated": "2026-12-03",
+  "homepage": "https://github.com/GamerNation12/spicetify-extensions/tree/main/spicy-lyrics",
+  "contributes": {
+    "features": [
+      "spicy-lyrics"
+    ]
+  }
+}

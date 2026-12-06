@@ -25,7 +25,8 @@ impl Host {
             .plugin_theme
             .as_deref()
             .and_then(|id| self.find(id))
-            .filter(|plugin| plugin.manifest.kind == Kind::Theme)
+            // The bundled themes still draw through `themes.rs` and the palette.
+            .filter(|plugin| plugin.manifest.kind == Kind::Theme && !plugin.bundled)
     }
 
     /// Enabled extensions, in catalogue order.
@@ -251,11 +252,14 @@ pub(in crate::desktop) fn Details(plugin: &'static Plugin, installed: bool) -> E
             div { class: "setting-row",
                 div { class: "setting-text",
                     strong { "Разрешения" }
-                    if manifest.permissions.is_empty() {
+                    if manifest.permissions.is_empty() && manifest.contributes.features.is_empty() {
                         span { "Ничего сверх своих настроек, страницы и стилей." }
                     }
                     for permission in manifest.permissions.iter() {
                         span { key: "{permission.key()}", class: "plugin-permission", "data-permission": permission.key(), "{permission.label()}" }
+                    }
+                    for feature in manifest.contributes.features.iter() {
+                        span { key: "{feature.key()}", class: "plugin-permission", "data-feature": feature.key(), "{feature.label()}" }
                     }
                 }
             }
@@ -333,25 +337,21 @@ pub(in crate::desktop) fn Installed() -> Element {
     let problems = player.plugins.problems.clone();
     let folder = player.plugins.folder().map(|folder| folder.to_path_buf());
     drop(player);
+    // Packages dropped into the folder show up the next time the catalogue opens.
+    use_hook(move || {
+        spawn(async move {
+            ui.update(|player| {
+                player.plugins.refresh();
+                Host::sync(player);
+            });
+        })
+    });
     rsx! {
         div { class: "plugin-bar",
-            span { class: "market-note",
-                "Сторонние расширения и темы ставятся папкой в "
-                code { {folder.as_ref().map_or_else(String::new, |folder| folder.display().to_string())} }
-                ". Как их писать — docs/plugins.md."
-            }
-            div { class: "plugin-bar-actions",
-                button { class: "button plugin-open-folder", disabled: folder.is_none(),
-                    onclick: move |_| if let Some(folder) = &folder { open_folder(folder) },
-                    "Открыть папку"
-                }
-                button { class: "button plugin-reload",
-                    onclick: move |_| ui.update(|player| {
-                        player.plugins.reload();
-                        Host::sync(player);
-                    }),
-                    "Обновить"
-                }
+            button { class: "button plugin-open-folder", disabled: folder.is_none(),
+                title: folder.as_ref().map(|folder| folder.display().to_string()),
+                onclick: move |_| if let Some(folder) = &folder { open_folder(folder) },
+                "Открыть папку расширений"
             }
         }
         if !problems.is_empty() {

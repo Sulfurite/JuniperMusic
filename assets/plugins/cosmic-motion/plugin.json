@@ -1,0 +1,21 @@
+{
+  "api": 1,
+  "id": "cosmic-motion",
+  "kind": "extension",
+  "name": "Black Cosmic Motion",
+  "version": "1.0.0",
+  "author": "nlovx",
+  "description": "Звёзды вспыхивают в такт строкам песни и замедляются, когда музыка на паузе.",
+  "tags": [
+    "фон",
+    "анимация",
+    "тексты"
+  ],
+  "updated": "2026-12-03",
+  "homepage": "https://github.com/nlovx/spicetify-cosmic",
+  "contributes": {
+    "features": [
+      "starfield-motion"
+    ]
+  }
+}

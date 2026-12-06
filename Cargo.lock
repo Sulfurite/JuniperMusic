@@ -3910,6 +3910,7 @@ dependencies = [
  "anyrender",
  "anyrender_vello_cpu",
  "arboard",
+ "base64 0.22.1",
  "blitz-dom",
  "blitz-paint",
  "blitz-shell",

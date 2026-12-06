@@ -1,0 +1,18 @@
+{
+  "api": 1,
+  "id": "queue-time",
+  "kind": "extension",
+  "name": "Queue Time",
+  "version": "1.0.0",
+  "author": "Juniper",
+  "description": "Число треков и общая длительность очереди прямо над списком.",
+  "tags": [
+    "очередь"
+  ],
+  "updated": "2026-11-30",
+  "contributes": {
+    "features": [
+      "queue-time"
+    ]
+  }
+}

@@ -323,6 +323,9 @@ fn App() -> Element {
     let theme = match plugin_theme.and_then(|plugin| plugin.manifest.theme.as_ref()) {
         Some(_) if settings.extensions.cosmic_sky => "dark",
         Some(theme) if theme.appearance == plugins::manifest::Appearance::Light => "light",
+        Some(theme) if theme.appearance == plugins::manifest::Appearance::Follow => {
+            themes::appearance(crate::model::Palette::Default, settings.appearance, false)
+        }
         Some(_) => "dark",
         None => themes::appearance(settings.palette, settings.appearance, settings.extensions.cosmic_sky),
     };

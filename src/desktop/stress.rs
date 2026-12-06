@@ -1132,7 +1132,9 @@ mod whole_app {
         fn show(doc: &mut Headless, ui: Ui, full: bool) {
             go(doc, ui, Route::Collection("artists"));
             doc.update(|| ui.update(|p| {
-                p.yandex_info = Some(Arc::new(crate::yandex::ArtistInfo { monthly_listeners: Some(2_345_678), upcoming: None }));
+                p.artist_data.insert(crate::artist_data::Provider::Yandex, Arc::new(crate::artist_data::ArtistInfo {
+                    monthly_listeners: Some(2_345_678), upcoming: None, cache_lifetime: crate::artist_data::CACHE_LIFETIME,
+                }));
                 p.page = Some(Ok(artist_page(full)));
             }));
         }
@@ -1701,10 +1703,12 @@ mod whole_app {
             doc.update(|| ui.update(|p| p.queue_panel_open = false));
 
             // Artist data: listeners on the artist page.
-            let info = || Some(Arc::new(crate::yandex::ArtistInfo { monthly_listeners: Some(2_481_903), upcoming: None }));
+            let info = Arc::new(crate::artist_data::ArtistInfo {
+                monthly_listeners: Some(2_481_903), upcoming: None, cache_lifetime: crate::artist_data::CACHE_LIFETIME,
+            });
             doc.update(|| ui.update(|p| p.open_collection(collection("north", "artists", "Северное сияние"))));
             feed(&mut doc, ui);
-            doc.update(|| ui.update(|p| p.yandex_info = info()));
+            doc.update(|| ui.update(|p| { p.artist_data.insert(crate::artist_data::Provider::Yandex, info); }));
             let window = shot(&mut doc, "artist-data");
             let listeners = doc.rect(".artist-monthly-listeners").expect("the artist page shows listeners");
             save(&window, around(listeners, 560, &window), "artist-data");
@@ -1756,6 +1760,31 @@ mod whole_app {
             go(&mut doc, ui, Route::View(View::Settings));
             click(&mut doc, ".settings-tab[data-section=\"extensions\"]");
             (doc, ui)
+        }
+
+        #[test]
+        fn artist_data_source_can_be_changed_from_the_extension_card() {
+            use crate::model::ArtistListenersSource;
+
+            let runtime = runtime();
+            let _runtime = runtime.enter();
+            let (mut doc, ui) = open_catalogue(1100, 1500);
+            click(&mut doc, ".market-card[data-key=\"artist-data\"] .market-open");
+            let dropdown = ".market-options .native-select";
+            let selected = ".market-options .native-select-value";
+            assert_eq!(doc.text(selected).as_deref(), Some("Яндекс Музыка"));
+            for (index, label, source) in [
+                (2, "Spotify", ArtistListenersSource::Spotify),
+                (3, "Оба сервиса (сумма)", ArtistListenersSource::BothSum),
+                (4, "Оба сервиса (отдельно)", ArtistListenersSource::BothSeparate),
+                (5, "Не показывать", ArtistListenersSource::None),
+                (1, "Яндекс Музыка", ArtistListenersSource::Yandex),
+            ] {
+                click(&mut doc, dropdown);
+                click(&mut doc, &format!(".dropdown-item:nth-child({index})"));
+                assert_eq!(doc.text(selected).as_deref(), Some(label));
+                assert_eq!(doc.update(|| ui.player.peek().settings.extensions.artist_listeners), source);
+            }
         }
 
         #[test]

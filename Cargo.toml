@@ -6,6 +6,7 @@ rust-version = "1.88"
 
 [dependencies]
 arboard = { version = "3.7", default-features = false, optional = true }
+base64 = { version = "0.22", optional = true }
 blitz-dom = { version = "=0.2.4", default-features = false, features = ["incremental"], optional = true }
 blitz-shell = { version = "=0.2.3", default-features = false, optional = true }
 blitz-traits = { version = "=0.2.0", optional = true }
@@ -40,7 +41,7 @@ zeroize = "1"
 [features]
 default = ["legacy-ui"]
 # Shared Dioxus interface code; enabled by one of the two renderers below.
-dioxus-app = ["dep:dioxus", "dep:arboard", "dep:unicode-segmentation", "dep:webbrowser"]
+dioxus-app = ["dep:dioxus", "dep:arboard", "dep:base64", "dep:unicode-segmentation", "dep:webbrowser"]
 # Dioxus Desktop: the main UI in Edge WebView2.
 dioxus-ui = ["dioxus-app", "dioxus/desktop"]
 # Dioxus Native: the main UI rendered by Blitz (Stylo + Taffy + Vello/wgpu), no browser engine.

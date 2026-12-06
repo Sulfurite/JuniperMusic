@@ -34,9 +34,6 @@ use std::{
 };
 
 const NAME: &str = "Beautiful Release Date";
-/// The upstream project, credited in the extension catalogue (`marketplace.rs`).
-pub(super) const SOURCE: &str =
-    "https://github.com/GamerNation12/spicetify-extensions/tree/main/beautiful-release-date";
 /// Upstream keeps the details of the last 100 songs.
 const CACHE_MAX: usize = 100;
 const REFRESH_ICON: &str = "M12 4V1L8 5l4 4V6c3.3 0 6 2.7 6 6 0 1-.3 2-.7 2.8l1.5 1.5c.7-1.3 1.2-2.8 1.2-4.3 0-5-4-9-9-9zM6 12c0-1 .3-2 .7-2.8L5.2 7.7C4.5 9 4 10.5 4 12c0 5 4 9 9 9v-3l4 4-4 4v-3c-3.3 0-6-2.7-6-6z";

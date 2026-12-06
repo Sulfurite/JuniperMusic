@@ -8,29 +8,15 @@ use super::{
     Ui,
     controls::{Dropdown, DropdownOption, Glyph, IconButton, Placeholder},
     player::Player,
+    plugins::{Plugin, features, manifest::Feature},
     preferences::SpicyOptions,
 };
-use crate::model::{LyricsStyle, Palette, WaveMode};
+use crate::model::{ArtistListenersSource, WaveMode};
 use dioxus::prelude::*;
 
-/// Something in the catalogue.
+/// Something in the catalogue: a package, bundled with Juniper or installed by the user.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
-pub(super) enum Item {
-    BeautifulLyrics,
-    SpicyLyrics,
-    ReleaseDate,
-    CosmicSky,
-    CosmicMotion,
-    LiquidGlass,
-    WavePlayer,
-    SmartWave,
-    QueueTime,
-    LyricStage,
-    ArtistData,
-    Theme(Palette),
-    /// A third-party extension or theme.
-    Plugin(&'static super::plugins::Plugin),
-}
+pub(super) struct Item(pub &'static Plugin);
 
 /// What a card says about an item.
 struct Info {
@@ -39,314 +25,75 @@ struct Info {
     author: &'static str,
     description: &'static str,
     tags: Vec<&'static str>,
-    /// When Juniper last ported or changed it: year, month, day.
+    /// When the package last changed: year, month, day.
     updated: (u16, u8, u8),
     source: Option<&'static str>,
 }
 
-const COSMIC: &str = "https://github.com/nlovx/spicetify-cosmic";
-const THEMES: &str = "https://github.com/spicetify/spicetify-themes";
-
 impl Item {
-    pub(super) const EXTENSIONS: [Self; 11] = [
-        Self::BeautifulLyrics,
-        Self::SpicyLyrics,
-        Self::ReleaseDate,
-        Self::CosmicSky,
-        Self::CosmicMotion,
-        Self::LiquidGlass,
-        Self::WavePlayer,
-        Self::SmartWave,
-        Self::QueueTime,
-        Self::LyricStage,
-        Self::ArtistData,
-    ];
-
-    pub(super) fn all() -> impl Iterator<Item = Self> {
-        Self::EXTENSIONS
-            .into_iter()
-            .chain(Palette::CHOICES.into_iter().map(|(palette, _, _)| Self::Theme(palette)))
+    fn info(self) -> Info {
+        let manifest = &self.0.manifest;
+        Info {
+            key: &manifest.id,
+            name: &manifest.name,
+            author: &manifest.author,
+            description: &manifest.description,
+            tags: manifest.tags.iter().map(String::as_str).collect(),
+            updated: manifest.updated.as_deref().and_then(super::plugins::manifest::parse_date).unwrap_or((2000, 1, 1)),
+            source: manifest.homepage.as_deref(),
+        }
     }
 
     fn is_theme(self) -> bool {
-        match self {
-            Self::Theme(_) => true,
-            Self::Plugin(plugin) => plugin.is_theme(),
-            _ => false,
-        }
+        self.0.is_theme()
     }
 
-    /// Every item in the catalogue: the built-in ones and the installed packages.
+    fn third_party(self) -> bool {
+        !self.0.bundled
+    }
+
+    /// Every item in the catalogue: the bundled packages, then the installed ones.
     pub(super) fn catalogue(player: &Player) -> impl Iterator<Item = Self> + '_ {
-        Self::all().chain(player.plugins.packages().iter().map(|plugin| Self::Plugin(plugin)))
+        player.plugins.packages().iter().map(|plugin| Self(plugin))
     }
 
-    fn info(self) -> Info {
-        if let Self::Plugin(plugin) = self {
-            let manifest = &plugin.manifest;
-            return Info {
-                key: &manifest.id,
-                name: &manifest.name,
-                author: &manifest.author,
-                description: &manifest.description,
-                tags: manifest.tags.iter().map(String::as_str).collect(),
-                updated: manifest.updated.as_deref().and_then(super::plugins::manifest::parse_date).unwrap_or((2000, 1, 1)),
-                source: manifest.homepage.as_deref(),
-            };
-        }
-        let info = |key, name, author, description, tags: &'static [&'static str], updated, source| Info {
-            key,
-            name,
-            author,
-            description,
-            tags: <[&'static str]>::to_vec(tags),
-            updated,
-            source,
-        };
-        match self {
-            Self::BeautifulLyrics => info(
-                "beautiful-lyrics",
-                "Beautiful Lyrics",
-                "surfbryce",
-                "Плавная смена строк, пословная подсветка и мягкое свечение текущей строки.",
-                &["тексты", "анимация"],
-                (2026, 12, 3),
-                Some("https://github.com/surfbryce/beautiful-lyrics"),
-            ),
-            Self::SpicyLyrics => info(
-                "spicy-lyrics",
-                "Spicy Lyrics",
-                "GamerNation12",
-                "Фон из цветов обложки, светящийся текст по слогам, перевод и транслитерация.",
-                &["тексты", "фон", "перевод"],
-                (2026, 12, 3),
-                Some("https://github.com/GamerNation12/spicetify-extensions/tree/main/spicy-lyrics"),
-            ),
-            Self::ReleaseDate => info(
-                "release-date",
-                "Beautiful Release Date",
-                "Rick Slierendregt",
-                "Дата выхода трека, время с релиза, тип альбома и лейбл рядом с песней.",
-                &["плеер", "данные"],
-                (2026, 12, 5),
-                Some(super::release_date::SOURCE),
-            ),
-            Self::CosmicSky => info(
-                "cosmic-sky",
-                "Black Cosmic Sky",
-                "nlovx",
-                "Чёрный фон с плывущими звёздами и редкими кометами за всем интерфейсом.",
-                &["фон", "анимация"],
-                (2026, 12, 3),
-                Some(COSMIC),
-            ),
-            Self::CosmicMotion => info(
-                "cosmic-motion",
-                "Black Cosmic Motion",
-                "nlovx",
-                "Звёзды вспыхивают в такт строкам песни и замедляются, когда музыка на паузе.",
-                &["фон", "анимация", "тексты"],
-                (2026, 12, 3),
-                Some(COSMIC),
-            ),
-            Self::LiquidGlass => info(
-                "liquid-glass",
-                "Liquid Glass",
-                "fassihmaan6767-dev",
-                "Полупрозрачные панели, заголовок и капсула песни с мягким светом обложки.",
-                &["оформление", "стекло"],
-                (2026, 12, 4),
-                Some("https://github.com/fassihmaan6767-dev/liquid-glass-spotify-liquid-glass-song-pill"),
-            ),
-            Self::WavePlayer => info(
-                "wave-player",
-                "Wave Player",
-                "03x1",
-                "Компактный мини-плеер с большой обложкой и управлением воспроизведением.",
-                &["мини-плеер", "плеер"],
-                (2026, 12, 2),
-                Some("https://github.com/03x1/Wave-Player"),
-            ),
-            Self::SmartWave => info(
-                "smart-wave",
-                "Smart Wave",
-                "Shinsha1337",
-                "Продолжает музыку похожими треками, когда очередь закончилась.",
-                &["очередь", "рекомендации"],
-                (2026, 12, 2),
-                Some("https://github.com/Shinsha1337/smart-wave"),
-            ),
-            Self::QueueTime => info(
-                "queue-time",
-                "Queue Time",
-                "Juniper",
-                "Число треков и общая длительность очереди прямо над списком.",
-                &["очередь"],
-                (2026, 11, 30),
-                None,
-            ),
-            Self::LyricStage => info(
-                "lyric-stage",
-                "Текст на весь экран",
-                "Juniper",
-                "Обложка, управление и текст песни на весь экран, как на сцене.",
-                &["тексты", "плеер"],
-                (2026, 12, 3),
-                None,
-            ),
-            Self::ArtistData => info(
-                "artist-data",
-                "Данные об артистах",
-                "Juniper",
-                "Слушатели за месяц и ближайший релиз на странице артиста.",
-                &["артисты", "данные"],
-                (2026, 12, 2),
-                None,
-            ),
-            Self::Theme(palette) => match palette {
-                Palette::Default => info(
-                    "theme-default",
-                    "Оригинальная",
-                    "Juniper",
-                    "Фирменная палитра Juniper: светлая, тёмная или как в системе, с вашим цветом акцента.",
-                    &["тема", "светлая", "тёмная"],
-                    (2026, 11, 30),
-                    None,
-                ),
-                Palette::NordDark => info(
-                    "theme-nord-dark",
-                    "Dribbblish · Nord Dark",
-                    "spicetify-themes",
-                    "Холодные северные оттенки Nord на скруглённых панелях Dribbblish.",
-                    &["тема", "тёмная", "dribbblish"],
-                    (2026, 12, 2),
-                    Some(THEMES),
-                ),
-                Palette::CatppuccinMocha => info(
-                    "theme-catppuccin-mocha",
-                    "Dribbblish · Catppuccin Mocha",
-                    "spicetify-themes",
-                    "Тёплая пастель Catppuccin Mocha в раскладке Dribbblish.",
-                    &["тема", "тёмная", "dribbblish"],
-                    (2026, 12, 2),
-                    Some(THEMES),
-                ),
-                Palette::SleekCherry => info(
-                    "theme-sleek-cherry",
-                    "Sleek · Cherry",
-                    "spicetify-themes",
-                    "Тёмный фон с вишнёвыми акцентами и плоскими панелями Sleek.",
-                    &["тема", "тёмная", "sleek"],
-                    (2026, 12, 4),
-                    Some(THEMES),
-                ),
-                Palette::SleekDeep => info(
-                    "theme-sleek-deep",
-                    "Sleek · Deep",
-                    "spicetify-themes",
-                    "Почти чёрный синеватый фон и изумрудные акценты Sleek.",
-                    &["тема", "тёмная", "sleek"],
-                    (2026, 12, 4),
-                    Some(THEMES),
-                ),
-                Palette::SharkBlue => info(
-                    "theme-sharkblue",
-                    "SharkBlue",
-                    "spicetify-themes",
-                    "Графитовые панели и яркий синий акцент.",
-                    &["тема", "тёмная"],
-                    (2026, 12, 4),
-                    Some(THEMES),
-                ),
-            },
-            Self::Plugin(_) => unreachable!("answered above"),
-        }
+    /// The id of the active theme, the original one standing for none.
+    fn active_theme(player: &Player) -> &str {
+        player.settings.extensions.plugin_theme.as_deref().unwrap_or("theme-default")
     }
 
     pub(super) fn installed(self, player: &Player) -> bool {
-        let extensions = &player.settings.extensions;
-        match self {
-            Self::BeautifulLyrics => extensions.lyrics_style == LyricsStyle::Beautiful,
-            Self::SpicyLyrics => extensions.lyrics_style == LyricsStyle::Spicy,
-            Self::ReleaseDate => extensions.release_date,
-            Self::CosmicSky => extensions.cosmic_sky,
-            Self::CosmicMotion => extensions.cosmic_motion,
-            Self::LiquidGlass => player.settings.glass,
-            Self::WavePlayer => extensions.wave_mini,
-            Self::SmartWave => extensions.wave_mode != WaveMode::Off,
-            Self::QueueTime => extensions.queue_time,
-            Self::LyricStage => extensions.lyric_stage,
-            Self::ArtistData => extensions.yandex_artist,
-            Self::Theme(palette) => player.settings.palette == palette && player.plugins.active_theme(&player.settings).is_none(),
-            Self::Plugin(plugin) if plugin.is_theme() => player.plugins.active_theme(&player.settings) == Some(plugin),
-            Self::Plugin(plugin) => extensions.plugins.get(&plugin.manifest.id).is_some_and(|state| state.enabled),
+        let id = self.0.manifest.id.as_str();
+        if self.is_theme() {
+            Self::active_theme(player) == id
+        } else {
+            player.settings.extensions.plugins.get(id).is_some_and(|state| state.enabled)
         }
     }
 
-    /// Turns the item on or off. Removing a theme brings back the original palette; the two
-    /// lyrics styles replace each other.
+    /// Turns the item on or off. Removing a theme brings back the original one; packages whose
+    /// services replace each other (the lyrics styles) turn each other off.
     pub(super) fn set(self, player: &mut Player, on: bool) {
-        let extensions = &mut player.settings.extensions;
-        match self {
-            Self::BeautifulLyrics | Self::SpicyLyrics => {
-                let style = if self == Self::SpicyLyrics { LyricsStyle::Spicy } else { LyricsStyle::Beautiful };
-                if on {
-                    extensions.lyrics_style = style;
-                } else if extensions.lyrics_style == style {
-                    extensions.lyrics_style = LyricsStyle::Plain;
-                }
+        let plugin = self.0;
+        if self.is_theme() {
+            if on {
+                player.settings.extensions.plugin_theme = Some(plugin.manifest.id.clone());
+            } else if self.installed(player) {
+                player.settings.extensions.plugin_theme = None;
             }
-            Self::ReleaseDate => extensions.release_date = on,
-            Self::CosmicSky => extensions.cosmic_sky = on,
-            Self::CosmicMotion => extensions.cosmic_motion = on,
-            Self::LiquidGlass => player.settings.glass = on,
-            Self::WavePlayer => extensions.wave_mini = on,
-            Self::SmartWave => {
-                extensions.wave_mode = match (on, extensions.wave_mode) {
-                    (false, _) => WaveMode::Off,
-                    (true, WaveMode::Off) => WaveMode::Flow,
-                    (true, mode) => mode,
-                }
-            }
-            Self::QueueTime => extensions.queue_time = on,
-            Self::LyricStage => {
-                extensions.lyric_stage = on;
-                if !on {
-                    player.lyrics_stage = false;
-                }
-            }
-            Self::ArtistData => {
-                extensions.yandex_artist = on;
-                player.refresh_yandex();
-            }
-            Self::Theme(palette) => {
-                player.settings.palette = if on { palette } else { Palette::Default };
-                if on {
-                    extensions.plugin_theme = None;
-                }
-            }
-            Self::Plugin(plugin) if plugin.is_theme() => {
-                if on {
-                    extensions.plugin_theme = Some(plugin.manifest.id.clone());
-                    player.settings.palette = Palette::Default;
-                } else if extensions.plugin_theme.as_deref() == Some(plugin.manifest.id.as_str()) {
-                    extensions.plugin_theme = None;
-                }
-            }
-            Self::Plugin(plugin) => {
-                extensions.plugins.entry(plugin.manifest.id.clone()).or_default().enabled = on;
-                if !on && player.view == super::player::View::Plugin(plugin) {
-                    player.navigate(super::player::View::ForYou);
-                }
-                super::plugins::Host::sync(player);
+        } else {
+            features::set_enabled(player, plugin, on);
+            if !on && player.view == super::player::View::Plugin(plugin) {
+                player.navigate(super::player::View::ForYou);
             }
         }
+        super::plugins::Host::sync(player);
         player.changed();
     }
 
-    /// The original palette is always there to come back to.
+    /// The original theme is always there to come back to.
     fn removable(self) -> bool {
-        self != Self::Theme(Palette::Default)
+        self.0.manifest.id != features::theme_id(crate::model::Palette::Default)
     }
 
     fn matches(self, filter: &str) -> bool {
@@ -357,7 +104,7 @@ impl Item {
         [info.name, info.author, info.description]
             .into_iter()
             .chain(info.tags.iter().copied())
-            .chain(matches!(self, Self::Plugin(_)).then_some("сторонний"))
+            .chain(self.third_party().then_some("сторонний"))
             .any(|text| text.to_lowercase().contains(filter))
     }
 }
@@ -497,6 +244,10 @@ pub(super) fn listed(player: &Player, tab: Tab, sort: Sort, filter: &str) -> Vec
     items
 }
 
+/// The catalogue's open tab, kept while the settings are closed; Settings → Appearance opens
+/// the themes from here.
+pub(super) static TAB: GlobalSignal<Tab> = Signal::global(|| Tab::Extensions);
+
 /// The item whose settings are open, shown by [`Detail`] at the root of the window.
 static OPEN: GlobalSignal<Option<Item>> = Signal::global(|| None);
 
@@ -504,22 +255,22 @@ static OPEN: GlobalSignal<Option<Item>> = Signal::global(|| None);
 pub(super) fn Marketplace() -> Element {
     let ui = use_context::<Ui>();
     let _ = ui.structure.read();
-    let mut tab = use_signal(|| Tab::Extensions);
     let mut sort = use_signal(|| Sort::Updated);
     let mut search = use_signal(String::new);
     let filter = search().trim().to_lowercase();
     let player = ui.player.peek();
-    let items = listed(&player, tab(), sort(), &filter)
+    let tab = TAB();
+    let items = listed(&player, tab, sort(), &filter)
         .into_iter()
         .map(|item| (item, item.installed(&player)))
         .collect::<Vec<_>>();
     drop(player);
-    let heading = match tab() {
+    let heading = match tab {
         Tab::Extensions => "Все расширения",
         Tab::Themes => "Все темы",
         Tab::Installed => "Установлено сейчас",
     };
-    let placeholder = match tab() {
+    let placeholder = match tab {
         Tab::Themes => "Искать темы…",
         Tab::Installed => "Искать установленное…",
         Tab::Extensions => "Искать расширения…",
@@ -529,8 +280,8 @@ pub(super) fn Marketplace() -> Element {
             div { class: "market-tabs", role: "tablist", "aria-label": "Каталог",
                 for item in Tab::ALL {
                     button { key: "{item.key()}", class: "market-tab", role: "tab", "data-tab": item.key(),
-                        "aria-selected": (tab() == item).to_string(),
-                        onclick: move |_| tab.set(item),
+                        "aria-selected": (tab == item).to_string(),
+                        onclick: move |_| *TAB.write() = item,
                         "{item.label()}"
                     }
                 }
@@ -603,7 +354,7 @@ fn InstallState(item: Item, installed: bool) -> Element {
 #[component]
 fn Card(item: Item, installed: bool) -> Element {
     let info = item.info();
-    let third_party = matches!(item, Item::Plugin(_));
+    let third_party = item.third_party();
     rsx! {
         article { class: "market-card", "data-key": info.key, "data-installed": installed.to_string(),
             "data-source": if third_party { "third-party" } else { "built-in" },
@@ -637,6 +388,7 @@ pub(super) fn Detail() -> Element {
     let player = ui.player.peek();
     let installed = item.installed(&player);
     let wave_mode = player.settings.extensions.wave_mode;
+    let artist_listeners = player.settings.extensions.artist_listeners;
     drop(player);
     let info = item.info();
     rsx! {
@@ -675,39 +427,14 @@ pub(super) fn Detail() -> Element {
                     }
                 }
                 div { class: "market-options",
-                    match item {
-                        Item::SpicyLyrics if installed => rsx! { div { class: "group-card", SpicyOptions {} } },
-                        Item::ReleaseDate if installed => rsx! { super::release_date::Options {} },
-                        Item::SmartWave if installed => rsx! {
-                            div { class: "group-card",
-                                super::preferences::SettingRow { label: "Режим", hint: "Откуда брать музыку после очереди.", dropdown: true,
-                                    Dropdown { label: "Режим Smart Wave",
-                                        value: match wave_mode { WaveMode::Off => "off", WaveMode::Library => "library", WaveMode::Flow => "flow", WaveMode::Discovery => "discovery" },
-                                        change: move |value: String| ui.settings(|s| {
-                                            s.extensions.wave_mode = match value.as_str() {
-                                                "library" => WaveMode::Library, "discovery" => WaveMode::Discovery, _ => WaveMode::Flow,
-                                            };
-                                        }),
-                                        options: [
-                                            DropdownOption::new("library", "Медиатека"),
-                                            DropdownOption::new("flow", "По вкусу"),
-                                            DropdownOption::new("discovery", "Открытия"),
-                                        ].into(),
-                                    }
-                                }
-                            }
-                        },
-                        Item::SpicyLyrics | Item::ReleaseDate | Item::SmartWave => rsx! {
-                            p { class: "market-note", "Настройки появятся, когда расширение установлено." }
-                        },
-                        Item::BeautifulLyrics => rsx! {
-                            p { class: "market-note", "Размер текста и сдвиг синхронизации — в разделе «Тексты песен»." }
-                        },
-                        Item::Plugin(plugin) => rsx! { super::plugins::ui::Details { plugin, installed } },
-                        Item::Theme(Palette::Default) => rsx! {
-                            p { class: "market-note", "Светлое или тёмное оформление и цвет акцента — в разделе «Внешний вид»." }
-                        },
-                        _ => rsx! { p { class: "market-note", "Дополнительных настроек нет." } },
+                    FeatureOptions { item, installed, wave_mode, artist_listeners }
+                    if let Some(note) = item.0.manifest.note.as_deref() {
+                        p { class: "market-note", "{note}" }
+                    }
+                    if item.third_party() {
+                        super::plugins::ui::Details { plugin: item.0, installed }
+                    } else if item.0.manifest.note.is_none() && !has_options(item) {
+                        p { class: "market-note", "Дополнительных настроек нет." }
                     }
                 }
             }
@@ -716,20 +443,110 @@ pub(super) fn Detail() -> Element {
     }
 }
 
+/// The services whose options the app draws in a package's dialog.
+const OPTIONS: [Feature; 4] = [
+    Feature::SpicyLyrics, Feature::ReleaseInfo, Feature::SmartQueue, Feature::ArtistStats,
+];
+
+fn has_options(item: Item) -> bool {
+    OPTIONS.iter().any(|feature| item.0.manifest.has(*feature))
+}
+
+/// The options of the services a package turns on, while it is on.
+#[component]
+fn FeatureOptions(
+    item: Item, installed: bool, wave_mode: WaveMode, artist_listeners: ArtistListenersSource,
+) -> Element {
+    let ui = use_context::<Ui>();
+    if !has_options(item) {
+        return rsx! {};
+    }
+    if !installed {
+        return rsx! { p { class: "market-note", "Настройки появятся, когда расширение установлено." } };
+    }
+    let has = |feature| item.0.manifest.has(feature);
+    rsx! {
+        if has(Feature::SpicyLyrics) {
+            div { class: "group-card", SpicyOptions {} }
+        }
+        if has(Feature::ReleaseInfo) {
+            super::release_date::Options {}
+        }
+        if has(Feature::ArtistStats) {
+            div { class: "group-card",
+                super::preferences::SettingRow {
+                    label: "Слушатели за месяц",
+                    hint: "Предстоящие релизы доступны, когда включена Яндекс Музыка.",
+                    dropdown: true,
+                    Dropdown {
+                        label: "Как показывать слушателей",
+                        value: artist_listeners.choice().0,
+                        options: ArtistListenersSource::CHOICES.iter()
+                            .map(|&(_, key, label)| DropdownOption::new(key, label)).collect::<Vec<_>>().into(),
+                        change: move |value: String| {
+                            if let Some((source, _, _)) = ArtistListenersSource::CHOICES.into_iter()
+                                .find(|&(_, key, _)| key == value)
+                            {
+                                ui.update(|p| {
+                                    p.settings.extensions.artist_listeners = source;
+                                    p.refresh_artist_data();
+                                    p.changed();
+                                });
+                            }
+                        },
+                    }
+                }
+            }
+        }
+        if has(Feature::SmartQueue) {
+            div { class: "group-card",
+                super::preferences::SettingRow { label: "Режим", hint: "Откуда брать музыку после очереди.", dropdown: true,
+                    Dropdown { label: "Режим Smart Wave",
+                        value: match wave_mode { WaveMode::Off => "off", WaveMode::Library => "library", WaveMode::Flow => "flow", WaveMode::Discovery => "discovery" },
+                        change: move |value: String| ui.settings(|s| {
+                            s.extensions.wave_mode = match value.as_str() {
+                                "library" => WaveMode::Library, "discovery" => WaveMode::Discovery, _ => WaveMode::Flow,
+                            };
+                        }),
+                        options: [
+                            DropdownOption::new("library", "Медиатека"),
+                            DropdownOption::new("flow", "По вкусу"),
+                            DropdownOption::new("discovery", "Открытия"),
+                        ].into(),
+                    }
+                }
+            }
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::model::{LyricsStyle, Palette};
+
+    fn player() -> Player {
+        let mut player = Player::from_settings(crate::model::Settings::default(), Default::default(), None);
+        super::super::plugins::Host::sync(&mut player);
+        player
+    }
+
+    fn item(player: &Player, id: &str) -> Item {
+        Item(player.plugins.find(id).unwrap_or_else(|| panic!("no package {id}")))
+    }
 
     #[test]
     fn every_item_has_its_own_key_and_preview() {
-        let items = Item::all().collect::<Vec<_>>();
-        assert_eq!(items.len(), Item::EXTENSIONS.len() + Palette::CHOICES.len());
+        let player = player();
+        let items = Item::catalogue(&player).collect::<Vec<_>>();
+        assert_eq!(items.len(), 11 + Palette::CHOICES.len());
         for item in &items {
             let key = item.info().key;
             assert_eq!(items.iter().filter(|other| other.info().key == key).count(), 1, "{key}");
             let bytes = preview(key).unwrap_or_else(|| panic!("{key} has no preview"));
             assert!(bytes.starts_with(b"\x89PNG"), "{key}");
             assert!(bytes.len() < 60_000, "{key} preview is {} bytes", bytes.len());
+            assert!(!item.third_party(), "{key}");
         }
         assert_eq!(PREVIEW_KEYS.len(), items.len());
         assert!(preview("../Cargo.toml").is_none());
@@ -741,16 +558,13 @@ mod tests {
         assert_eq!(date_text((2026, 5, 21)), "21 мая 2026");
     }
 
-    fn player() -> Player {
-        Player::from_settings(crate::model::Settings::default(), Default::default(), None)
-    }
-
     #[test]
     fn tabs_search_and_sorting_choose_the_cards() {
         let mut player = player();
         let names = |items: Vec<Item>| items.into_iter().map(|item| item.info().name).collect::<Vec<_>>();
+        let keys = |items: Vec<Item>| items.into_iter().map(|item| item.info().key).collect::<Vec<_>>();
         let extensions = listed(&player, Tab::Extensions, Sort::Name, "");
-        assert_eq!(extensions.len(), Item::EXTENSIONS.len());
+        assert_eq!(extensions.len(), 11);
         assert!(extensions.iter().all(|item| !item.is_theme()));
         assert_eq!(listed(&player, Tab::Themes, Sort::Name, "").len(), Palette::CHOICES.len());
         let sorted = names(listed(&player, Tab::Extensions, Sort::Name, ""));
@@ -759,54 +573,55 @@ mod tests {
         assert_eq!(sorted, expected);
         let updated = listed(&player, Tab::Extensions, Sort::Updated, "");
         assert!(updated.windows(2).all(|pair| pair[0].info().updated >= pair[1].info().updated));
-        assert_eq!(updated[0], Item::ReleaseDate);
+        assert_eq!(updated[0].info().key, "release-date");
 
         // Search reaches names, authors and tags.
-        assert_eq!(listed(&player, Tab::Extensions, Sort::Name, "nlovx"), [Item::CosmicMotion, Item::CosmicSky]);
+        assert_eq!(keys(listed(&player, Tab::Extensions, Sort::Name, "nlovx")), ["cosmic-motion", "cosmic-sky"]);
         assert_eq!(names(listed(&player, Tab::Extensions, Sort::Name, "spicy")), ["Spicy Lyrics"]);
-        assert!(listed(&player, Tab::Extensions, Sort::Name, "очередь").contains(&Item::QueueTime));
-        assert!(listed(&player, Tab::Themes, Sort::Name, "nord").contains(&Item::Theme(Palette::NordDark)));
+        assert!(keys(listed(&player, Tab::Extensions, Sort::Name, "очередь")).contains(&"queue-time"));
+        assert!(keys(listed(&player, Tab::Themes, Sort::Name, "nord")).contains(&"theme-nord-dark"));
         assert!(listed(&player, Tab::Extensions, Sort::Name, "нет такого").is_empty());
 
         // Installed: the enabled extensions and the active theme, enabled first when asked.
-        let installed = listed(&player, Tab::Installed, Sort::Name, "");
-        assert!(installed.contains(&Item::Theme(Palette::Default)) && installed.contains(&Item::BeautifulLyrics));
-        assert!(!installed.contains(&Item::CosmicSky) && !installed.contains(&Item::SpicyLyrics));
+        let installed = keys(listed(&player, Tab::Installed, Sort::Name, ""));
+        assert!(installed.contains(&"theme-default") && installed.contains(&"beautiful-lyrics"));
+        assert!(!installed.contains(&"cosmic-sky") && !installed.contains(&"spicy-lyrics"));
         let first = listed(&player, Tab::Extensions, Sort::Installed, "");
         let split = first.iter().position(|item| !item.installed(&player)).unwrap();
         assert!(first[split..].iter().all(|item| !item.installed(&player)));
 
-        Item::CosmicSky.set(&mut player, true);
-        Item::Theme(Palette::SharkBlue).set(&mut player, true);
-        let installed = listed(&player, Tab::Installed, Sort::Name, "");
-        assert!(installed.contains(&Item::CosmicSky) && installed.contains(&Item::Theme(Palette::SharkBlue)));
-        assert!(!installed.contains(&Item::Theme(Palette::Default)));
+        item(&player, "cosmic-sky").set(&mut player, true);
+        item(&player, "theme-sharkblue").set(&mut player, true);
+        let installed = keys(listed(&player, Tab::Installed, Sort::Name, ""));
+        assert!(installed.contains(&"cosmic-sky") && installed.contains(&"theme-sharkblue"));
+        assert!(!installed.contains(&"theme-default"));
     }
 
     #[test]
     fn installing_and_removing_change_the_settings() {
         let mut player = player();
-        Item::SpicyLyrics.set(&mut player, true);
+        item(&player, "spicy-lyrics").set(&mut player, true);
         assert_eq!(player.settings.extensions.lyrics_style, LyricsStyle::Spicy);
-        assert!(!Item::BeautifulLyrics.installed(&player));
-        Item::BeautifulLyrics.set(&mut player, false);
+        assert!(!item(&player, "beautiful-lyrics").installed(&player));
+        item(&player, "beautiful-lyrics").set(&mut player, false);
         assert_eq!(player.settings.extensions.lyrics_style, LyricsStyle::Spicy, "removing the other style keeps this one");
-        Item::SpicyLyrics.set(&mut player, false);
+        item(&player, "spicy-lyrics").set(&mut player, false);
         assert_eq!(player.settings.extensions.lyrics_style, LyricsStyle::Plain);
-        Item::SmartWave.set(&mut player, true);
+        item(&player, "smart-wave").set(&mut player, true);
         assert_eq!(player.settings.extensions.wave_mode, WaveMode::Flow);
-        Item::SmartWave.set(&mut player, false);
+        item(&player, "smart-wave").set(&mut player, false);
         assert_eq!(player.settings.extensions.wave_mode, WaveMode::Off);
-        for item in Item::EXTENSIONS {
+        let extensions = listed(&player, Tab::Extensions, Sort::Name, "");
+        for extension in extensions {
             for on in [true, false] {
-                item.set(&mut player, on);
-                assert_eq!(item.installed(&player), on, "{item:?}");
+                extension.set(&mut player, on);
+                assert_eq!(extension.installed(&player), on, "{extension:?}");
             }
         }
-        Item::Theme(Palette::SleekDeep).set(&mut player, true);
+        item(&player, "theme-sleek-deep").set(&mut player, true);
         assert_eq!(player.settings.palette, Palette::SleekDeep);
-        Item::Theme(Palette::SleekDeep).set(&mut player, false);
+        item(&player, "theme-sleek-deep").set(&mut player, false);
         assert_eq!(player.settings.palette, Palette::Default);
-        assert!(!Item::Theme(Palette::Default).removable());
+        assert!(!item(&player, "theme-default").removable());
     }
 }

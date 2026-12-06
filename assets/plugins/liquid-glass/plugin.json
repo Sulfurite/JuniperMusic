@@ -1,0 +1,20 @@
+{
+  "api": 1,
+  "id": "liquid-glass",
+  "kind": "extension",
+  "name": "Liquid Glass",
+  "version": "1.0.0",
+  "author": "fassihmaan6767-dev",
+  "description": "Полупрозрачные панели, заголовок и капсула песни с мягким светом обложки.",
+  "tags": [
+    "оформление",
+    "стекло"
+  ],
+  "updated": "2026-12-04",
+  "homepage": "https://github.com/fassihmaan6767-dev/liquid-glass-spotify-liquid-glass-song-pill",
+  "contributes": {
+    "features": [
+      "liquid-glass"
+    ]
+  }
+}

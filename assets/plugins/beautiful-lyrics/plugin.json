@@ -1,0 +1,21 @@
+{
+  "api": 1,
+  "id": "beautiful-lyrics",
+  "kind": "extension",
+  "name": "Beautiful Lyrics",
+  "version": "1.0.0",
+  "author": "surfbryce",
+  "description": "Плавная смена строк, пословная подсветка и мягкое свечение текущей строки.",
+  "tags": [
+    "тексты",
+    "анимация"
+  ],
+  "updated": "2026-12-03",
+  "homepage": "https://github.com/surfbryce/beautiful-lyrics",
+  "note": "Размер текста и сдвиг синхронизации — в разделе «Тексты песен».",
+  "contributes": {
+    "features": [
+      "beautiful-lyrics"
+    ]
+  }
+}

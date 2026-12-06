@@ -9,6 +9,8 @@
 //! package answers with [`Call`]s that the host checks again before acting on them. Nothing in
 //! the API reaches Apple Music tokens, credentials, files or the network.
 
+pub(super) mod bundled;
+pub(super) mod features;
 pub(super) mod manifest;
 pub(super) mod runtime;
 pub(super) mod sandbox;
@@ -48,6 +50,8 @@ pub(super) struct Plugin {
     pub css: String,
     pub preview: Option<Vec<u8>>,
     pub wasm: Option<Vec<u8>>,
+    /// Shipped with Juniper (`assets/plugins`) rather than installed by the user.
+    pub bundled: bool,
 }
 
 impl PartialEq for Plugin {
@@ -166,7 +170,7 @@ pub(super) fn load_package(folder: &Path) -> Result<Plugin, String> {
         }
         None => None,
     };
-    Ok(Plugin { manifest, folder: root, css, preview, wasm })
+    Ok(Plugin { manifest, folder: root, css, preview, wasm, bundled: false })
 }
 
 /// Every package the app has loaded, for the `/preview` address of their cards.
@@ -194,6 +198,9 @@ pub(super) fn scan(folder: &Path) -> (Vec<&'static Plugin>, Vec<Problem>) {
             continue;
         }
         match load_package(&path) {
+            Ok(plugin) if bundled::packages().iter().any(|other| other.manifest.id == plugin.manifest.id) => {
+                problems.push(Problem { folder: name, reason: format!("id «{}» занят встроенным пакетом", plugin.manifest.id) });
+            }
             Ok(plugin) if packages.iter().any(|other| other.manifest.id == plugin.manifest.id) => {
                 problems.push(Problem { folder: name, reason: format!("id «{}» уже занят другим пакетом", plugin.manifest.id) });
             }
@@ -208,6 +215,18 @@ pub(super) fn scan(folder: &Path) -> (Vec<&'static Plugin>, Vec<Problem>) {
         }
     }
     (packages, problems)
+}
+
+/// Every file one level inside each package folder, with its modification time.
+fn signature(folder: &Path) -> Vec<(PathBuf, Option<std::time::SystemTime>)> {
+    let mut files = Vec::new();
+    for package in std::fs::read_dir(folder).into_iter().flatten().flatten().take(100) {
+        for file in std::fs::read_dir(package.path()).into_iter().flatten().flatten().take(64) {
+            files.push((file.path(), file.metadata().and_then(|metadata| metadata.modified()).ok()));
+        }
+    }
+    files.sort();
+    files
 }
 
 /// What the app looks like to packages at one moment. [`Host::sync`] compares two snapshots to
@@ -576,7 +595,6 @@ pub(super) struct Outcome {
 }
 
 /// The installed packages and the ones running, kept by [`Player`].
-#[derive(Default)]
 pub(super) struct Host {
     packages: Vec<&'static Plugin>,
     pub problems: Vec<Problem>,
@@ -589,6 +607,28 @@ pub(super) struct Host {
     queued: Vec<(&'static Plugin, Value)>,
     pub notice: Option<(String, Instant)>,
     waker: Option<Waker>,
+    /// The services as [`features::reconcile`] last left them in the settings.
+    features: Option<features::Features>,
+    /// What the plugins folder held at the last load: see [`Host::refresh`].
+    signature: Vec<(PathBuf, Option<std::time::SystemTime>)>,
+}
+
+impl Default for Host {
+    fn default() -> Self {
+        Self {
+            packages: bundled::packages().to_vec(),
+            problems: Vec::new(),
+            folder: None,
+            storage_folder: None,
+            running: BTreeMap::new(),
+            last: None,
+            queued: Vec::new(),
+            notice: None,
+            waker: None,
+            features: None,
+            signature: Vec::new(),
+        }
+    }
 }
 
 impl Host {
@@ -600,16 +640,28 @@ impl Host {
 
     /// (Re)loads every package in `folder`. Running packages restart with the new files.
     pub fn load(&mut self, folder: &Path) {
+        self.signature = signature(folder);
         let (packages, problems) = scan(folder);
-        self.packages = packages;
+        self.packages = bundled::packages().iter().copied().chain(packages).collect();
         self.problems = problems;
         self.folder = Some(folder.to_owned());
         self.running.clear();
         self.last = None;
+        self.features = None;
     }
 
     pub fn reload(&mut self) {
         if let Some(folder) = self.folder.clone() {
+            self.load(&folder);
+        }
+    }
+
+    /// Reloads only when a package folder appeared, went away or had its files changed, so the
+    /// packages running keep running when nothing did.
+    pub fn refresh(&mut self) {
+        let Some(folder) = self.folder.clone() else { return };
+        let signature = signature(&folder);
+        if signature != self.signature {
             self.load(&folder);
         }
     }
@@ -687,22 +739,29 @@ impl Host {
     /// Starts the packages turned on, stops the ones turned off, and sends events for what
     /// changed since the last call. Called by the app's event loop and after the user acts.
     pub fn sync(player: &mut Player) -> Outcome {
+        let reconciled = features::reconcile(player);
         let host = &player.plugins;
-        if host.packages.is_empty() && host.running.is_empty() && host.notice.is_none() {
-            return Outcome::default();
+        let states = &player.settings.extensions.plugins;
+        let idle = host.running.is_empty()
+            && host.notice.is_none()
+            && host.queued.is_empty()
+            && !host.packages.iter().any(|plugin| !plugin.bundled && states.get(&plugin.manifest.id).is_some_and(|state| state.enabled));
+        if idle {
+            return Outcome { structural: reconciled, playback: false };
         }
         let snapshot = Snapshot::of(player);
         let host = &mut player.plugins;
         let states = &player.settings.extensions.plugins;
         let mut events: Vec<(&'static Plugin, Value)> = Vec::new();
         let previous = host.last.replace(snapshot.clone());
-        let mut outcome = Outcome::default();
+        let mut outcome = Outcome { structural: reconciled, playback: false };
 
         let enabled = host
             .packages
             .iter()
             .copied()
-            .filter(|plugin| !plugin.is_theme() && states.get(&plugin.manifest.id).is_some_and(|state| state.enabled))
+            // Bundled packages have no logic of their own: their services are reconciled above.
+            .filter(|plugin| !plugin.bundled && !plugin.is_theme() && states.get(&plugin.manifest.id).is_some_and(|state| state.enabled))
             .collect::<Vec<_>>();
         let before = host.running.len();
         host.running.retain(|id, _| enabled.iter().any(|plugin| plugin.id() == *id));

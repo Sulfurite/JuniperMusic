@@ -444,7 +444,7 @@ fn key(name: &str) -> String {
         .join(" ")
 }
 
-fn artist_key(name: &str) -> String {
+pub(crate) fn artist_key(name: &str) -> String {
     let normalized = key(name);
     let words = normalized.split_whitespace().collect::<Vec<_>>();
     words

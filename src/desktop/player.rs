@@ -1,4 +1,5 @@
 use crate::{
+    artist_data::{ArtistInfo, Lookup, Provider},
     catalog::{
         ApiError, ArtistSection, Collection, FavoriteKey, FavoriteTarget, Page, Storefront,
         ViewQuery,
@@ -216,10 +217,10 @@ pub(super) struct Player {
     pub(super) lyrics_stage: bool,
     pub(super) mini_expanded: bool,
     pub(super) wave_pending: bool,
-    pub(super) yandex_info: Option<Arc<crate::yandex::ArtistInfo>>,
-    yandex_artist: Option<String>,
-    yandex_request: u64,
-    yandex_cache: HashMap<String, (Instant, Option<Arc<crate::yandex::ArtistInfo>>)>,
+    pub(super) artist_data: HashMap<Provider, Arc<ArtistInfo>>,
+    artist_data_active: HashMap<Provider, (String, u64)>,
+    artist_data_request: u64,
+    artist_data_cache: HashMap<(String, Provider), (Instant, Option<Arc<ArtistInfo>>)>,
     pub(super) lyrics_id: u64,
     pub(super) lyrics: Option<Result<Arc<Lyrics>, LyricsError>>,
     pub(super) lyrics_cache: HashMap<(String, String), (Instant, Arc<Lyrics>)>,
@@ -243,7 +244,7 @@ impl Player {
             StartPage::Browse => View::Browse,
             StartPage::Library => View::Library,
         };
-        Self {
+        let mut player = Self {
             engine,
             connection,
             settings,
@@ -282,10 +283,10 @@ impl Player {
             lyrics_stage: false,
             mini_expanded: false,
             wave_pending: false,
-            yandex_info: None,
-            yandex_artist: None,
-            yandex_request: 0,
-            yandex_cache: HashMap::new(),
+            artist_data: HashMap::new(),
+            artist_data_active: HashMap::new(),
+            artist_data_request: 0,
+            artist_data_cache: HashMap::new(),
             lyrics_id: 0,
             lyrics: None,
             lyrics_cache: HashMap::new(),
@@ -296,7 +297,10 @@ impl Player {
             cover_tone: None,
             tone_requested: None,
             plugins: Default::default(),
-        }
+        };
+        // The built-in extensions and themes are packages: they follow the saved flags.
+        super::plugins::features::reconcile(&mut player);
+        player
     }
 
     /// Requests the current artwork's colour once per artwork.
@@ -353,7 +357,7 @@ impl Player {
             Some(Ok(page))
         });
         self.page_query.clone_from(&query);
-        self.refresh_yandex();
+        self.refresh_artist_data();
         self.send(Command::Page(self.request, query));
     }
 
@@ -426,7 +430,7 @@ impl Player {
                     self.pages.push_back((query.clone(), page.clone()));
                 }
                 self.page = Some(result);
-                self.refresh_yandex();
+                self.refresh_artist_data();
             }
             Event::CollectionTracks(id, result) if id == self.collection_request => {
                 if let Some(action) = self.pending_collection.take() {
@@ -528,14 +532,19 @@ impl Player {
                     Err(error) => self.notice(error.message()),
                 }
             }
-            Event::Yandex(id, info) if id == self.yandex_request => {
-                if let Some(artist) = &self.yandex_artist {
-                    if self.yandex_cache.len() >= 48 {
-                        self.yandex_cache.clear();
+            Event::ArtistData(id, provider, info) => {
+                if let Some((artist_id, request)) = self.artist_data_active.get(&provider)
+                    && id == *request
+                {
+                    if self.artist_data_cache.len() >= 48 {
+                        self.artist_data_cache.clear();
                     }
-                    self.yandex_cache
-                        .insert(artist.clone(), (Instant::now(), info.clone()));
-                    self.yandex_info = info;
+                    let lifetime = info.as_ref().map_or(Duration::from_secs(60), |info| info.cache_lifetime);
+                    self.artist_data_cache
+                        .insert((artist_id.clone(), provider), (Instant::now() + lifetime, info.clone()));
+                    if let Some(info) = info {
+                        self.artist_data.insert(provider, info);
+                    }
                 }
             }
             Event::Lyrics(id, result) if id == self.lyrics_id => {
@@ -780,7 +789,7 @@ impl Player {
         self.pages.clear();
         self.page_query = None;
         self.page = None;
-        self.refresh_yandex();
+        self.refresh_artist_data();
         self.library_artists = None;
         self.pending_collection = None;
         self.favorite_index = None;
@@ -965,45 +974,49 @@ impl Player {
         }
     }
 
-    pub(super) fn refresh_yandex(&mut self) {
-        let page = self.page.as_ref().and_then(|result| result.as_ref().ok());
-        let artist = page
-            .and_then(|page| page.collection.as_ref())
-            .filter(|item| {
-                self.view == View::Collection
-                    && item.kind == "artists"
-                    && self.settings.extensions.yandex_artist
-            });
-        if self.yandex_artist.as_deref() == artist.map(|item| item.id.as_str()) {
-            return;
-        }
-        self.yandex_request += 1;
-        self.yandex_info = None;
-        self.yandex_artist = artist.map(|item| item.id.clone());
-        let lookup = artist.and_then(|artist| {
-            if let Some((_, info)) = self
-                .yandex_cache
-                .get(&artist.id)
-                .filter(|(loaded, _)| loaded.elapsed() < Duration::from_secs(10 * 60))
-            {
-                self.yandex_info = info.clone();
-                return None;
+    pub(super) fn refresh_artist_data(&mut self) {
+        let extensions = &self.settings.extensions;
+        let source = extensions.artist_listeners;
+        let artist = self.page.as_ref()
+            .and_then(|result| result.as_ref().ok())
+            .and_then(|page| Some((page, page.collection.as_ref()?)))
+            .filter(|(_, item)| self.view == View::Collection && item.kind == "artists" && extensions.artist_data);
+        for provider in Provider::ALL {
+            let target = artist.filter(|_| provider.enabled(source));
+            let previous = self.artist_data_active.get(&provider).map(|(id, _)| id.as_str());
+            if previous == target.map(|(_, item)| item.id.as_str()) {
+                continue;
             }
-            let songs = page?
-                .groups
-                .iter()
-                .find(|group| group.title == ArtistSection::TopSongs.title())?
-                .tracks
-                .iter()
-                .take(20)
-                .map(|track| track.title.clone())
-                .collect();
-            Some(crate::yandex::Lookup {
-                name: artist.name.clone(),
-                songs,
-            })
-        });
-        self.send(Command::Yandex(self.yandex_request, lookup));
+            self.artist_data_request += 1;
+            let request = self.artist_data_request;
+            self.artist_data.remove(&provider);
+            self.artist_data_active.remove(&provider);
+
+            let lookup = target.and_then(|(page, artist)| {
+                self.artist_data_active.insert(provider, (artist.id.clone(), request));
+                let key = (artist.id.clone(), provider);
+                if let Some((_, info)) = self.artist_data_cache.get(&key)
+                    .filter(|(expires, _)| Instant::now() < *expires)
+                {
+                    if let Some(info) = info {
+                        self.artist_data.insert(provider, info.clone());
+                    }
+                    return None;
+                }
+                let songs = page.groups.iter()
+                    .filter(|group| group.title == ArtistSection::TopSongs.title())
+                    .flat_map(|group| &group.tracks)
+                    .take(20)
+                    .map(|track| track.title.clone())
+                    .collect();
+                Some(Lookup {
+                    apple_id: artist.id.clone(),
+                    name: artist.name.clone(),
+                    songs,
+                })
+            });
+            self.send(Command::ArtistData(request, provider, lookup));
+        }
     }
 
     pub(super) fn previous(&mut self) {
@@ -1387,7 +1400,7 @@ impl Player {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::catalog::FavoriteKind;
+    use crate::{catalog::FavoriteKind, model::ArtistListenersSource};
 
     fn signed_in() -> Player {
         let mut player = Player::from_settings(Settings::default(), PathBuf::new(), None);
@@ -1406,6 +1419,56 @@ mod tests {
 
     fn song_key(id: &str) -> FavoriteKey {
         FavoriteKey { kind: FavoriteKind::Song, id: id.to_owned() }
+    }
+
+    #[test]
+    fn artist_data_source_switch_uses_its_own_cache_and_ignores_late_results() {
+        let mut player = signed_in();
+        let artist = serde_json::from_value(serde_json::json!({
+            "id": "42", "kind": "artists", "name": "Artist", "artist": "", "store": "us",
+            "genre": "", "year": "", "explicit": false, "release_date": "", "copyright": "",
+            "wide_art": false,
+        })).unwrap();
+        player.view = View::Collection;
+        player.page = Some(Ok(Arc::new(Page { collection: Some(artist), ..Page::default() })));
+        let info = |count| Some(Arc::new(ArtistInfo {
+            monthly_listeners: Some(count),
+            upcoming: None,
+            cache_lifetime: crate::artist_data::CACHE_LIFETIME,
+        }));
+        let count = |player: &Player, provider| {
+            player.artist_data.get(&provider).and_then(|info| info.monthly_listeners)
+        };
+
+        player.settings.extensions.artist_listeners = ArtistListenersSource::BothSum;
+        player.refresh_artist_data();
+        let yandex = player.artist_data_active[&Provider::Yandex].1;
+        let spotify = player.artist_data_active[&Provider::Spotify].1;
+        player.receive(Event::ArtistData(yandex, Provider::Yandex, info(100)));
+        assert_eq!(count(&player, Provider::Yandex), Some(100));
+        assert_eq!(count(&player, Provider::Spotify), None);
+
+        player.settings.extensions.artist_listeners = ArtistListenersSource::BothSeparate;
+        player.refresh_artist_data();
+        assert_eq!(player.artist_data_active[&Provider::Spotify].1, spotify);
+        player.receive(Event::ArtistData(spotify, Provider::Spotify, info(200)));
+        assert_eq!(count(&player, Provider::Spotify), Some(200));
+
+        player.settings.extensions.artist_listeners = ArtistListenersSource::Spotify;
+        player.refresh_artist_data();
+        player.receive(Event::ArtistData(yandex, Provider::Yandex, info(101)));
+        assert_eq!(count(&player, Provider::Yandex), None);
+        assert_eq!(count(&player, Provider::Spotify), Some(200));
+
+        player.settings.extensions.artist_listeners = ArtistListenersSource::None;
+        player.refresh_artist_data();
+        player.receive(Event::ArtistData(spotify, Provider::Spotify, info(201)));
+        assert!(player.artist_data.is_empty());
+
+        player.settings.extensions.artist_listeners = ArtistListenersSource::BothSum;
+        player.refresh_artist_data();
+        assert_eq!(count(&player, Provider::Yandex), Some(100));
+        assert_eq!(count(&player, Provider::Spotify), Some(200));
     }
 
     #[test]

@@ -1,0 +1,19 @@
+{
+  "api": 1,
+  "id": "theme-sleek-cherry",
+  "kind": "theme",
+  "name": "Sleek · Cherry",
+  "version": "1.0.0",
+  "author": "spicetify-themes",
+  "description": "Тёмный фон с вишнёвыми акцентами и плоскими панелями Sleek.",
+  "tags": [
+    "тема",
+    "тёмная",
+    "sleek"
+  ],
+  "updated": "2026-12-04",
+  "homepage": "https://github.com/spicetify/spicetify-themes",
+  "theme": {
+    "appearance": "follow"
+  }
+}

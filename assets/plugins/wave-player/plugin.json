@@ -1,0 +1,20 @@
+{
+  "api": 1,
+  "id": "wave-player",
+  "kind": "extension",
+  "name": "Wave Player",
+  "version": "1.0.0",
+  "author": "03x1",
+  "description": "Компактный мини-плеер с большой обложкой и управлением воспроизведением.",
+  "tags": [
+    "мини-плеер",
+    "плеер"
+  ],
+  "updated": "2026-12-02",
+  "homepage": "https://github.com/03x1/Wave-Player",
+  "contributes": {
+    "features": [
+      "mini-player"
+    ]
+  }
+}

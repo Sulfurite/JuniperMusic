@@ -1,0 +1,20 @@
+{
+  "api": 1,
+  "id": "release-date",
+  "kind": "extension",
+  "name": "Beautiful Release Date",
+  "version": "1.0.0",
+  "author": "Rick Slierendregt",
+  "description": "Дата выхода трека, время с релиза, тип альбома и лейбл рядом с песней.",
+  "tags": [
+    "плеер",
+    "данные"
+  ],
+  "updated": "2026-12-05",
+  "homepage": "https://github.com/GamerNation12/spicetify-extensions/tree/main/beautiful-release-date",
+  "contributes": {
+    "features": [
+      "release-info"
+    ]
+  }
+}

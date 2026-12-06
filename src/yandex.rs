@@ -1,18 +1,8 @@
-use crate::{catalog::{http_client, limited_body}, lyrics::latin_key};
+use crate::{artist_data::{ArtistInfo, CACHE_LIFETIME, Lookup}, catalog::{http_client, limited_body}, lyrics::latin_key};
 use serde::Deserialize;
 use std::collections::HashSet;
 
 const HOST: &str = "https://api.music.yandex.net";
-
-pub struct Lookup {
-    pub name: String,
-    pub songs: Vec<String>,
-}
-
-pub struct ArtistInfo {
-    pub monthly_listeners: Option<u64>,
-    pub upcoming: Option<Upcoming>,
-}
 
 pub struct Upcoming {
     pub title: String,
@@ -108,7 +98,11 @@ pub async fn artist(lookup: Lookup) -> Option<ArtistInfo> {
             })
         })
     } else { None };
-    Some(ArtistInfo { monthly_listeners: profile.stats.and_then(|stats| stats.last_month_listeners), upcoming })
+    Some(ArtistInfo {
+        monthly_listeners: profile.stats.and_then(|stats| stats.last_month_listeners),
+        upcoming,
+        cache_lifetime: CACHE_LIFETIME,
+    })
 }
 
 fn cover_url(raw: &str) -> Option<String> {

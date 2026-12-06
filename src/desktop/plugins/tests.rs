@@ -327,8 +327,8 @@ fn calls_reach_the_app_and_a_forbidden_one_stops_the_package() {
 #[test]
 fn the_catalogue_lists_installed_packages_beside_the_built_in_items() {
     let mut player = player(&[]);
-    let extension = Item::Plugin(player.plugins.find(EXTENSION).unwrap());
-    let theme = Item::Plugin(player.plugins.find(THEME).unwrap());
+    let extension = Item(player.plugins.find(EXTENSION).unwrap());
+    let theme = Item(player.plugins.find(THEME).unwrap());
     assert!(listed(&player, Tab::Extensions, Sort::Name, "").contains(&extension));
     assert!(listed(&player, Tab::Themes, Sort::Name, "").contains(&theme));
     assert!(!listed(&player, Tab::Themes, Sort::Name, "").contains(&extension));
@@ -344,18 +344,19 @@ fn the_catalogue_lists_installed_packages_beside_the_built_in_items() {
     // A third-party theme replaces the palette; a built-in palette replaces it back.
     theme.set(&mut player, true);
     assert!(theme.installed(&player));
-    assert!(!Item::Theme(crate::model::Palette::Default).installed(&player));
-    Item::Theme(crate::model::Palette::SharkBlue).set(&mut player, true);
+    assert!(!Item(player.plugins.find("theme-default").unwrap()).installed(&player));
+    Item(player.plugins.find("theme-sharkblue").unwrap()).set(&mut player, true);
     assert!(!theme.installed(&player));
     theme.set(&mut player, true);
     theme.set(&mut player, false);
-    assert!(Item::Theme(crate::model::Palette::Default).installed(&player));
+    assert!(Item(player.plugins.find("theme-default").unwrap()).installed(&player));
 
     // A theme whose package was removed falls back to the palette.
     theme.set(&mut player, true);
     player.plugins.load(&std::env::temp_dir().join("juniper-no-plugins-here"));
     assert!(player.plugins.active_theme(&player.settings).is_none());
-    assert!(Item::Theme(crate::model::Palette::Default).installed(&player));
+    Host::sync(&mut player);
+    assert!(Item(player.plugins.find("theme-default").unwrap()).installed(&player));
 }
 
 #[test]
@@ -720,7 +721,7 @@ mod whole_app {
         assert!(doc.texts(&format!("{card} .market-tag")).contains(&"Сторонний".to_owned()));
         let preview = doc.rect(&format!("{card} .market-preview img")).unwrap();
         assert!(preview.width > 100.0, "{preview:?}");
-        assert!(doc.texts(".plugin-bar code").iter().any(|text| text.ends_with("plugins")));
+        assert_eq!(doc.text(".plugin-open-folder").as_deref(), Some("Открыть папку расширений"));
 
         click(&mut doc, &format!("{card} .market-install"));
         assert!(ui.player.peek().settings.extensions.plugins[EXTENSION].enabled);

@@ -1,0 +1,20 @@
+{
+  "api": 1,
+  "id": "cosmic-sky",
+  "kind": "extension",
+  "name": "Black Cosmic Sky",
+  "version": "1.0.0",
+  "author": "nlovx",
+  "description": "Чёрный фон с плывущими звёздами и редкими кометами за всем интерфейсом.",
+  "tags": [
+    "фон",
+    "анимация"
+  ],
+  "updated": "2026-12-03",
+  "homepage": "https://github.com/nlovx/spicetify-cosmic",
+  "contributes": {
+    "features": [
+      "starfield"
+    ]
+  }
+}

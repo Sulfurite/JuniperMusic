@@ -1,0 +1,19 @@
+{
+  "api": 1,
+  "id": "theme-nord-dark",
+  "kind": "theme",
+  "name": "Dribbblish · Nord Dark",
+  "version": "1.0.0",
+  "author": "spicetify-themes",
+  "description": "Холодные северные оттенки Nord на скруглённых панелях Dribbblish.",
+  "tags": [
+    "тема",
+    "тёмная",
+    "dribbblish"
+  ],
+  "updated": "2026-12-02",
+  "homepage": "https://github.com/spicetify/spicetify-themes",
+  "theme": {
+    "appearance": "follow"
+  }
+}

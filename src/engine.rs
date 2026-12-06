@@ -3,6 +3,8 @@ use crate::{
     art::{self, Art, Key},
     motion,
 };
+#[cfg(feature = "dioxus-app")]
+use crate::artist_data::{self, ArtistInfo, Lookup, Provider};
 use crate::{
     catalog::{self, ApiError, Catalog, Page, Storefront, ViewQuery},
     core::{AuthFields, AuthStage, AuthStatus, Core, CoreError, Doctor, Hello, ResolvedPaths},
@@ -51,7 +53,7 @@ pub enum Event {
     #[cfg(feature = "dioxus-app")]
     Wave(u64, crate::model::WaveMode, Result<Vec<Track>, ApiError>),
     #[cfg(feature = "dioxus-app")]
-    Yandex(u64, Option<Arc<crate::yandex::ArtistInfo>>),
+    ArtistData(u64, Provider, Option<Arc<ArtistInfo>>),
     /// Beautiful Release Date data of a song id; `None` when the lookup timed out.
     #[cfg(feature = "dioxus-app")]
     ReleaseInfo(String, Option<crate::desktop::release_date::ReleaseInfo>),
@@ -94,7 +96,7 @@ pub enum Command {
     #[cfg(feature = "dioxus-app")]
     Wave(u64, crate::model::WaveMode, Track, Vec<String>),
     #[cfg(feature = "dioxus-app")]
-    Yandex(u64, Option<crate::yandex::Lookup>),
+    ArtistData(u64, Provider, Option<Lookup>),
     /// Original release date, release type and label of a song, answered with `Event::ReleaseInfo`.
     #[cfg(feature = "dioxus-app")]
     ReleaseInfo(Track),
@@ -193,7 +195,7 @@ impl Engine {
                         #[cfg(feature = "dioxus-app")]
                         wave: None,
                         #[cfg(feature = "dioxus-app")]
-                        yandex: None,
+                        artist_data: Default::default(),
                         library_prefetch: None,
                         resolve: None,
                         starting_audio: None,
@@ -288,7 +290,7 @@ struct Actor {
     #[cfg(feature = "dioxus-app")]
     wave: Option<JoinHandle<()>>,
     #[cfg(feature = "dioxus-app")]
-    yandex: Option<JoinHandle<()>>,
+    artist_data: std::collections::HashMap<Provider, JoinHandle<()>>,
     library_prefetch: Option<JoinHandle<()>>,
     resolve: Option<JoinHandle<()>>,
     starting_audio: Option<JoinHandle<StartedAudio>>,
@@ -475,21 +477,24 @@ impl Actor {
                 }));
             }
             #[cfg(feature = "dioxus-app")]
-            Command::Yandex(id, lookup) => {
-                abort(&mut self.yandex);
+            Command::ArtistData(id, provider, lookup) => {
+                if let Some(job) = self.artist_data.remove(&provider) {
+                    job.abort();
+                }
                 if let Some(lookup) = lookup {
                     let events = self.events.clone();
-                    self.yandex = Some(tokio::spawn(async move {
+                    let job = tokio::spawn(async move {
                         let info = tokio::time::timeout(
                             Duration::from_secs(12),
-                            crate::yandex::artist(lookup),
+                            artist_data::artist(provider, lookup),
                         )
                         .await
                         .ok()
                         .flatten()
                         .map(Arc::new);
-                        events.send(Event::Yandex(id, info));
-                    }));
+                        events.send(Event::ArtistData(id, provider, info));
+                    });
+                    self.artist_data.insert(provider, job);
                 }
             }
             #[cfg(feature = "dioxus-app")]
@@ -1152,7 +1157,9 @@ impl Actor {
         #[cfg(feature = "dioxus-app")]
         {
             abort(&mut self.wave);
-            abort(&mut self.yandex);
+            for (_, job) in self.artist_data.drain() {
+                job.abort();
+            }
         }
         self.warming.take();
         self.cancel_page_loads();

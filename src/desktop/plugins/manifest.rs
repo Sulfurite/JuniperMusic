@@ -72,6 +72,93 @@ pub enum Appearance {
     #[default]
     Dark,
     Light,
+    /// Light, dark or as the system is, as the user chose in Settings → Appearance.
+    Follow,
+}
+
+/// A service Juniper itself provides, which a package turns on while it is: the renderers,
+/// windows and data sources that are too heavy, or too close to the account, to hand to a
+/// package's own code. Any package may use them; the built-in extensions are packages that do
+/// nothing else. Services in the same [`Feature::group`] replace each other.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum Feature {
+    /// Lyrics with smooth line changes, word highlighting and a glow.
+    BeautifulLyrics,
+    /// Lyrics over the artwork's colours, glowing syllables, translation.
+    SpicyLyrics,
+    /// The release date, age, album type and label beside the song.
+    ReleaseInfo,
+    /// A black sky of drifting stars behind the interface.
+    Starfield,
+    /// Stars that flash with the lyrics and slow down on pause.
+    StarfieldMotion,
+    /// Translucent panels, title bar and song pill.
+    LiquidGlass,
+    /// The compact mini player window.
+    MiniPlayer,
+    /// Similar songs after the queue runs out.
+    SmartQueue,
+    /// The count and length of the queue above it.
+    QueueTime,
+    /// Lyrics, artwork and controls over the whole window.
+    LyricsStage,
+    /// Monthly listeners and the next release on artist pages.
+    ArtistStats,
+}
+
+impl Feature {
+    pub const ALL: [Self; 11] = [
+        Self::BeautifulLyrics,
+        Self::SpicyLyrics,
+        Self::ReleaseInfo,
+        Self::Starfield,
+        Self::StarfieldMotion,
+        Self::LiquidGlass,
+        Self::MiniPlayer,
+        Self::SmartQueue,
+        Self::QueueTime,
+        Self::LyricsStage,
+        Self::ArtistStats,
+    ];
+
+    pub fn key(self) -> &'static str {
+        match self {
+            Self::BeautifulLyrics => "beautiful-lyrics",
+            Self::SpicyLyrics => "spicy-lyrics",
+            Self::ReleaseInfo => "release-info",
+            Self::Starfield => "starfield",
+            Self::StarfieldMotion => "starfield-motion",
+            Self::LiquidGlass => "liquid-glass",
+            Self::MiniPlayer => "mini-player",
+            Self::SmartQueue => "smart-queue",
+            Self::QueueTime => "queue-time",
+            Self::LyricsStage => "lyrics-stage",
+            Self::ArtistStats => "artist-stats",
+        }
+    }
+
+    /// What the package's dialog says the service does, beside its permissions.
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::BeautifulLyrics => "Включает стиль текста Beautiful Lyrics",
+            Self::SpicyLyrics => "Включает стиль текста Spicy Lyrics",
+            Self::ReleaseInfo => "Показывает дату выхода песни (запрашивает её у открытых каталогов музыки)",
+            Self::Starfield => "Включает звёздный фон",
+            Self::StarfieldMotion => "Заставляет звёзды двигаться в такт музыке",
+            Self::LiquidGlass => "Делает панели полупрозрачными",
+            Self::MiniPlayer => "Включает мини-плеер",
+            Self::SmartQueue => "Продолжает музыку после очереди",
+            Self::QueueTime => "Показывает длительность очереди",
+            Self::LyricsStage => "Открывает текст песни на весь экран",
+            Self::ArtistStats => "Показывает слушателей артиста из выбранного сервиса и предстоящий релиз из Яндекс Музыки",
+        }
+    }
+
+    /// Services that cannot be on together: turning on one turns off the others.
+    pub fn group(self) -> Option<&'static str> {
+        matches!(self, Self::BeautifulLyrics | Self::SpicyLyrics).then_some("lyrics-style")
+    }
 }
 
 #[derive(Clone, Debug, Default, Deserialize)]
@@ -85,6 +172,20 @@ pub struct ThemeSection {
     /// A stylesheet in the package, applied while the theme is.
     #[serde(default)]
     pub css: Option<String>,
+    /// A Spicetify colour scheme (`main`, `text`, `button`...: `#rrggbb`), set on `#juniper` as
+    /// `--spice-<key>`. With one, the app's shared scheme rules (panels, sidebar, buttons...)
+    /// take their colours from it, as Spicetify themes do in Spotify.
+    #[serde(default)]
+    pub scheme: BTreeMap<String, String>,
+    /// The scheme's light sibling, used under the light appearance (`appearance: follow`).
+    #[serde(default)]
+    pub light_scheme: BTreeMap<String, String>,
+    /// The progress bar runs along the bottom edge of the title bar.
+    #[serde(default)]
+    pub edge_progress: bool,
+    /// The sidebar's list fades out at the edge it scrolls under.
+    #[serde(default)]
+    pub sidebar_fade: bool,
 }
 
 #[derive(Clone, Debug, Deserialize)]
@@ -215,6 +316,9 @@ pub struct Contributes {
     pub page: Option<PageContribution>,
     #[serde(default)]
     pub menu: Vec<MenuContribution>,
+    /// Services of the app the package turns on while it is on.
+    #[serde(default)]
+    pub features: Vec<Feature>,
 }
 
 /// `plugin.json` as written. [`Manifest::parse`] checks it.
@@ -231,6 +335,9 @@ pub struct Manifest {
     pub description: String,
     #[serde(default)]
     pub tags: Vec<String>,
+    /// A short line in the package's dialog, such as where its other options are.
+    #[serde(default)]
+    pub note: Option<String>,
     #[serde(default)]
     pub homepage: Option<String>,
     /// `YYYY-MM-DD`: when the package last changed, for sorting the catalogue.
@@ -305,16 +412,31 @@ impl Manifest {
     /// Reads and checks a manifest: a package that fails is listed with the reason and never runs.
     pub fn parse(json: &str) -> Result<Self, String> {
         let manifest: Self = serde_json::from_str(json).map_err(|error| format!("plugin.json: {error}"))?;
+        if !valid_id(&manifest.id) {
+            return Err(format!("недопустимый id «{}»: латиница в нижнем регистре, цифры, точки и дефисы, 3–64 символа", manifest.id));
+        }
         manifest.check()?;
         Ok(manifest)
+    }
+
+    /// A package bundled with Juniper: checked like any other, but it may take the reserved ids
+    /// (`theme-...`) of the catalogue.
+    pub(super) fn parse_bundled(json: &str) -> Result<Self, String> {
+        let manifest: Self = serde_json::from_str(json).map_err(|error| format!("plugin.json: {error}"))?;
+        manifest.check()?;
+        Ok(manifest)
+    }
+
+    pub fn has(&self, feature: Feature) -> bool {
+        self.contributes.features.contains(&feature)
     }
 
     fn check(&self) -> Result<(), String> {
         if self.api == 0 || self.api > API_VERSION {
             return Err(format!("нужна версия API {}, Juniper поддерживает {API_VERSION}", self.api));
         }
-        if !valid_id(&self.id) {
-            return Err(format!("недопустимый id «{}»: латиница в нижнем регистре, цифры, точки и дефисы, 3–64 символа", self.id));
+        if !(3..=64).contains(&self.id.len()) {
+            return Err(format!("недопустимый id «{}»", self.id));
         }
         if !valid_version(&self.version) {
             return Err(format!("версия «{}» не в формате 1.2.3", self.version));
@@ -324,6 +446,11 @@ impl Manifest {
         }
         if self.description.chars().count() > 240 || self.description.chars().any(char::is_control) {
             return Err("описание длиннее 240 символов".into());
+        }
+        if let Some(note) = &self.note
+            && (note.chars().count() > 160 || note.chars().any(char::is_control))
+        {
+            return Err("note длиннее 160 символов".into());
         }
         if self.tags.len() > 5 || !self.tags.iter().all(|tag| short(tag, 20)) {
             return Err("не больше 5 тегов по 20 символов".into());
@@ -355,11 +482,20 @@ impl Manifest {
                 if self.main.is_some() || !self.styles.is_empty() || !self.permissions.is_empty() || !self.settings.is_empty() {
                     return Err("тема состоит только из раздела theme: без main, styles, permissions и settings".into());
                 }
-                if self.contributes.page.is_some() || !self.contributes.menu.is_empty() {
+                if self.contributes.page.is_some() || !self.contributes.menu.is_empty() || !self.contributes.features.is_empty() {
                     return Err("тема ничего не добавляет в интерфейс".into());
                 }
                 for (token, value) in &theme.tokens {
                     super::sandbox::check_token(token, value)?;
+                }
+                for (key, value) in theme.scheme.iter().chain(&theme.light_scheme) {
+                    check_scheme_color(key, value)?;
+                }
+                if theme.scheme.len() > 64 || theme.light_scheme.len() > 64 {
+                    return Err("в схеме не больше 64 цветов".into());
+                }
+                if !theme.light_scheme.is_empty() && theme.appearance != Appearance::Follow {
+                    return Err("light-scheme нужна только теме с appearance: follow".into());
                 }
             }
             Kind::Extension => {
@@ -377,6 +513,16 @@ impl Manifest {
                 return Err(format!("значок «{}» не из списка: {}", page.icon, PAGE_ICONS.join(", ")));
             }
             page.view.check()?;
+        }
+        for (index, feature) in self.contributes.features.iter().enumerate() {
+            if self.contributes.features[..index].contains(feature) {
+                return Err(format!("возможность «{}» повторяется", feature.key()));
+            }
+            if let Some(group) = feature.group()
+                && self.contributes.features[..index].iter().any(|other| other.group() == Some(group))
+            {
+                return Err(format!("возможности одной группы ({group}) не включаются вместе"));
+            }
         }
         if self.contributes.menu.len() > 4 {
             return Err("не больше 4 пунктов меню".into());
@@ -432,6 +578,16 @@ impl Manifest {
     pub fn allows(&self, permission: Permission) -> bool {
         self.permissions.contains(&permission)
     }
+}
+
+/// A colour of a Spicetify scheme: a key like `main` or `button-active`, and `#rrggbb`.
+fn check_scheme_color(key: &str, value: &str) -> Result<(), String> {
+    let key_ok = (1..=32).contains(&key.len()) && key.bytes().all(|byte| byte.is_ascii_lowercase() || byte.is_ascii_digit() || byte == b'-');
+    let hex = value.strip_prefix('#').unwrap_or("");
+    if !key_ok || hex.len() != 6 || !hex.bytes().all(|byte| byte.is_ascii_hexdigit()) {
+        return Err(format!("цвет схемы «{key}: {value}»: ключ из латиницы и цвет #rrggbb"));
+    }
+    Ok(())
 }
 
 /// Keys of settings, menu items and actions: `[a-z0-9_-]`, up to 40 characters.

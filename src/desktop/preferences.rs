@@ -42,7 +42,7 @@ impl Category {
             Self::Playback => "Воспроизведение",
             Self::Appearance => "Внешний вид",
             Self::Lyrics => "Тексты песен",
-            Self::Extensions => "Расширения",
+            Self::Extensions => "Расширения и темы",
             Self::Discord => "Discord",
             Self::Account => "Аккаунт",
         }
@@ -53,7 +53,7 @@ impl Category {
         match self {
             Self::General => "Запуск, подтверждения и сочетания клавиш.",
             Self::Playback => "Громкость, качество потока и быстрый старт.",
-            Self::Appearance => "Тема, цвета и плотность интерфейса.",
+            Self::Appearance => "Цвета, акцент и плотность интерфейса.",
             Self::Lyrics => "Синхронизация, размер и источники текстов.",
             Self::Extensions => "Каталог расширений и тем: установка, удаление и настройки.",
             Self::Discord => "Что вы слушаете — в вашем профиле Discord.",
@@ -66,9 +66,9 @@ impl Category {
         match self {
             Self::General => "запуск экран очередь выход мини-плеер поверх окон клавиши сочетания горячие",
             Self::Playback => "звук громкость качество aac lossless поток подготовка фон",
-            Self::Appearance => "тема палитра цвет акцент светлая тёмная меню компакт анимации обложки видео",
+            Self::Appearance => "цвет акцент светлая тёмная меню компакт анимации обложки видео",
             Self::Lyrics => "текст синхронизация сдвиг размер spicy beautiful перевод транслитерация ключ",
-            Self::Extensions => "расширения темы каталог маркетплейс wave queue cosmic glass звёзды дата релиза артист smart",
+            Self::Extensions => "расширения темы тема палитра каталог маркетплейс wave queue cosmic glass звёзды дата релиза артист smart",
             Self::Discord => "discord статус presence активность профиль",
             Self::Account => "apple music аккаунт вход регион youtube клипы ключ версия программа",
         }
@@ -134,6 +134,8 @@ pub(super) fn Preferences(connections: bool) -> Element {
             Category::General
         }
     });
+    // Settings → Appearance sends the user to the themes of the catalogue.
+    use_context_provider(|| category);
     let mut search = use_signal(String::new);
     let filter = search().trim().to_lowercase();
     let items = Category::ALL
@@ -239,19 +241,20 @@ fn GeneralSettings() -> Element {
 #[component]
 fn AppearanceSettings() -> Element {
     let ui = use_context::<Ui>();
+    let category = try_use_context::<Signal<Category>>();
     let _ = ui.structure.read();
     let player = ui.player.peek();
     rsx! {
         Group { title: "Тема",
-            div { class: "theme-choices", role: "group", "aria-label": "Палитра Juniper",
-                for (palette, name, key) in Palette::CHOICES {
-                    button { key: "{key}", class: "theme-choice", "data-palette": key,
-                        style: super::themes::tokens(palette),
-                        "aria-pressed": (player.settings.palette == palette).to_string(),
-                        onclick: move |_| ui.settings(|s| s.palette = palette),
-                        span { class: "theme-sample", "aria-hidden": "true", i {} i {} i {} }
-                        strong { "{name}" }
-                    }
+            SettingRow { label: "Тема оформления", hint: "Темы ставятся и меняются в каталоге расширений и тем.",
+                button { class: "button theme-catalogue",
+                    onclick: move |_| {
+                        *super::marketplace::TAB.write() = super::marketplace::Tab::Themes;
+                        if let Some(mut category) = category {
+                            category.set(Category::Extensions);
+                        }
+                    },
+                    "Открыть темы"
                 }
             }
         }

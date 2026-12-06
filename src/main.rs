@@ -1,6 +1,8 @@
 #![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
 
 mod art;
+#[cfg(feature = "dioxus-app")]
+mod artist_data;
 mod catalog;
 mod core;
 #[cfg(feature = "dioxus-app")]
@@ -20,6 +22,8 @@ mod model;
 mod motion;
 mod release;
 mod session;
+#[cfg(feature = "dioxus-app")]
+mod spotify;
 #[cfg(feature = "legacy-ui")]
 mod skin;
 #[cfg(feature = "legacy-ui")]
