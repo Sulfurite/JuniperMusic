@@ -1,0 +1,19 @@
+/* Listen Together: the page the app draws for the package (desktop/listen_together.rs). */
+.together { display: flex; flex-direction: column; gap: 14px; max-width: 560px; }
+.together > * { flex-shrink: 0; }
+.together-status { display: flex; align-items: center; gap: 8px; color: var(--muted); font-size: var(--type-body); line-height: var(--line-body); }
+.together-dot { width: 8px; height: 8px; border-radius: 4px; background: var(--muted); flex-shrink: 0; }
+.together[data-status="connected"] .together-dot { background: var(--accent); }
+.together[data-status="failed"] .together-status { color: var(--text); }
+.together-card { display: flex; flex-direction: column; gap: 10px; padding: 16px; border-radius: 12px; background: var(--surface); border: 1px solid var(--border); }
+.together-card > * { flex-shrink: 0; }
+.together-card h2 { margin: 0; }
+.together-hint { color: var(--muted); font-size: var(--type-secondary); line-height: var(--line-secondary); }
+.together-row { display: flex; align-items: center; gap: 10px; }
+.together-row > .native-field { flex: 1 1 auto; min-width: 0; }
+.together-row > .button { flex-shrink: 0; }
+.together-code { font-size: var(--type-large); line-height: var(--line-large); font-weight: var(--weight-bold); letter-spacing: .12em; font-variant-numeric: tabular-nums; }
+.together-facts { display: flex; flex-direction: column; gap: 4px; font-size: var(--type-body); line-height: var(--line-body); }
+.together-facts > div { display: flex; justify-content: space-between; gap: 12px; }
+.together-facts span:first-child { color: var(--muted); }
+.together-card .setting-row { padding: 6px 0; }

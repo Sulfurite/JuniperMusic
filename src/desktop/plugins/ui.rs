@@ -136,7 +136,9 @@ pub(in crate::desktop) fn Page(plugin: &'static Plugin) -> Element {
                 if let Some(error) = error {
                     p { class: "plugin-error", role: "alert", "Расширение остановлено: {error}" }
                 }
-                if let Some(view) = view {
+                if plugin.manifest.has(super::manifest::Feature::ListenTogether) {
+                    crate::desktop::listen_together::Panel {}
+                } else if let Some(view) = view {
                     {node(ui, plugin, &view, &scope)}
                 }
             }

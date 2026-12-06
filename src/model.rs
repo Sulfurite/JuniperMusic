@@ -398,6 +398,8 @@ pub struct Extensions {
     #[serde(rename = "yandex_artist")]
     pub artist_data: bool,
     pub artist_listeners: ArtistListenersSource,
+    /// Listen Together: rooms to hear the same song with someone else.
+    pub listen_together: bool,
     /// Third-party packages (desktop::plugins) by id: on or off, and their settings.
     pub plugins: std::collections::BTreeMap<String, PluginState>,
     /// The id of the third-party theme in use, which replaces `Settings::palette`.
@@ -428,6 +430,7 @@ impl Default for Extensions {
             wave_mode: WaveMode::Off,
             artist_data: true,
             artist_listeners: ArtistListenersSource::default(),
+            listen_together: false,
             plugins: std::collections::BTreeMap::new(),
             plugin_theme: None,
         }

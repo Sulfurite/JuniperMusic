@@ -1,0 +1,33 @@
+{
+  "api": 1,
+  "id": "listen-together",
+  "kind": "extension",
+  "name": "Слушать вместе",
+  "version": "0.8.0",
+  "author": "olevo",
+  "description": "Одна песня в одну и ту же секунду у вас и у друга: комната по коду, пауза, перемотка и смена трека сразу у обоих, общая очередь.",
+  "tags": [
+    "вместе",
+    "плеер"
+  ],
+  "updated": "2026-12-06",
+  "homepage": "https://github.com/olevo/listen-together",
+  "note": "Компьютеры соединяются напрямую; сервер PeerJS только помогает им найти друг друга.",
+  "styles": [
+    "listen-together.css"
+  ],
+  "contributes": {
+    "page": {
+      "title": "Слушать вместе",
+      "icon": "playlist",
+      "view": {
+        "type": "text",
+        "text": "Совместное прослушивание недоступно в этой сборке.",
+        "tone": "muted"
+      }
+    },
+    "features": [
+      "listen-together"
+    ]
+  }
+}

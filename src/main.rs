@@ -15,6 +15,8 @@ compile_error!("Select either blitz-ui or dioxus-ui as the desktop renderer");
 mod desktop;
 mod discord;
 mod engine;
+#[cfg(feature = "dioxus-app")]
+mod listen_together;
 #[cfg(feature = "legacy-ui")]
 mod login;
 mod lyrics;

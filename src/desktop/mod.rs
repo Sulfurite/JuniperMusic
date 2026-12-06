@@ -1,6 +1,7 @@
 #[cfg(all(feature = "blitz-ui", windows))]
 mod artwork;
 mod controls;
+mod listen_together;
 mod lyric_sync;
 mod marketplace;
 mod media;
@@ -176,6 +177,7 @@ fn App() -> Element {
     let wake = use_hook(|| Arc::new(Notify::new()));
     let worker_wake = wake.clone();
     let plugin_wake = wake.clone();
+    let together_wake = wake.clone();
     let player = use_hook(|| {
         #[cfg(all(test, feature = "blitz-ui", not(feature = "dioxus-ui")))]
         if let Some(player) = stress::fixture_player() {
@@ -191,6 +193,7 @@ fn App() -> Element {
         let mut player = Player::from_settings(settings, file, engine);
         // A package's thread wakes the loop below when it has answered.
         player.plugins.set_waker(Arc::new(move || plugin_wake.notify_one()));
+        player.together.service.set_waker(Arc::new(move || together_wake.notify_one()));
         player.plugins.load_installed();
         if player.engine.is_some() {
             player.reconnect();
@@ -256,6 +259,10 @@ fn App() -> Element {
                 structural |= plugins.structural;
                 playback |= plugins.playback;
                 queue |= plugins.playback;
+                let (together_page, together_playback) = listen_together::sync(&mut player);
+                structural |= together_page;
+                playback |= together_playback;
+                queue |= together_playback;
                 structural |= player.poll_settings_write();
                 let clip_changed = player.poll_clip();
                 structural |= clip_changed;

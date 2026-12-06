@@ -1747,6 +1747,17 @@ mod whole_app {
             save(&window, [65, 0, 390], "wave-player");
             drop(doc);
 
+            // Listen Together: the host's page with a guest in the room.
+            let mut host = playing();
+            let permissions = crate::listen_together::Permissions { guest_control: true, shared_queue: false };
+            let _guest = crate::desktop::listen_together::host_with_guest(&mut host, permissions);
+            host.view = View::Plugin(host.plugins.find("listen-together").expect("the package is bundled"));
+            let (mut doc, _ui) = open_with(host, 1000, 700);
+            let window = shot(&mut doc, "listen-together");
+            let page = doc.rect(".together").expect("the page is shown");
+            save(&window, around(page, 560, &window), "listen-together");
+            drop(doc);
+
             sky("cosmic-sky", false);
             sky("cosmic-motion", true);
             waves("smart-wave");
@@ -1799,7 +1810,7 @@ mod whole_app {
             let runtime = runtime();
             let _runtime = runtime.enter();
             let (mut doc, _ui) = open_catalogue(1280, 800);
-            assert_eq!(names(&doc).len(), 12, "{:?}", names(&doc));
+            assert_eq!(names(&doc).len(), 13, "{:?}", names(&doc));
             assert_eq!(doc.text(".market-tab[aria-selected=\"true\"]").as_deref(), Some("Расширения"));
 
             // Cards of a row share their height, and the preview is square and loaded.
@@ -1837,10 +1848,10 @@ mod whole_app {
             assert!(doc.rect(".market-empty").is_some());
             doc.key(Key::Backspace, Modifiers::empty());
             doc.key(Key::Backspace, Modifiers::empty());
-            assert_eq!(names(&doc).len(), 12);
+            assert_eq!(names(&doc).len(), 13);
 
             // Newest first by default, then by name.
-            assert_eq!(names(&doc)[0], "Beautiful Release Date");
+            assert_eq!(names(&doc)[0], "Слушать вместе");
             click(&mut doc, ".market-sort .native-select");
             click(&mut doc, ".dropdown-item:nth-child(2)");
             assert_eq!(doc.text(".market-sort .native-select-value").as_deref(), Some("по названию"));

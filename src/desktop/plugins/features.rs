@@ -55,6 +55,7 @@ impl Features {
             (Feature::QueueTime, extensions.queue_time),
             (Feature::LyricsStage, extensions.lyric_stage),
             (Feature::ArtistStats, extensions.artist_data),
+            (Feature::ListenTogether, extensions.listen_together),
         ];
         Self {
             on: flags.into_iter().filter(|(_, on)| *on).map(|(feature, _)| feature).collect(),
@@ -92,6 +93,7 @@ impl Features {
         extensions.queue_time = on(Feature::QueueTime);
         extensions.lyric_stage = on(Feature::LyricsStage);
         extensions.artist_data = on(Feature::ArtistStats);
+        extensions.listen_together = on(Feature::ListenTogether);
         settings.palette = self.palette;
         extensions.plugin_theme = self.theme.clone();
         if !extensions.lyric_stage {

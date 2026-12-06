@@ -32,6 +32,9 @@ wasmi = { version = "2.0.5", default-features = false, features = ["std", "valid
 webbrowser = { version = "1", optional = true }
 wgpu = { version = "=26.0.1", default-features = false, optional = true }
 winit = { version = "=0.30.13", optional = true }
+# Listen Together (blitz-ui): WebRTC data channels and the PeerJS signalling WebSocket.
+tokio-tungstenite = { version = "0.28", default-features = false, optional = true }
+webrtc = { version = "0.21", optional = true }
 tokio = { version = "1", features = ["rt-multi-thread", "macros", "process", "io-util", "sync", "time", "net"] }
 zip = { version = "4", default-features = false, features = ["deflate"] }
 zeroize = "1"
@@ -43,7 +46,7 @@ dioxus-app = ["dep:dioxus", "dep:arboard", "dep:base64", "dep:unicode-segmentati
 # Dioxus Desktop: the main UI in Edge WebView2.
 dioxus-ui = ["dioxus-app", "dioxus/desktop"]
 # Dioxus Native: the main UI rendered by Blitz (Stylo + Taffy + Vello/wgpu), no browser engine.
-blitz-ui = ["dioxus-app", "dioxus/native", "dep:blitz-dom", "dep:blitz-shell", "dep:blitz-traits", "dep:dioxus-history", "dep:parley", "dep:pollster", "dep:vello", "dep:wasmi", "dep:wgpu", "dep:windows", "dep:winit"]
+blitz-ui = ["dioxus-app", "dioxus/native", "dep:blitz-dom", "dep:blitz-shell", "dep:blitz-traits", "dep:dioxus-history", "dep:parley", "dep:pollster", "dep:vello", "dep:wasmi", "dep:wgpu", "dep:windows", "dep:winit", "dep:webrtc", "dep:tokio-tungstenite"]
 legacy-ui = ["dep:eframe", "dep:egui", "dep:windows"]
 
 [build-dependencies]

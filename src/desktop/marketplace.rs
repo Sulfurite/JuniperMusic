@@ -154,6 +154,7 @@ previews!(
     "queue-time",
     "lyric-stage",
     "artist-data",
+    "listen-together",
     "theme-default",
     "theme-nord-dark",
     "theme-catppuccin-mocha",
@@ -543,7 +544,7 @@ mod tests {
     fn every_item_has_its_own_key_and_preview() {
         let player = player();
         let items = Item::catalogue(&player).collect::<Vec<_>>();
-        assert_eq!(items.len(), 12 + Palette::CHOICES.len());
+        assert_eq!(items.len(), 13 + Palette::CHOICES.len());
         for item in &items {
             let key = item.info().key;
             assert_eq!(items.iter().filter(|other| other.info().key == key).count(), 1, "{key}");
@@ -568,7 +569,7 @@ mod tests {
         let names = |items: Vec<Item>| items.into_iter().map(|item| item.info().name).collect::<Vec<_>>();
         let keys = |items: Vec<Item>| items.into_iter().map(|item| item.info().key).collect::<Vec<_>>();
         let extensions = listed(&player, Tab::Extensions, Sort::Name, "");
-        assert_eq!(extensions.len(), 12);
+        assert_eq!(extensions.len(), 13);
         assert!(extensions.iter().all(|item| !item.is_theme()));
         assert_eq!(listed(&player, Tab::Themes, Sort::Name, "").len(), Palette::CHOICES.len());
         let sorted = names(listed(&player, Tab::Extensions, Sort::Name, ""));
@@ -577,7 +578,7 @@ mod tests {
         assert_eq!(sorted, expected);
         let updated = listed(&player, Tab::Extensions, Sort::Updated, "");
         assert!(updated.windows(2).all(|pair| pair[0].info().updated >= pair[1].info().updated));
-        assert_eq!(updated[0].info().key, "release-date");
+        assert_eq!(updated[0].info().key, "listen-together");
 
         // Search reaches names, authors and tags.
         assert_eq!(keys(listed(&player, Tab::Extensions, Sort::Name, "nlovx")), ["cosmic-motion", "cosmic-sky"]);

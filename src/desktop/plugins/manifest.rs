@@ -110,10 +110,12 @@ pub enum Feature {
     LyricsStage,
     /// Monthly listeners and the next release on artist pages.
     ArtistStats,
+    /// Rooms where a host and a guest hear the same song at once (WebRTC, PeerJS signalling).
+    ListenTogether,
 }
 
 impl Feature {
-    pub const ALL: [Self; 11] = [
+    pub const ALL: [Self; 12] = [
         Self::BeautifulLyrics,
         Self::SpicyLyrics,
         Self::ReleaseInfo,
@@ -125,6 +127,7 @@ impl Feature {
         Self::QueueTime,
         Self::LyricsStage,
         Self::ArtistStats,
+        Self::ListenTogether,
     ];
 
     pub fn key(self) -> &'static str {
@@ -140,6 +143,7 @@ impl Feature {
             Self::QueueTime => "queue-time",
             Self::LyricsStage => "lyrics-stage",
             Self::ArtistStats => "artist-stats",
+            Self::ListenTogether => "listen-together",
         }
     }
 
@@ -157,6 +161,7 @@ impl Feature {
             Self::QueueTime => "Показывает длительность очереди",
             Self::LyricsStage => "Открывает текст песни на весь экран",
             Self::ArtistStats => "Показывает слушателей артиста из выбранного сервиса и предстоящий релиз из Яндекс Музыки",
+            Self::ListenTogether => "Соединяется с другом напрямую (WebRTC) через сервер PeerJS и передаёт ему, что и где играет",
         }
     }
 

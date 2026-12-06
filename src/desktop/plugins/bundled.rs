@@ -47,6 +47,7 @@ bundles!(
     "queue-time",
     "lyric-stage",
     "artist-data",
+    "listen-together" ["listen-together.css"],
     "theme-default",
     "theme-nord-dark",
     "theme-catppuccin-mocha",

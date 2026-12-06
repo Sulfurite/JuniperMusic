@@ -232,6 +232,8 @@ pub(super) struct Player {
     pub(super) plugins: super::plugins::Host,
     /// The station on air; `None` while songs from the queue play.
     pub(super) radio: Option<crate::radio::Station>,
+    /// Listen Together: the room and what it changed in the queue.
+    pub(super) together: super::listen_together::Together,
 }
 
 impl Player {
@@ -300,6 +302,7 @@ impl Player {
             cover_tone: None,
             tone_requested: None,
             plugins: Default::default(),
+            together: Default::default(),
         };
         // The built-in extensions and themes are packages: they follow the saved flags.
         super::plugins::features::reconcile(&mut player);
@@ -892,7 +895,7 @@ impl Player {
         self.launch_at(track, 0);
     }
 
-    fn launch_at(&mut self, track: Track, position: u64) {
+    pub(super) fn launch_at(&mut self, track: Track, position: u64) {
         self.video.stop();
         self.radio = None;
         self.pending_collection = None;
