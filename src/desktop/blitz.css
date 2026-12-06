@@ -34,6 +34,9 @@ html, body { width: 100%; height: 100%; overflow: hidden; background: #141619; }
 .app .lyrics-actions { flex-shrink: 0; }
 .app :is(.lyrics-panel, .lyrics-stage-lines) > .lyric-scroll { flex: 1 1 auto; }
 .app :is(.track-copy, .content > .music-video) { display: flex; flex-direction: column; }
+/* The clip's poster keeps its 16:9 box inside the flex column (it collapsed to a strip) and the page its gaps. */
+.app .content > .music-video { gap: 18px; }
+.app .content > .music-video > .video-stage { flex: none; width: 100%; }
 .app[data-content-width~="430"][data-palette]:not([data-palette="default"]) .collection-hero { flex-wrap: wrap; }
 .app .native-select span { overflow-wrap: normal; }
 .app[data-content-width~="640"] .video-details { grid-template-columns: 1fr; }

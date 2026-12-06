@@ -117,6 +117,8 @@
     min-width: min(270px, calc(100vw - 16px)); padding: 5px; border-radius: 10px;
     background: color-mix(in srgb, var(--raised) 72%, #0c0d10f2);
 }
+/* The light appearance keeps the menu light: the dark mix turned it into a muddy grey under dark text. */
+.app[data-theme="light"] .context-menu[aria-label="Действия с артистом"] { background: color-mix(in srgb, var(--raised) 94%, #fff); }
 .app .context-menu[aria-label="Действия с артистом"] button:not(.icon-button) {
     min-height: 28px; padding: 3px 12px; border-radius: 6px; font-size: 13px;
 }

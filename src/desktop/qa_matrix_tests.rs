@@ -119,6 +119,8 @@ fn qa_matrix_snapshots() {
                     });
                     let variant = format!("{}{}", if glass { "glass" } else { "flat" }, if stars { "-sky" } else { "" });
                     let mut record = |doc: &mut Headless, scene: &str| {
+                        // CSS animations (dialogs rise and fade in) start at zero in a headless window.
+                        doc.advance(1.0);
                         let pixels = doc.pixels();
                         if singles {
                             let _ = pixels.save(dir.join(format!("{scene}-{width}-{key}-{mode}-{variant}.png")));
@@ -193,6 +195,52 @@ fn qa_matrix_snapshots() {
                             }
                         }
                     }
+                    if want("radio") {
+                        use crate::radio::{LIVE_GROUP, PERSONAL_GROUP, RECENT_GROUP, Station};
+                        let station = |id: &str, name: &str, live: bool| Station {
+                            id: id.into(), store: "us".into(), name: name.into(),
+                            art: Some("https://is1-ssl.mzstatic.com/image/thumb/radio/{w}x{h}bb.jpg".into()),
+                            notes: live.then(|| "Новая музыка, которая важна.".into()),
+                            provider: String::new(), live, url: None,
+                        };
+                        let group = |title: &str, stations: &[Station]| Group {
+                            title: title.into(), tracks: Vec::new(),
+                            collections: stations.iter().map(Station::collection).collect(),
+                        };
+                        doc.update(|| ui.update(|p| p.open_radio()));
+                        doc.update(|| ui.update(|p| {
+                            p.page = Some(Ok(Arc::new(Page {
+                                groups: vec![
+                                    group(LIVE_GROUP, &[station("ra.1", "Apple Music 1", true), station("ra.2", "Apple Music Hits", true), station("ra.3", "Apple Music Country", true)]),
+                                    group(PERSONAL_GROUP, &[station("ra.u-1", "Станция Ивана", false)]),
+                                    group(RECENT_GROUP, &[station("ra.4", "Imagine Dragons Station", false)]),
+                                ],
+                                collection: None,
+                            })));
+                        }));
+                        record(&mut doc, "radio");
+                    }
+                    if want("music-video") {
+                        let json = include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/src/music_video/fixtures/song-with-video.json"));
+                        let video = crate::catalog::music_videos_in(json, "us").remove(0);
+                        doc.update(|| ui.update(|p| {
+                            p.open_collection(video.clone());
+                            p.start_clip(&video, true);
+                        }));
+                        feed(&mut doc, ui);
+                        record(&mut doc, "music-video");
+                    }
+                    if want("lastfm") {
+                        go(&mut doc, ui, Route::View(View::Settings));
+                        tap(&mut doc, ".settings-tab[data-section=\"extensions\"]");
+                        if tap(&mut doc, ".market-card[data-key=\"lastfm\"] .market-open") {
+                            record(&mut doc, "lastfm");
+                            tap(&mut doc, ".market-detail .market-install");
+                            record(&mut doc, "lastfm-on");
+                            tap(&mut doc, ".market-detail .market-remove");
+                            tap(&mut doc, ".modal-title button");
+                        }
+                    }
                     for (style, name) in [(LyricsStyle::Plain, "plain"), (LyricsStyle::Beautiful, "beautiful"), (LyricsStyle::Spicy, "spicy")] {
                         let scene = format!("stage-{name}");
                         if !want(&scene) {
@@ -209,6 +257,10 @@ fn qa_matrix_snapshots() {
                         });
                         playback(&mut doc, ui);
                         record(&mut doc, &scene);
+                        if want("stage-options") && tap(&mut doc, ".lyrics-stage-actions .lyrics-options > .icon-button") {
+                            record(&mut doc, &format!("stage-options-{name}"));
+                            tap(&mut doc, ".lyrics-stage-actions .lyrics-options > .icon-button");
+                        }
                         doc.update(|| ui.update(|p| {
                             p.lyrics_open = false;
                             p.lyrics_stage = false;
