@@ -22,8 +22,8 @@ pub enum Kind {
 }
 
 /// What a package may see or do beyond its own settings, page and styles. Nothing else is ever
-/// reachable: Apple Music tokens, credentials, the file system and the network are not part of
-/// the API at all.
+/// reachable: Apple Music tokens, credentials and the file system are not part of the API at
+/// all, and the network only as far as the hosts the package lists.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Deserialize)]
 #[serde(rename_all = "kebab-case")]
 pub enum Permission {
@@ -39,6 +39,9 @@ pub enum Permission {
     Notifications,
     /// Up to 64 KiB of the package's own data, kept between launches.
     Storage,
+    /// HTTPS requests to the hosts of the manifest's `network` list, and opening them in the
+    /// browser.
+    Network,
 }
 
 impl Permission {
@@ -50,6 +53,7 @@ impl Permission {
             Self::PlaybackControl => "playback-control",
             Self::Notifications => "notifications",
             Self::Storage => "storage",
+            Self::Network => "network",
         }
     }
 
@@ -62,6 +66,7 @@ impl Permission {
             Self::PlaybackControl => "Управляет воспроизведением",
             Self::Notifications => "Показывает уведомления",
             Self::Storage => "Хранит свои данные (до 64 КБ)",
+            Self::Network => "Обращается к сайтам из списка",
         }
     }
 }
@@ -219,6 +224,12 @@ pub enum SettingKind {
         step: f64,
         default: f64,
     },
+    /// Text the dialog masks, such as an API key: kept like other settings, sent to the
+    /// package's logic, never filled into its templates.
+    Secret {
+        #[serde(default = "default_max_length", rename = "max-length")]
+        max_length: usize,
+    },
 }
 
 fn default_max_length() -> usize {
@@ -248,6 +259,7 @@ impl Setting {
             SettingKind::Choice { default, .. } => default.clone().into(),
             SettingKind::Text { default, .. } => default.clone().into(),
             SettingKind::Number { default, .. } => (*default).into(),
+            SettingKind::Secret { .. } => String::new().into(),
         }
     }
 
@@ -263,7 +275,7 @@ impl Setting {
                 .as_str()
                 .filter(|value| options.iter().any(|option| option.value == *value))
                 .map_or_else(|| self.default_value(), Into::into),
-            SettingKind::Text { max_length, .. } => value
+            SettingKind::Text { max_length, .. } | SettingKind::Secret { max_length } => value
                 .as_str()
                 .map_or_else(|| self.default_value(), |text| text.chars().take(*max_length).collect::<String>().into()),
             SettingKind::Number { min, max, step, .. } => value.as_f64().filter(|number| number.is_finite()).map_or_else(
@@ -345,6 +357,10 @@ pub struct Manifest {
     pub updated: Option<String>,
     #[serde(default)]
     pub permissions: Vec<Permission>,
+    /// The hosts the `network` permission reaches: `api.example.com`, or `*.example.com` for
+    /// its subdomains. HTTPS only.
+    #[serde(default)]
+    pub network: Vec<String>,
     /// A PNG in the package shown on its card.
     #[serde(default)]
     pub preview: Option<String>,
@@ -505,6 +521,7 @@ impl Manifest {
             }
         }
         self.check_settings()?;
+        self.check_network()?;
         if let Some(page) = &self.contributes.page {
             if !short(&page.title, 32) {
                 return Err("название страницы — от 1 до 32 символов".into());
@@ -569,7 +586,30 @@ impl Manifest {
                         return Err(format!("настройка «{name}»: max-length от 1 до 2000"));
                     }
                 }
+                SettingKind::Secret { max_length } => {
+                    if *max_length == 0 || *max_length > 2000 {
+                        return Err(format!("настройка «{name}»: max-length от 1 до 2000"));
+                    }
+                }
                 SettingKind::Toggle { .. } => {}
+            }
+        }
+        Ok(())
+    }
+
+    fn check_network(&self) -> Result<(), String> {
+        if self.allows(Permission::Network) == self.network.is_empty() {
+            return Err("разрешению network нужен список сайтов network, а списку — разрешение".into());
+        }
+        if self.network.len() > super::network::MAX_HOSTS {
+            return Err(format!("в network не больше {} сайтов", super::network::MAX_HOSTS));
+        }
+        for (index, host) in self.network.iter().enumerate() {
+            if !super::network::valid_pattern(host) {
+                return Err(format!("сайт «{host}» в network: имя сайта в нижнем регистре или *.сайт, без схемы, порта и IP"));
+            }
+            if self.network[..index].contains(host) {
+                return Err(format!("сайт «{host}» в network повторяется"));
             }
         }
         Ok(())
@@ -633,6 +673,16 @@ mod tests {
             with(r#""settings":[{"key":"a","label":"A","type":"choice","options":[{"value":"x","label":"X"}],"default":"y"}]"#),
             with(r#""settings":[{"key":"a","label":"A","type":"toggle"},{"key":"a","label":"B","type":"toggle"}]"#),
             with(r#""contributes":{"page":{"title":"P","icon":"rocket","view":{"type":"text","text":"x"}}}"#),
+            with(r#""permissions":["network"]"#),
+            with(r#""network":["api.example.com"]"#),
+            with(r#""permissions":["network"],"network":["127.0.0.1"]"#),
+            with(r#""permissions":["network"],"network":["localhost"]"#),
+            with(r#""permissions":["network"],"network":["https://api.example.com"]"#),
+            with(r#""permissions":["network"],"network":["api.example.com:8443"]"#),
+            with(r#""permissions":["network"],"network":["*.com"]"#),
+            with(r#""permissions":["network"],"network":["a.example.com","a.example.com"]"#),
+            with(r#""settings":[{"key":"k","label":"K","type":"secret","default":"x"}]"#),
+            with(r#""settings":[{"key":"k","label":"K","type":"secret","max-length":0}]"#),
         ];
         for case in cases {
             assert!(Manifest::parse(&case).is_err(), "accepted {case}");
@@ -674,6 +724,23 @@ mod tests {
         assert_eq!(name.normalize(Some(&json!("abcdef"))), json!("abc"));
         assert_eq!(size.normalize(Some(&json!(15.2))), json!(16.0));
         assert_eq!(size.normalize(Some(&json!(99))), json!(20.0));
+    }
+
+    #[test]
+    fn network_hosts_and_secrets() {
+        let manifest = Manifest::parse(&with(
+            r#""permissions":["network"],"network":["ws.audioscrobbler.com","*.last.fm"],
+               "settings":[{"key":"secret","label":"Secret","type":"secret","max-length":4}]"#,
+        ))
+        .unwrap();
+        assert!(manifest.allows(Permission::Network));
+        assert_eq!(manifest.network, ["ws.audioscrobbler.com", "*.last.fm"]);
+        let secret = &manifest.settings[0];
+        assert_eq!(secret.normalize(None), serde_json::json!(""));
+        assert_eq!(secret.normalize(Some(&serde_json::json!("abcdef"))), serde_json::json!("abcd"));
+        let theme = r##"{"api":1,"id":"dev.example.rose","kind":"theme","name":"Rose","version":"0.1.0","author":"Dev",
+            "network":["api.example.com"],"theme":{"tokens":{}}}"##;
+        assert!(Manifest::parse(theme).is_err());
     }
 
     #[test]

@@ -1,6 +1,7 @@
 //! Runs a package's `main` module: WebAssembly, interpreted by `wasmi` with nothing but the
 //! `juniper` host calls below (docs/plugins.md, "Events and logic"). The module gets no WASI:
-//! no files, network, clock, randomness or environment. Each event has a fuel budget, memory is
+//! no files, randomness or environment, the time only from `now`, and the network only through
+//! `http` with the `network` permission. Each event has a fuel budget, memory is
 //! capped, and every call goes through [`Context`], which checks the package's permissions.
 //!
 //! ABI, version 1. The module exports `memory`, `juniper_alloc(len: i32) -> i32` (a buffer of
@@ -150,6 +151,38 @@ mod wasm {
                 })
             },
         )?;
+        // Makes an HTTPS request (`network`) and writes the response's JSON like `storage_get`:
+        // when it does not fit, the length comes back and the same request again gets the
+        // same response, without a second trip to the site.
+        linker.func_wrap(
+            "juniper",
+            "http",
+            |mut caller: Caller<'_, Data>, req_ptr: i32, req_len: i32, out_ptr: i32, out_cap: i32| -> i32 {
+                host(&mut caller, |caller| {
+                    let request = text(caller, req_ptr, req_len)?;
+                    let json = context(caller).http(&request)?;
+                    let length = i32::try_from(json.len()).map_err(|_| "ответ слишком большой".to_owned())?;
+                    if length <= out_cap {
+                        let out = usize::try_from(out_ptr).map_err(|_| "отрицательный адрес".to_owned())?;
+                        let memory = memory_of(caller).ok_or("модуль не экспортирует memory")?;
+                        memory.write(&mut *caller, out, &json).map_err(|_| "адрес за пределами памяти".to_owned())?;
+                    } else {
+                        context(caller).hold_response(request, json);
+                    }
+                    Ok(length)
+                })
+            },
+        )?;
+        linker.func_wrap("juniper", "open_url", |mut caller: Caller<'_, Data>, ptr: i32, len: i32| -> i32 {
+            host(&mut caller, |caller| {
+                let url = text(caller, ptr, len)?;
+                context(caller).open_url(&url).map(|()| 0)
+            })
+        })?;
+        // Milliseconds since the Unix epoch; -1 outside an event.
+        linker.func_wrap("juniper", "now", |caller: Caller<'_, Data>| -> i64 {
+            caller.data().context.as_ref().map_or(-1, Context::now)
+        })?;
         Ok(())
     }
 

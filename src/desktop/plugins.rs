@@ -7,11 +7,13 @@
 //! WebAssembly module (`main`) run by [`runtime`] with nothing but the host calls below: events
 //! carry only what the package's permissions grant, built here from [`Snapshot`], and the
 //! package answers with [`Call`]s that the host checks again before acting on them. Nothing in
-//! the API reaches Apple Music tokens, credentials, files or the network.
+//! the API reaches Apple Music tokens, credentials or files; the network only through
+//! [`network`], to the hosts a package lists.
 
 pub(super) mod bundled;
 pub(super) mod features;
 pub(super) mod manifest;
+pub(super) mod network;
 pub(super) mod runtime;
 pub(super) mod sandbox;
 pub(super) mod ui;
@@ -73,6 +75,13 @@ impl Plugin {
 
     pub fn allows(&self, permission: Permission) -> bool {
         self.manifest.allows(permission)
+    }
+
+    /// Whether [`Host::sync`] runs the package: every third-party extension (its page and
+    /// events), and a bundled one that ships logic; the other bundled packages only turn on
+    /// services, which [`features::reconcile`] keeps.
+    pub fn runs_logic(&self) -> bool {
+        !self.is_theme() && (!self.bundled || self.wasm.is_some())
     }
 
     /// Custom properties for `#juniper` while this theme is on.
@@ -400,6 +409,23 @@ pub(super) enum Call {
     Player(PlayerAction),
     Navigate(View),
     SetView(Option<ViewNode>),
+    /// An address on the package's `network` list, for the browser.
+    OpenUrl(String),
+}
+
+/// Something that carries out a package's checked requests: the real client, or a fake in tests.
+type Transport = Box<dyn FnMut(&network::Request) -> network::Response + Send>;
+
+/// A package's network state, kept for as long as its thread runs.
+#[derive(Default)]
+pub(super) struct Net {
+    limiter: network::Limiter,
+    client: Option<network::Client>,
+    /// Replaces the client (tests).
+    transport: Option<Transport>,
+    /// The last response that did not fit the package's buffer, with the request it answers:
+    /// the same request again gets it without going out a second time.
+    pending: Option<(String, Vec<u8>)>,
 }
 
 /// What host calls see during one event: the package's permissions and storage, and the calls
@@ -411,11 +437,72 @@ pub(super) struct Context {
     pub storage_changed: bool,
     pub calls: Vec<Call>,
     pub log: VecDeque<String>,
+    pub net: Net,
+    /// The event being handled is the user's doing (an `action` or a `menu` choice), which
+    /// `open_url` needs.
+    pub gesture: bool,
+    /// Replaces the system clock of [`Context::now`] (tests).
+    pub clock: Option<i64>,
 }
 
 impl Context {
     pub fn new(plugin: &'static Plugin, storage: Map<String, Value>, log: VecDeque<String>) -> Self {
-        Self { plugin, storage, storage_changed: false, calls: Vec::new(), log }
+        Self { plugin, storage, storage_changed: false, calls: Vec::new(), log, net: Net::default(), gesture: false, clock: None }
+    }
+
+    /// Readies the context for `event`.
+    pub fn begin(&mut self, event: &Value) {
+        self.gesture = matches!(event.get("type").and_then(Value::as_str), Some("action" | "menu"));
+        self.net.pending = None;
+    }
+
+    /// The time, in milliseconds since the Unix epoch.
+    pub fn now(&self) -> i64 {
+        self.clock.unwrap_or_else(|| {
+            std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |time| time.as_millis() as i64)
+        })
+    }
+
+    /// Makes an HTTPS request to a host on the package's list (the JSON of the `http` call)
+    /// and returns the response's JSON. Waits for it on the package's thread.
+    pub fn http(&mut self, request: &str) -> Result<Vec<u8>, String> {
+        self.require(Permission::Network)?;
+        if let Some((pending, response)) = self.net.pending.take()
+            && pending == request
+        {
+            return Ok(response);
+        }
+        let parsed = network::parse_request(&self.plugin.manifest.network, request)?;
+        self.net.limiter.admit(Instant::now())?;
+        let response = match &mut self.net.transport {
+            Some(transport) => transport(&parsed),
+            None => {
+                if self.net.client.is_none() {
+                    self.net.client = Some(network::Client::new(&self.plugin.manifest.network)?);
+                }
+                self.net.client.as_ref().expect("made above").fetch(&parsed)
+            }
+        };
+        Ok(response.to_json())
+    }
+
+    /// Keeps a response the package's buffer was too small for, for its retry.
+    pub fn hold_response(&mut self, request: String, response: Vec<u8>) {
+        self.net.pending = Some((request, response));
+    }
+
+    /// Opens an address on the package's list in the browser, once per click of the user.
+    pub fn open_url(&mut self, url: &str) -> Result<(), String> {
+        self.require(Permission::Network)?;
+        let url = network::parse_url(&self.plugin.manifest.network, url)?;
+        if !self.gesture {
+            return Err("open_url работает только в ответ на нажатие пользователя (action, menu)".into());
+        }
+        if self.calls.iter().any(|call| matches!(call, Call::OpenUrl(_))) {
+            return Err("не больше одного адреса за событие".into());
+        }
+        self.calls.push(Call::OpenUrl(url.to_string()));
+        Ok(())
     }
 
     fn require(&self, permission: Permission) -> Result<(), String> {
@@ -546,6 +633,7 @@ impl Worker {
                 let mut running: Option<Box<dyn Logic>> = None;
                 // Ends when the app drops the worker: the package was turned off or reloaded.
                 while let Ok(event) = inbox.recv() {
+                    context.begin(&event);
                     let result = match (&mut running, logic.take()) {
                         (Some(running), _) => running.deliver(&event, &mut context),
                         (None, Some(start)) => start().and_then(|started| {
@@ -745,7 +833,7 @@ impl Host {
         let idle = host.running.is_empty()
             && host.notice.is_none()
             && host.queued.is_empty()
-            && !host.packages.iter().any(|plugin| !plugin.bundled && states.get(&plugin.manifest.id).is_some_and(|state| state.enabled));
+            && !host.packages.iter().any(|plugin| plugin.runs_logic() && states.get(&plugin.manifest.id).is_some_and(|state| state.enabled));
         if idle {
             return Outcome { structural: reconciled, playback: false };
         }
@@ -760,8 +848,7 @@ impl Host {
             .packages
             .iter()
             .copied()
-            // Bundled packages have no logic of their own: their services are reconciled above.
-            .filter(|plugin| !plugin.bundled && !plugin.is_theme() && states.get(&plugin.manifest.id).is_some_and(|state| state.enabled))
+            .filter(|plugin| plugin.runs_logic() && states.get(&plugin.manifest.id).is_some_and(|state| state.enabled))
             .collect::<Vec<_>>();
         let before = host.running.len();
         host.running.retain(|id, _| enabled.iter().any(|plugin| plugin.id() == *id));
@@ -861,6 +948,7 @@ impl Host {
                     }
                 }
                 Call::Navigate(view) => player.navigate(view),
+                Call::OpenUrl(url) => network::open_in_browser(&url),
                 Call::Player(action) => {
                     outcome.playback = true;
                     apply_player(player, action);
@@ -915,3 +1003,5 @@ fn save_storage(file: &Path, storage: &Map<String, Value>) {
 
 #[cfg(test)]
 pub(super) mod tests;
+#[cfg(test)]
+mod network_tests;

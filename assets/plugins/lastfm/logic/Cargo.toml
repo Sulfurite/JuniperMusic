@@ -1,0 +1,26 @@
+# The logic of the bundled Last.fm package (docs/plugins.md, "Events and logic", "Network").
+# Build it with
+#   cargo build --release --target wasm32-unknown-unknown
+# and copy target/wasm32-unknown-unknown/release/lastfm.wasm next to plugin.json; Juniper
+# includes that file in the app (src/desktop/plugins/bundled.rs). `cargo test` here runs the
+# protocol's tests (md5, signing, the scrobble rule) natively.
+[package]
+name = "lastfm"
+version = "1.0.0"
+edition = "2024"
+publish = false
+
+[lib]
+crate-type = ["cdylib", "rlib"]
+
+[dependencies]
+
+[profile.release]
+opt-level = "z"
+lto = true
+codegen-units = 1
+panic = "abort"
+strip = true
+
+# Not part of Juniper's own workspace.
+[workspace]

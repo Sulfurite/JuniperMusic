@@ -1770,7 +1770,7 @@ mod whole_app {
 
             let runtime = runtime();
             let _runtime = runtime.enter();
-            let (mut doc, ui) = open_catalogue(1100, 1500);
+            let (mut doc, ui) = open_catalogue(1100, 1800);
             click(&mut doc, ".market-card[data-key=\"artist-data\"] .market-open");
             let dropdown = ".market-options .native-select";
             let selected = ".market-options .native-select-value";
@@ -1794,7 +1794,7 @@ mod whole_app {
             let runtime = runtime();
             let _runtime = runtime.enter();
             let (mut doc, _ui) = open_catalogue(1280, 800);
-            assert_eq!(names(&doc).len(), 11, "{:?}", names(&doc));
+            assert_eq!(names(&doc).len(), 12, "{:?}", names(&doc));
             assert_eq!(doc.text(".market-tab[aria-selected=\"true\"]").as_deref(), Some("Расширения"));
 
             // Cards of a row share their height, and the preview is square and loaded.
@@ -1832,7 +1832,7 @@ mod whole_app {
             assert!(doc.rect(".market-empty").is_some());
             doc.key(Key::Backspace, Modifiers::empty());
             doc.key(Key::Backspace, Modifiers::empty());
-            assert_eq!(names(&doc).len(), 11);
+            assert_eq!(names(&doc).len(), 12);
 
             // Newest first by default, then by name.
             assert_eq!(names(&doc)[0], "Beautiful Release Date");
@@ -1887,6 +1887,31 @@ mod whole_app {
             assert!(doc.rect(".market-options .toggle-switch").is_some());
             click(&mut doc, ".market-options .toggle-switch");
             assert!(doc.update(|| ui.player.peek().settings.extensions.spicy_lyrics.simple));
+            doc.update(|| ui.update(|p| p.navigate(View::ForYou)));
+            doc.assert_tree_consistent();
+        }
+
+        /// The bundled Last.fm package's dialog: the hosts it reaches beside the permission,
+        /// and its shared secret in a masked field that saves like any setting.
+        #[test]
+        fn the_lastfm_dialog_lists_its_hosts_and_masks_the_secret() {
+            let runtime = runtime();
+            let _runtime = runtime.enter();
+            let (mut doc, ui) = open_catalogue(1100, 1800);
+            click(&mut doc, ".market-card[data-key=\"lastfm\"] .market-open");
+            let network = doc.text(".market-detail .plugin-permission[data-permission=\"network\"]").unwrap_or_default();
+            assert!(network.contains("ws.audioscrobbler.com, www.last.fm"), "{network}");
+            assert!(doc.rect(".market-detail input[data-secret]").is_none(), "settings show once it is on");
+            click(&mut doc, ".market-detail .market-install");
+            assert!(doc.rect(".market-detail input[type=\"password\"][data-secret]").is_some());
+            click(&mut doc, ".market-detail input[data-secret]");
+            for letter in ["s", "e", "c"] {
+                doc.key(Key::Character(letter.into()), Modifiers::empty());
+            }
+            let saved = doc.update(|| ui.player.peek().settings.extensions.plugins["lastfm"].settings.get("api_secret").cloned());
+            assert_eq!(saved, Some(serde_json::json!("sec")));
+            assert!(doc.rect(".market-detail .plugin-folder").is_none(), "a bundled package has no folder");
+            click(&mut doc, ".market-detail .market-remove");
             doc.update(|| ui.update(|p| p.navigate(View::ForYou)));
             doc.assert_tree_consistent();
         }

@@ -40,9 +40,15 @@ impl Host {
     }
 }
 
-/// The scope a package's templates read now.
+/// The scope a package's templates read now. Secret settings stay out of it: only the
+/// package's logic gets them.
 fn current_scope(player: &Player, plugin: &'static Plugin) -> Value {
-    let settings = plugin.settings(player.settings.extensions.plugins.get(&plugin.manifest.id));
+    let mut settings = plugin.settings(player.settings.extensions.plugins.get(&plugin.manifest.id));
+    for setting in &plugin.manifest.settings {
+        if matches!(setting.kind, SettingKind::Secret { .. }) {
+            settings.remove(&setting.key);
+        }
+    }
     scope(plugin, &Snapshot::of(player), &settings)
 }
 
@@ -247,6 +253,7 @@ pub(in crate::desktop) fn Details(plugin: &'static Plugin, installed: bool) -> E
     drop(player);
     let manifest = &plugin.manifest;
     let folder = plugin.folder.display().to_string();
+    let hosts = manifest.network.join(", ");
     rsx! {
         div { class: "group-card plugin-permissions",
             div { class: "setting-row",
@@ -256,7 +263,13 @@ pub(in crate::desktop) fn Details(plugin: &'static Plugin, installed: bool) -> E
                         span { "Ничего сверх своих настроек, страницы и стилей." }
                     }
                     for permission in manifest.permissions.iter() {
-                        span { key: "{permission.key()}", class: "plugin-permission", "data-permission": permission.key(), "{permission.label()}" }
+                        if *permission == Permission::Network {
+                            span { key: "{permission.key()}", class: "plugin-permission", "data-permission": permission.key(),
+                                "{permission.label()}: {hosts}"
+                            }
+                        } else {
+                            span { key: "{permission.key()}", class: "plugin-permission", "data-permission": permission.key(), "{permission.label()}" }
+                        }
                     }
                     for feature in manifest.contributes.features.iter() {
                         span { key: "{feature.key()}", class: "plugin-permission", "data-feature": feature.key(), "{feature.label()}" }
@@ -300,6 +313,21 @@ pub(in crate::desktop) fn Details(plugin: &'static Plugin, installed: bool) -> E
                                     }
                                 }
                             }
+                            SettingKind::Secret { max_length } => {
+                                let text = value.as_str().unwrap_or_default().to_owned();
+                                rsx! {
+                                    SettingRow { key: "{key}", label, hint,
+                                        span { class: "native-field",
+                                            Placeholder { text: "", shown: text.is_empty() }
+                                            input { r#type: "password", "aria-label": label, maxlength: "{max_length}", value: "{text}",
+                                                autocomplete: "off", spellcheck: "false", "data-secret": "true",
+                                                onkeydown: move |event| event.stop_propagation(),
+                                                oninput: move |event| save_setting(ui, plugin, key, event.value().into()),
+                                            }
+                                        }
+                                    }
+                                }
+                            }
                             SettingKind::Number { min, max, step, .. } => {
                                 let number = value.as_f64().unwrap_or(*min);
                                 rsx! {
@@ -324,7 +352,9 @@ pub(in crate::desktop) fn Details(plugin: &'static Plugin, installed: bool) -> E
                 for (index, line) in log.iter().rev().take(8).enumerate() { span { key: "{index}", "{line}" } }
             }
         }
-        p { class: "market-note plugin-folder", "Установлено в папке {folder}" }
+        if !plugin.bundled {
+            p { class: "market-note plugin-folder", "Установлено в папке {folder}" }
+        }
     }
 }
 

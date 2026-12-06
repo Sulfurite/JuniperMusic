@@ -160,6 +160,7 @@ previews!(
     "theme-sleek-cherry",
     "theme-sleek-deep",
     "theme-sharkblue",
+    "lastfm",
 );
 
 fn date_text((year, month, day): (u16, u8, u8)) -> String {
@@ -431,7 +432,7 @@ pub(super) fn Detail() -> Element {
                     if let Some(note) = item.0.manifest.note.as_deref() {
                         p { class: "market-note", "{note}" }
                     }
-                    if item.third_party() {
+                    if item.third_party() || item.0.wasm.is_some() {
                         super::plugins::ui::Details { plugin: item.0, installed }
                     } else if item.0.manifest.note.is_none() && !has_options(item) {
                         p { class: "market-note", "Дополнительных настроек нет." }
@@ -542,7 +543,7 @@ mod tests {
     fn every_item_has_its_own_key_and_preview() {
         let player = player();
         let items = Item::catalogue(&player).collect::<Vec<_>>();
-        assert_eq!(items.len(), 11 + Palette::CHOICES.len());
+        assert_eq!(items.len(), 12 + Palette::CHOICES.len());
         for item in &items {
             let key = item.info().key;
             assert_eq!(items.iter().filter(|other| other.info().key == key).count(), 1, "{key}");
@@ -567,7 +568,7 @@ mod tests {
         let names = |items: Vec<Item>| items.into_iter().map(|item| item.info().name).collect::<Vec<_>>();
         let keys = |items: Vec<Item>| items.into_iter().map(|item| item.info().key).collect::<Vec<_>>();
         let extensions = listed(&player, Tab::Extensions, Sort::Name, "");
-        assert_eq!(extensions.len(), 11);
+        assert_eq!(extensions.len(), 12);
         assert!(extensions.iter().all(|item| !item.is_theme()));
         assert_eq!(listed(&player, Tab::Themes, Sort::Name, "").len(), Palette::CHOICES.len());
         let sorted = names(listed(&player, Tab::Extensions, Sort::Name, ""));

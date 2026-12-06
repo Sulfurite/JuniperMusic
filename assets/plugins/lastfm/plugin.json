@@ -1,0 +1,35 @@
+{
+  "api": 1,
+  "id": "lastfm",
+  "kind": "extension",
+  "name": "Last.fm",
+  "version": "1.0.0",
+  "author": "Juniper",
+  "description": "Скробблинг в Last.fm: «сейчас слушаю» и история прослушанного. Нужны свой API key и shared secret Last.fm.",
+  "tags": ["скробблинг", "last.fm", "история"],
+  "note": "Ключ и секрет создаются на last.fm/api/account/create. Статус и вход — на странице Last.fm в боковой панели.",
+  "homepage": "https://www.last.fm/api/scrobbling",
+  "updated": "2026-12-05",
+  "permissions": ["now-playing", "network", "storage", "notifications"],
+  "network": ["ws.audioscrobbler.com", "www.last.fm"],
+  "main": "lastfm.wasm",
+  "settings": [
+    { "key": "api_key", "label": "API key", "hint": "Из last.fm/api/account/create.", "type": "text", "max-length": 64 },
+    { "key": "api_secret", "label": "Shared secret", "hint": "Хранится в настройках Juniper и не показывается.", "type": "secret", "max-length": 64 },
+    { "key": "scrobble", "label": "Скробблить песни", "hint": "Когда песня сыграла половину длины или 4 минуты.", "type": "toggle", "default": true },
+    { "key": "now_playing", "label": "Показывать «сейчас слушаю»", "type": "toggle", "default": true }
+  ],
+  "contributes": {
+    "page": {
+      "title": "Last.fm",
+      "icon": "history",
+      "view": {
+        "type": "column",
+        "children": [
+          { "type": "heading", "text": "Last.fm" },
+          { "type": "text", "text": "Запускается…", "tone": "muted" }
+        ]
+      }
+    }
+  }
+}

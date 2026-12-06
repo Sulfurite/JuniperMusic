@@ -6,18 +6,30 @@
 use super::{Plugin, manifest::Manifest, sandbox};
 use std::{path::PathBuf, sync::OnceLock};
 
-/// One bundled package: its folder name, `plugin.json`, and the stylesheets it names.
+/// One bundled package: its folder name, `plugin.json`, the stylesheets it names, and the
+/// WebAssembly module of its logic (`main`), if it has one.
 struct Bundle {
     manifest: &'static str,
     files: &'static [(&'static str, &'static str)],
+    main: Option<(&'static str, &'static [u8])>,
+}
+
+macro_rules! bundle_main {
+    ($id:literal) => {
+        None
+    };
+    ($id:literal, $main:literal) => {
+        Some(($main, include_bytes!(concat!("../../../assets/plugins/", $id, "/", $main)).as_slice()))
+    };
 }
 
 macro_rules! bundles {
-    ($($id:literal $([$($file:literal),*])?),* $(,)?) => {
+    ($($id:literal $([$($file:literal),*])? $(main $main:literal)?),* $(,)?) => {
         const BUNDLES: &[Bundle] = &[$(
             Bundle {
                 manifest: include_str!(concat!("../../../assets/plugins/", $id, "/plugin.json")),
                 files: &[$($(($file, include_str!(concat!("../../../assets/plugins/", $id, "/", $file))),)*)?],
+                main: bundle_main!($id $(, $main)?),
             },
         )*];
     };
@@ -41,6 +53,7 @@ bundles!(
     "theme-sleek-cherry",
     "theme-sleek-deep",
     "theme-sharkblue",
+    "lastfm" main "lastfm.wasm",
 );
 
 fn load(bundle: &Bundle) -> Result<Plugin, String> {
@@ -52,7 +65,12 @@ fn load(bundle: &Bundle) -> Result<Plugin, String> {
         css.push_str(&sandbox::sanitize_css(text).map_err(|reason| format!("{sheet}: {reason}"))?);
         css.push('\n');
     }
-    Ok(Plugin { manifest, folder: PathBuf::new(), css, preview: None, wasm: None, bundled: true })
+    let wasm = match (&manifest.main, bundle.main) {
+        (Some(file), Some((name, bytes))) if file == name && bytes.starts_with(b"\0asm") => Some(bytes.to_vec()),
+        (None, None) => None,
+        _ => return Err(format!("{}: main не совпадает с модулем пакета", manifest.id)),
+    };
+    Ok(Plugin { manifest, folder: PathBuf::new(), css, preview: None, wasm, bundled: true })
 }
 
 /// The bundled packages, in catalogue order. A bundled package that fails its checks is a bug
