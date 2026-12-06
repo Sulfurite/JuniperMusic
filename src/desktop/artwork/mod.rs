@@ -125,6 +125,65 @@ fn MotionStream(url: String, on_failure: EventHandler<()>) -> Element {
     }
 }
 
+/// An Apple Music video preview with sound (`motion::play_preview`), letterboxed in its
+/// parent. `on_end` receives whether the clip played to its end.
+#[component]
+pub(in crate::desktop) fn PreviewVideo(url: String, volume: f64, on_end: EventHandler<bool>) -> Element {
+    let mut size = use_signal(|| None::<(u32, u32)>);
+    let cancelled = use_hook(|| Arc::new(AtomicBool::new(false)));
+    let output: LatestFrame = use_hook(Default::default);
+    let wake: Arc<dyn Fn() + Send + Sync> = use_hook(|| {
+        let window = super::shell::window();
+        Arc::new(window.redraw_notifier())
+    });
+    let cleanup = cancelled.clone();
+    let frame_queue = output.clone();
+    use_drop(move || cleanup.store(true, Ordering::Relaxed));
+    use_future(move || {
+        let url = url.clone();
+        let cancelled = cancelled.clone();
+        let output = frame_queue.clone();
+        let wake = wake.clone();
+        async move {
+            let (started, wait_for_start) = oneshot::channel();
+            let worker = tokio::task::spawn_blocking(move || {
+                let mut started = Some(started);
+                motion::play_preview(
+                    &url,
+                    volume,
+                    || cancelled.load(Ordering::Relaxed),
+                    |frame| {
+                        let dimensions = (frame.width, frame.height);
+                        let Some(previous) = output.swap(frame) else {
+                            return;
+                        };
+                        if let Some(started) = started.take() {
+                            let _ = started.send(dimensions);
+                        }
+                        if !previous {
+                            wake();
+                        }
+                    },
+                )
+            });
+            if let Ok(dimensions) = wait_for_start.await {
+                size.set(Some(dimensions));
+            }
+            let finished = worker.await.unwrap_or(false);
+            on_end.call(finished);
+        }
+    });
+    rsx! {
+        div { style: "position:absolute;inset:0;display:flex;align-items:center;justify-content:center;background:#000;",
+            if let Some((width, height)) = size() {
+                div { style: "position:relative;height:100%;max-width:100%;aspect-ratio:{width} / {height};",
+                    MotionCanvas { output: output.clone() }
+                }
+            }
+        }
+    }
+}
+
 #[component]
 fn MotionCanvas(output: LatestFrame) -> Element {
     let paint = gpu::use_frame_source(output);

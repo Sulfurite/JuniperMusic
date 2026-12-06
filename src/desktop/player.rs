@@ -177,7 +177,7 @@ pub(super) struct Player {
     pub(super) engine: Option<Engine>,
     pub(super) connection: Connection,
     pub(super) settings: Settings,
-    pub(super) youtube: super::video::YoutubeState,
+    pub(super) video: super::video::VideoState,
     pub(super) file: PathBuf,
     pub(super) dirty: Option<Instant>,
     settings_write: Option<std::sync::mpsc::Receiver<bool>>,
@@ -250,7 +250,7 @@ impl Player {
             engine,
             connection,
             settings,
-            youtube: super::video::YoutubeState::default(),
+            video: super::video::VideoState::default(),
             file,
             dirty: None,
             settings_write: None,
@@ -567,6 +567,8 @@ impl Player {
                 }
                 self.lyrics = Some(result);
             }
+            #[cfg(feature = "dioxus-app")]
+            Event::MusicVideo(lookup, result) => self.music_video_found(lookup, result),
             Event::Notice(message) => self.notice(message),
             Event::AuthStage(stage) => self.login.stage(stage),
             Event::AuthFinished(result) => self.login.finish(result),
@@ -891,7 +893,7 @@ impl Player {
     }
 
     fn launch_at(&mut self, track: Track, position: u64) {
-        self.youtube.stop();
+        self.video.stop();
         self.radio = None;
         self.pending_collection = None;
         self.deferred_lyric_seek = None;
@@ -930,8 +932,8 @@ impl Player {
             self.notice("Подключите Apple Music в настройках.");
             return;
         }
-        let pending_pause = self.youtube.was_waiting() && self.playback_running();
-        self.youtube.stop();
+        let pending_pause = self.video.was_waiting() && self.playback_running();
+        self.video.stop();
         if pending_pause {
             return;
         }
@@ -1368,7 +1370,7 @@ impl Player {
     }
 
     pub(super) fn seek_to(&mut self, position: u64) {
-        self.youtube.suppress_resume();
+        self.video.suppress_resume();
         let position = position.min(self.duration());
         self.state.position = position;
         self.synced = Instant::now();

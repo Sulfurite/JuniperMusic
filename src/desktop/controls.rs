@@ -1545,12 +1545,7 @@ pub(super) fn TrackMenu(
             }
         }
         if let Some(track) = clip {
-            div { class: "menu-row",
-                hr {}
-                button { onclick: move |_| super::video::watch_clip(ui, track.clone()),
-                    "Смотреть клип на YouTube"
-                }
-            }
+            super::video::ClipMenuItem { track }
         }
         super::plugins::ui::TrackMenuItems { track: track.clone() }
     }

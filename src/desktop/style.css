@@ -550,6 +550,8 @@ time { font-variant-numeric: tabular-nums; }
 }
 .video-stage > .cover { display: block; width: 100%; height: 100%; border: 0; border-radius: 0; }
 .video-stage .cover img { object-fit: contain; }
+.video-stage > .clip-surface { position: absolute; inset: 0; background: #000; }
+.clip-surface > video { display: block; width: 100%; height: 100%; object-fit: contain; }
 .video-play {
   position: absolute; inset: 0; margin: auto; display: grid; place-items: center;
   width: 68px; height: 68px; border: 0; border-radius: 50%; background: #000a; color: #fff; cursor: pointer;

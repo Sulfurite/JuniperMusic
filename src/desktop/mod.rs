@@ -257,9 +257,9 @@ fn App() -> Element {
                 playback |= plugins.playback;
                 queue |= plugins.playback;
                 structural |= player.poll_settings_write();
-                let youtube_changed = player.poll_youtube_player();
-                structural |= youtube_changed;
-                playback |= youtube_changed;
+                let clip_changed = player.poll_clip();
+                structural |= clip_changed;
+                playback |= clip_changed;
                 if player
                     .dirty
                     .is_some_and(|time| time.elapsed() >= Duration::from_millis(400))
@@ -488,7 +488,6 @@ fn PlaybackFeedback() -> Element {
             div { class: "toast", controls::Loading { label: "Подбираем треки для волны…", inline: true } }
         }
         if player.confirmation.is_some() { Confirm {} }
-        if player.youtube.choices.is_some() { video::YoutubeChoices {} }
     }
 }
 
@@ -672,7 +671,7 @@ fn save_window(ui: Ui, window: &shell::Window) {
 fn finish_close(ui: Ui, window: &shell::Window) {
     save_window(ui, window);
     let mut state = ui.player;
-    state.write().youtube.stop();
+    state.write().video.stop();
     state.write().flush_settings();
     window.close();
 }

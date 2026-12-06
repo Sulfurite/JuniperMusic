@@ -1964,6 +1964,70 @@ pub(crate) fn video_preview_url(raw: &str) -> Option<String> {
         .then(|| url.into())
 }
 
+/// Music videos in a song lookup (`include=music-videos`), a search, or a direct fetch.
+#[cfg(feature = "dioxus-app")]
+#[derive(Default, Deserialize)]
+#[serde(default)]
+struct VideoLookup {
+    data: Vec<Resource>,
+    results: HashMap<String, Envelope>,
+}
+
+#[cfg(feature = "dioxus-app")]
+impl VideoLookup {
+    fn resources(&self) -> impl Iterator<Item = &Resource> {
+        let linked = self.data.iter().flat_map(|item| {
+            let related = item.relationships.get("music-videos").map(|group| group.data.as_slice());
+            std::iter::once(item).chain(related.unwrap_or_default())
+        });
+        linked
+            .chain(self.results.get("music-videos").into_iter().flat_map(|group| &group.data))
+            .filter(|item| item.kind == "music-videos")
+    }
+
+    fn videos(&self, store: &str) -> Vec<Collection> {
+        self.resources().filter_map(|item| item.collection(store)).collect()
+    }
+}
+
+#[cfg(all(test, feature = "dioxus-app"))]
+pub(crate) fn music_videos_in(json: &[u8], store: &str) -> Vec<Collection> {
+    serde_json::from_slice::<VideoLookup>(json).unwrap().videos(store)
+}
+
+#[cfg(feature = "dioxus-app")]
+impl Catalog {
+    /// The Apple Music clip of a catalogue song: its own `music-videos` relationship
+    /// first, then a catalogue search by artist and title.
+    pub(crate) async fn music_video(&self, track: &Track) -> Result<Option<Collection>, ApiError> {
+        if !track.playable() || track.title.trim().is_empty() {
+            return Ok(None);
+        }
+        let store = if valid_store(&track.store) { track.store.as_str() } else { self.store.as_str() };
+        let song: VideoLookup = self
+            .get(&["catalog", store, "songs", &track.id], &[("include", "music-videos")])
+            .await?;
+        let mut linked = song.videos(store);
+        let bare: Vec<_> = song.resources().filter(|item| item.attributes.name.is_empty())
+            .map(|item| item.id.as_str()).filter(|id| !id.is_empty()).take(10).collect();
+        if !bare.is_empty() {
+            let fetched: VideoLookup = self
+                .get(&["catalog", store, "music-videos"], &[("ids", &bare.join(","))])
+                .await?;
+            linked.extend(fetched.videos(store));
+        }
+        if let Some(video) = crate::music_video::pick(&track.artist, &track.title, &linked, true) {
+            return Ok(Some(video.clone()));
+        }
+        let term = format!("{} {}", track.artist, track.title);
+        let found: VideoLookup = self
+            .get(&["catalog", store, "search"], &[("term", &term), ("types", "music-videos"), ("limit", "10")])
+            .await?;
+        let found = found.videos(store);
+        Ok(crate::music_video::pick(&track.artist, &track.title, &found, false).cloned())
+    }
+}
+
 fn valid_store(id: &str) -> bool {
     id.len() == 2 && id.bytes().all(|byte| byte.is_ascii_lowercase())
 }

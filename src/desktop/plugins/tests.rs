@@ -47,7 +47,6 @@ fn settings_file() -> PathBuf {
 /// A player with the example packages loaded and `enabled` turned on, playing nothing yet.
 fn player(enabled: &[&str]) -> Player {
     let mut settings = Settings::default();
-    settings.youtube_enabled = false;
     settings.discord_enabled = false;
     settings.queue.current = Some(track("1", "Первая песня"));
     for id in enabled {

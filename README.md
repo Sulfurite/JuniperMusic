@@ -8,7 +8,7 @@ Juniper Music is an independent Apple Music desktop player for Windows 11 x64. T
 2. Open **Settings → Connections** and sign in to Apple Music. Juniper reuses the saved session on the next launch.
 3. Use an active Apple Music subscription for full-track playback. The core downloads its required runtime files during the first setup.
 
-Edge WebView2 Runtime is required for the fallback desktop interface and the optional YouTube player window. Session storage requires a Windows installation and NTFS volume that support EFS. Juniper creates and protects the session directory during setup.
+Edge WebView2 Runtime is required for the fallback desktop interface. Session storage requires a Windows installation and NTFS volume that support EFS. Juniper creates and protects the session directory during setup.
 
 ## Features
 
@@ -22,7 +22,7 @@ Edge WebView2 Runtime is required for the fallback desktop interface and the opt
 | Playback | Play, pause, seek, volume, previous and next, shuffle, repeat, persistent queue, and listening history. Audio supports Lossless, Hi-Res Lossless, and AAC where the core provides it. |
 | Lyrics | Apple Music TTML and LRCLIB work without a key. An optional Spicy Lyrics Developer API key adds community synchronization and credits. Click a timed line to seek or adjust global and individual timing. |
 | Lyrics presets | Beautiful Lyrics and an unofficial Spicy-style adaptation with Spring and Bloom an­imations, a full-window view, transliteration, and supplied translations. Source data controls timing and language availability. |
-| Music videos | YouTube Data API search with an optional user key. The `youtube-video` feature opens the official IFrame player in an isolated window on demand. When available, YouTube links also open in the browser. |
+| Music videos | The song menu finds the song's clip in the Apple Music catalogue. Its preview plays inside the app with sound, pausing the music and resuming it afterwards. The full clip opens in Apple Music, because Native Core plays audio only. |
 | Themes and extensions | System, dark, and light themes, Nord Dark, Catppuccin Mocha, Sleek Cherry, Sleek Deep, and SharkBlue. Optional Black Cosmic Sky, Liquid Glass, release date, queue duration, and Smart Wave continuation. |
 | Third-party plugins | Extensions and themes from other developers install as folders under `%LOCALAPPDATA%\JuniperMusic\plugins` and appear in **Settings → Extensions**. They see only what their declared permissions allow and never your Apple Music account. See the [plugin developer guide](docs/plugins.md). |
 | Window controls | Resizable sidebar with a compact mode, an always-on-top mini-player, and keyboard and mouse navigation. |
@@ -49,7 +49,6 @@ Install Rust for `x86_64-pc-windows-msvc`, Visual Studio C++ Build Tools, the Wi
 
 ```powershell
 cargo build --release --locked --no-default-features --features blitz-ui
-cargo build --release --locked --no-default-features --features blitz-ui,youtube-video
 cargo build --release --locked --no-default-features --features dioxus-ui
 ```
 
@@ -60,7 +59,7 @@ The executable is `target\release\juniper-music.exe`. To use an existing portabl
 Install Go, Python, Git, and MinGW-w64 UCRT with `gcc`, `g++`, and `ar` on `PATH`. Pass the extracted Windows x64 distribution of Apple Music Native Core 0.2.0 to the packager.
 
 ```powershell
-.\scripts\package.ps1 -CoreDirectory 'C:\path\to\apple-music-native-core' -Ui blitz-ui -YouTubeVideo -OutputDirectory '.\dist\blitz-package'
+.\scripts\package.ps1 -CoreDirectory 'C:\path\to\apple-music-native-core' -Ui blitz-ui -OutputDirectory '.\dist\blitz-package'
 ```
 
 The script builds the Dioxus player and patches the core from its corresponding-source archive. It creates `dist\JuniperMusic-windows-x64.zip` with both executables, runtime libraries, source patches, and third-party notices. Pass `-Ui legacy-ui` to package the egui version.
@@ -69,6 +68,6 @@ The script builds the Dioxus player and patches the core from its corresponding-
 
 Settings, the saved queue, and caches use `%LOCALAPPDATA%\JuniperMusic` by default. An existing `juniper-settings.json` beside the executable selects portable settings. For isolated testing, set the process variable `JUNIPER_APP_DATA` to a separate data directory. Playback resumes when you choose a track or press Play.
 
-Juniper relays Apple Music sign-in fields to the bundled core over its standard input. The core session stays on the PC in an EFS-protected directory. The YouTube and Spicy Lyrics keys are optional and stored in Windows Credential Manager. YouTube playback uses YouTube's controls and available quality settings. Song metadata goes to LRCLIB when other lyrics sources are unavailable. The optional artist data extension uses Yandex Music for monthly listener counts and upcoming releases.
+Juniper relays Apple Music sign-in fields to the bundled core over its standard input. The core session stays on the PC in an EFS-protected directory. The optional Spicy Lyrics key is stored in Windows Credential Manager. Music video previews stream from Apple's servers. Song metadata goes to LRCLIB when other lyrics sources are unavailable. The optional artist data extension uses Yandex Music for monthly listener counts and upcoming releases.
 
 [Native Core release](https://github.com/InkCitrus/apple-music-native-core/releases/tag/v0.2.0) · [Native Core protocol](https://github.com/InkCitrus/apple-music-native-core/blob/v0.2.0/docs/PROTOCOL.md) · [Third-party sources and licenses](assets/third-party/SOURCES.md) · [Inter license](assets/Inter-OFL.txt)

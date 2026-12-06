@@ -619,7 +619,6 @@ pub struct Settings {
     pub spicy_lyrics: crate::lyrics::SpicyMode,
     pub discord_enabled: bool,
     pub discord_id: String,
-    pub youtube_enabled: bool,
     pub window: [f32; 2],
     pub region: String,
     pub volume: f32,
@@ -659,7 +658,6 @@ impl Default for Settings {
             spicy_lyrics: crate::lyrics::SpicyMode::Disabled,
             discord_enabled: true,
             discord_id: String::new(),
-            youtube_enabled: true,
             window: [1192.0, 764.0],
             region: String::new(),
             volume: 25.0,
@@ -707,10 +705,16 @@ impl Settings {
             .as_ref()
             .and_then(|contents| serde_json::from_slice(contents).ok())
             .unwrap_or_default();
-        #[cfg(all(windows, feature = "dioxus-app"))]
-        let migrated_key = contents
-            .as_ref()
-            .is_some_and(|contents| migrate_youtube_key(contents));
+        // Older versions kept a YouTube Data API key here; rewrite the file without it.
+        #[cfg(feature = "dioxus-app")]
+        let legacy_key = contents.as_ref().is_some_and(|contents| {
+            #[derive(Deserialize)]
+            struct Legacy {
+                #[allow(dead_code)]
+                youtube_key: serde::de::IgnoredAny,
+            }
+            serde_json::from_slice::<Legacy>(contents).is_ok()
+        });
         if settings.layout_version == 0 {
             settings.layout_version = 1;
             settings.collapsed = true;
@@ -725,8 +729,8 @@ impl Settings {
         settings.lyrics_size = settings.lyrics_size.clamp(16.0, 36.0);
         settings.lyrics_offset_ms = settings.lyrics_offset_ms.clamp(-5000, 5000);
         settings.queue.restore_play_counts();
-        #[cfg(all(windows, feature = "dioxus-app"))]
-        if migrated_key {
+        #[cfg(feature = "dioxus-app")]
+        if legacy_key {
             let _ = settings.save(path);
         }
         settings
@@ -740,29 +744,6 @@ impl Settings {
         file.as_file().sync_all()?;
         file.persist(path)?;
         Ok(())
-    }
-}
-
-#[cfg(all(windows, feature = "dioxus-app"))]
-fn migrate_youtube_key(contents: &[u8]) -> bool {
-    use crate::credentials::{self, Service};
-
-    #[derive(Deserialize)]
-    struct Legacy {
-        youtube_key: String,
-    }
-    let Ok(legacy) = serde_json::from_slice::<Legacy>(contents) else {
-        return false;
-    };
-    let key = zeroize::Zeroizing::new(legacy.youtube_key);
-    let key = key.trim();
-    if key.is_empty() {
-        return true;
-    }
-    match credentials::load(Service::Youtube) {
-        Ok(Some(_)) => true,
-        Ok(None) => credentials::save(Service::Youtube, key).is_ok(),
-        Err(_) => false,
     }
 }
 

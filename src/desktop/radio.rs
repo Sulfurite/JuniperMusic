@@ -34,7 +34,7 @@ impl Player {
             self.notice(radio::INVALID);
             return;
         }
-        self.youtube.stop();
+        self.video.stop();
         self.pending_collection = None;
         self.wave_pending = false;
         self.generation += 1;

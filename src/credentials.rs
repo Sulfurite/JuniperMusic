@@ -5,7 +5,6 @@ use zeroize::Zeroizing;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Service {
-    Youtube,
     SpicyLyrics,
 }
 
@@ -13,14 +12,12 @@ pub(crate) enum Service {
 impl Service {
     fn target(self) -> &'static str {
         match self {
-            Self::Youtube => "JuniperMusic/YouTubeData",
             Self::SpicyLyrics => "JuniperMusic/SpicyLyrics",
         }
     }
 
     fn label(self) -> &'static str {
         match self {
-            Self::Youtube => "Ключ YouTube Data API",
             Self::SpicyLyrics => "Ключ Spicy Lyrics Developer API",
         }
     }

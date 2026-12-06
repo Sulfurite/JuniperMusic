@@ -443,8 +443,7 @@ mod whole_app {
     }
 
     fn app_player_with(mut settings: Settings) -> Player {
-        // Nothing here may open a browser, a YouTube window or a Discord pipe.
-        settings.youtube_enabled = false;
+        // Nothing here may open a browser, a video window or a Discord pipe.
         settings.discord_enabled = false;
         settings.queue.current = Some(track(1, "Текущая песня"));
         settings.queue.upcoming = (2..=16).map(|n| track(n, &format!("Далее {n}"))).collect();
@@ -1036,8 +1035,7 @@ mod whole_app {
             let (unsafe_page, waiting) = doc.update(|| {
                 let player = ui.player.peek();
                 let unsafe_page = matches!(player.view, View::Settings | View::Connections)
-                    || player.login.visible
-                    || player.youtube.choices.is_some();
+                    || player.login.visible;
                 (unsafe_page, player.page.is_none())
             });
             if unsafe_page {
@@ -1046,7 +1044,6 @@ mod whole_app {
                         p.navigate(View::ForYou);
                     }
                     p.login.visible = false;
-                    p.youtube.choices = None;
                 }));
             }
             if unsafe_page || waiting {
@@ -1338,6 +1335,11 @@ mod whole_app {
     /// The Spicy Lyrics stage: its buttons and wrapped lines (lyrics_stage_tests.rs).
     mod lyrics_stage {
         include!("lyrics_stage_tests.rs");
+    }
+
+    /// Apple Music clips: the song menu, the video page and the preview (music_video_tests.rs).
+    mod music_video {
+        include!("music_video_tests.rs");
     }
 
     /// Settings → Extensions, the catalogue of extensions and themes (`marketplace.rs`): its

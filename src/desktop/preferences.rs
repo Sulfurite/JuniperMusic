@@ -70,7 +70,7 @@ impl Category {
             Self::Lyrics => "текст синхронизация сдвиг размер spicy beautiful перевод транслитерация ключ",
             Self::Extensions => "расширения темы тема палитра каталог маркетплейс wave queue cosmic glass звёзды дата релиза артист smart",
             Self::Discord => "discord статус presence активность профиль",
-            Self::Account => "apple music аккаунт вход регион youtube клипы ключ версия программа",
+            Self::Account => "apple music аккаунт вход регион версия программа",
         }
     }
 
@@ -749,7 +749,6 @@ fn Connections() -> Element {
                 }
             }
         }
-        super::video::YoutubeSettings {}
         Group { title: "О программе",
             SettingRow { label: crate::model::APP_NAME, hint: "Неофициальный клиент Apple Music.",
                 span { class: "setting-value", "Версия {env!(\"CARGO_PKG_VERSION\")}" }

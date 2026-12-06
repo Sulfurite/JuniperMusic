@@ -347,7 +347,7 @@ mod platform {
     }
 
     /// Names the process before its first window, so the media session, the taskbar button
-    /// and the YouTube window carry one name.
+    /// and the taskbar entry carry one name.
     pub(in crate::desktop) fn set_app_id() {
         use windows::Win32::System::Registry::{HKEY_CURRENT_USER, REG_SZ, RegSetKeyValueW};
         // Without a Start-menu shortcut, Windows and FluentFlyout would show the raw ID;

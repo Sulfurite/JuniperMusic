@@ -57,6 +57,9 @@ pub enum Event {
     /// Beautiful Release Date data of a song id; `None` when the lookup timed out.
     #[cfg(feature = "dioxus-app")]
     ReleaseInfo(String, Option<crate::desktop::release_date::ReleaseInfo>),
+    /// The Apple Music clip of a song, answering `Command::MusicVideo`.
+    #[cfg(feature = "dioxus-app")]
+    MusicVideo(u64, Result<Option<Box<crate::catalog::Collection>>, ApiError>),
     Storefronts(Result<Vec<Storefront>, ApiError>),
     Playback(u64, State),
     PlayFailed(u64, &'static str),
@@ -100,6 +103,8 @@ pub enum Command {
     /// Original release date, release type and label of a song, answered with `Event::ReleaseInfo`.
     #[cfg(feature = "dioxus-app")]
     ReleaseInfo(Track),
+    #[cfg(feature = "dioxus-app")]
+    MusicVideo(u64, Box<Track>),
     Storefronts,
     Play {
         generation: u64,
@@ -522,6 +527,18 @@ impl Actor {
                         None => None,
                     };
                     events.send(Event::ReleaseInfo(id, info));
+                });
+            }
+            #[cfg(feature = "dioxus-app")]
+            Command::MusicVideo(id, track) => {
+                let catalog = self.catalog.clone();
+                let events = self.events.clone();
+                tokio::spawn(async move {
+                    let result = match catalog {
+                        Some(catalog) => catalog.music_video(&track).await.map(|video| video.map(Box::new)),
+                        None => Err(ApiError::NoSession),
+                    };
+                    events.send(Event::MusicVideo(id, result));
                 });
             }
             Command::Play {
