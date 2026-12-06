@@ -287,7 +287,7 @@ pub enum Palette {
 #[cfg(feature = "dioxus-app")]
 impl Palette {
     pub const CHOICES: [(Self, &'static str, &'static str); 6] = [
-        (Self::Default, "Оригинальная", "default"),
+        (Self::Default, crate::i18n::n_("Оригинальная"), "default"),
         (Self::NordDark, "Dribbblish · Nord Dark", "nord-dark"),
         (
             Self::CatppuccinMocha,
@@ -365,17 +365,17 @@ pub enum ArtistListenersSource {
 #[cfg(feature = "dioxus-app")]
 impl ArtistListenersSource {
     pub const CHOICES: [(Self, &str, &str); 5] = [
-        (Self::Yandex, "yandex", "Яндекс Музыка"),
+        (Self::Yandex, "yandex", crate::i18n::n_("Яндекс Музыка")),
         (Self::Spotify, "spotify", "Spotify"),
-        (Self::BothSum, "both-sum", "Оба сервиса (сумма)"),
-        (Self::BothSeparate, "both-separate", "Оба сервиса (отдельно)"),
-        (Self::None, "none", "Не показывать"),
+        (Self::BothSum, "both-sum", crate::i18n::n_("Оба сервиса (сумма)")),
+        (Self::BothSeparate, "both-separate", crate::i18n::n_("Оба сервиса (отдельно)")),
+        (Self::None, "none", crate::i18n::n_("Не показывать")),
     ];
 
     pub fn choice(self) -> (&'static str, &'static str) {
         Self::CHOICES
             .into_iter()
-            .find_map(|(source, key, label)| (source == self).then_some((key, label)))
+            .find_map(|(source, key, label)| (source == self).then_some((key, crate::i18n::t(label))))
             .expect("every source has a choice")
     }
 }
@@ -643,6 +643,8 @@ pub enum LyricsBackground {
 pub struct Settings {
     #[serde(default)]
     layout_version: u8,
+    /// The interface language; old settings files without it follow the system.
+    pub language: crate::i18n::LanguageChoice,
     pub appearance: Theme,
     pub palette: Palette,
     pub extensions: Extensions,
@@ -682,6 +684,7 @@ impl Default for Settings {
     fn default() -> Self {
         Self {
             layout_version: 1,
+            language: crate::i18n::LanguageChoice::System,
             appearance: Theme::Dark,
             palette: Palette::Default,
             extensions: Extensions::default(),
@@ -860,6 +863,27 @@ mod tests {
         assert_eq!(restored.queue.current.unwrap().id, "42");
         assert_eq!(restored.queue.upcoming[0].id, "73");
         assert_eq!(restored.region, "jp");
+    }
+
+    #[test]
+    fn the_language_round_trips_and_old_files_follow_the_system() {
+        use crate::i18n::LanguageChoice;
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("settings.json");
+        let mut settings = Settings::default();
+        assert_eq!(settings.language, LanguageChoice::System);
+        settings.language = LanguageChoice::English;
+        settings.save(&path).unwrap();
+        let saved: serde_json::Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+        assert_eq!(saved["language"], "English");
+        assert_eq!(Settings::load(&path).language, LanguageChoice::English);
+
+        let mut old = saved;
+        old.as_object_mut().unwrap().remove("language");
+        old["region"] = "de".into();
+        std::fs::write(&path, serde_json::to_vec(&old).unwrap()).unwrap();
+        let restored = Settings::load(&path);
+        assert_eq!((restored.language, restored.region.as_str()), (LanguageChoice::System, "de"));
     }
 
     #[test]

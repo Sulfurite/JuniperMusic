@@ -17,6 +17,8 @@ mod discord;
 mod engine;
 #[cfg(feature = "dioxus-app")]
 mod listen_together;
+#[cfg_attr(not(feature = "blitz-ui"), allow(dead_code))]
+mod i18n;
 #[cfg(feature = "legacy-ui")]
 mod login;
 mod lyrics;

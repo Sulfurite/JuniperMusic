@@ -1,0 +1,756 @@
+# Russian<TAB>English, one pair per line (gettext style: the Russian text is the key).
+# Plural keys list every form with |: Russian one|few|many, English one|other; {n} is the number.
+# {} and {0}, {1}... are arguments. build.rs sorts this file into a static table.
+# Common
+Настройки	Settings
+Как в системе	Same as system
+{n} песня|{n} песни|{n} песен	{n} song|{n} songs
+# Catalog: errors and shelf titles
+Apple Music вернул неожиданный ответ.	Apple Music returned an unexpected response.
+Apple Music недоступен по сети. Проверьте подключение и повторите запрос.	Apple Music can't be reached. Check your connection and try again.
+Apple Music отклонил авторизацию. Проверьте подписку и переподключите аккаунт.	Apple Music rejected the authorization. Check your subscription and reconnect the account.
+Альбомы	Albums
+Артисты	Artists
+Вам может понравиться	You Might Also Like
+Видеоклипы	Music Videos
+Выбор редакции Apple Music	Apple Music Editors' Picks
+Другие версии	Other Versions
+Исполнители	Artists
+Лучший результат	Top Result
+Недавно слушали	Recently Played
+Песни	Songs
+Плейлист «Избранные песни» не найден. Выберите его в медиатеке.	The “Favorite Songs” playlist wasn't found. Choose it in your library.
+Плейлисты	Playlists
+Подключите аккаунт Apple Music в настройках.	Connect your Apple Music account in Settings.
+Популярные песни	Top Songs
+Последний релиз	Latest Release
+Похожие артисты	Similar Artists
+Рекомендации Apple Music	Apple Music Recommendations
+Сервис Apple Music временно недоступен или ограничил число запросов.	Apple Music is temporarily unavailable or is limiting requests.
+Синглы и EP	Singles & EPs
+Треки	Tracks
+Участие в релизах	Appears On
+Этого нет в каталоге Apple Music, поэтому его нельзя добавить в избранное.	This isn't in the Apple Music catalog, so it can't be added to favorites.
+Этот трек недоступен в регионе аккаунта. Apple Music не нашёл эквивалент.	This track isn't available in your account's region. Apple Music found no equivalent.
+# Core
+SDK не обновил сессию Apple Music. Войдите заново в настройках Juniper.	The SDK didn't refresh the Apple Music session. Sign in again in Juniper's settings.
+Войдите в Apple Music в настройках Juniper.	Sign in to Apple Music in Juniper's settings.
+Выбранное качество или этот трек недоступны. Выберите другой вариант качества в настройках.	The selected quality or this track is unavailable. Choose another quality in Settings.
+Контрольная сумма Native Core не совпала. Установка остановлена.	The Native Core checksum didn't match. Installation stopped.
+Не удалось загрузить Native Core с GitHub. Проверьте сеть или укажите путь к установленному ядру.	Couldn't download Native Core from GitHub. Check your network or set the path to an installed core.
+Проверьте папку runtime и содержимое нативного комплекта.	Check the runtime folder and the contents of the native bundle.
+Связь с ядром прервана. Подключите ядро заново.	The connection to the core was lost. Reconnect the core.
+Требуется Native Core 0.2.0 с протоколом 1.	Native Core 0.2.0 with protocol 1 is required.
+Укажите путь к amcore.exe версии 0.2.0 в настройках.	Set the path to amcore.exe version 0.2.0 in Settings.
+Эта сессия Apple Music открыта в другом окне Juniper. Закройте его и переподключите ядро.	This Apple Music session is open in another Juniper window. Close it and reconnect the core.
+Ядро вернуло неожиданный ответ.	The core returned an unexpected response.
+Ядро занято. Дождитесь завершения операции.	The core is busy. Wait for the operation to finish.
+Ядро не ответило вовремя. Подключите ядро заново.	The core didn't respond in time. Reconnect the core.
+Ядро не смогло воспроизвести трек. Проверьте соединение, подписку и доступность выбранного качества.	The core couldn't play the track. Check your connection, subscription and whether the selected quality is available.
+# Credentials
+Введите ключ в поле «Пароль».	Enter the key in the “Password” field.
+Введите пароль Apple Account.	Enter your Apple Account password.
+Ключ Spicy Lyrics Developer API	Spicy Lyrics Developer API key
+# Controls
+{} · {} бит · {} кГц	{} · {}-bit · {} kHz
+{} из {}	{} of {}
+Буферизация. Нажмите для паузы	Buffering. Click to pause
+Включить звук	Unmute
+Воспроизвести	Play
+Воспроизвести следующим	Play Next
+Восстановить окно	Restore window
+Восстановить плеер	Restore player
+Вперёд	Forward
+Выберите трек	Choose a track
+Выключить звук	Mute
+Громкость	Volume
+Действия с треком	Track actions
+Добавить в очередь	Add to Queue
+Закрыть окно	Close window
+Компактный мини-плеер	Compact mini player
+Мини-плеер	Mini player
+Назад	Back
+Найти в Apple Music	Find in Apple Music
+Открыть альбом	Open album
+Открыть артиста	Open artist
+Открыть артиста — {}	Open artist — {}
+Открыть плейлист	Open playlist
+Открыть подборку	Open collection
+Очередь	Queue
+Пауза	Pause
+Перейти к альбому	Go to Album
+Перейти к артисту	Go to Artist
+Перемешать	Shuffle
+Перетащить окно	Drag window
+Повтор	Repeat
+Позиция воспроизведения	Playback position
+Предыдущий трек	Previous track
+Развернуть меню	Expand menu
+Развернуть окно	Maximize window
+Расширить мини-плеер	Expand mini player
+Свернуть меню	Collapse menu
+Свернуть окно	Minimize window
+Следующий трек	Next track
+Текст песни	Lyrics
+Убрать из очереди	Remove from Queue
+Уровень громкости	Volume level
+# Lyrics
+Инструментальный фрагмент	Instrumental break
+К текущей строке	To current line
+ через Spicy Lyrics	 via Spicy Lyrics
+Авторы — {}	Songwriters — {}
+Анимация текста	Lyrics animation
+Анимировать фон	Animate background
+Без фона	No background
+Вместо оригинала	Instead of original
+Выделять строку при наведении	Highlight line on hover
+Выключена	Off
+Динамический	Dynamic
+Загрузил 	Uploaded by 
+Источник текста — {}{}	Lyrics source — {}{}
+Под оригиналом	Under original
+Прокручивать чуть раньше	Scroll slightly earlier
+Размытие фона	Background blur
+Сдвиг для этой песни	Offset for this song
+Синхронизация — 	Synced by 
+Транслитерация	Romanization
+Фон текста	Lyrics background
+Фото исполнителя	Artist photo
+Цвета обложки	Artwork colors
+Частота анимации	Animation frame rate
+# Marketplace
+{}: подробнее	{}: details
+Автор: {}	Author: {}
+Все расширения	All extensions
+Все темы	All themes
+Дополнительных настроек нет.	No additional settings.
+Закрыть	Close
+Здесь пока ничего нет.	Nothing here yet.
+Искать расширения…	Search extensions…
+Искать темы…	Search themes…
+Искать установленное…	Search installed…
+Исходный проект	Original project
+Как показывать слушателей	How to show listeners
+Каталог	Catalog
+Медиатека	Library
+Настройки появятся, когда расширение установлено.	Settings appear once the extension is installed.
+Ничего не нашлось. Попробуйте другое слово.	Nothing found. Try another word.
+Обновлено: {}	Updated: {}
+Открытия	Discovery
+Откуда брать музыку после очереди.	Where music comes from after the queue.
+По вкусу	For you
+Предстоящие релизы доступны, когда включена Яндекс Музыка.	Upcoming releases are available when Yandex Music is on.
+Применить	Apply
+Расширения	Extensions
+Режим	Mode
+Режим Smart Wave	Smart Wave mode
+Слушатели за месяц	Monthly listeners
+Сортировать:	Sort:
+Сортировка	Sorting
+Сторонний	Third-party
+Темы	Themes
+Удалить	Remove
+Удалить {}	Remove {}
+Установить	Install
+Установить {}	Install {}
+Установленное	Installed
+Установлено сейчас	Installed now
+по названию	by name
+сначала недавно обновлённые	recently updated first
+сначала установленные	installed first
+сторонний	third-party
+✓ Установлено	✓ Installed
+# Window
+Загружаем треки подборки…	Loading the collection's tracks…
+Закрыть Juniper Music?	Close Juniper Music?
+Заменить	Replace
+Заменить очередь?	Replace the queue?
+Меню свёрнуто	Menu collapsed
+Навигация	Navigation
+Отмена	Cancel
+Очистить	Clear
+Очистить очередь?	Clear the queue?
+Подбираем треки для волны…	Picking tracks for the wave…
+Поиск	Search
+Поиск (Ctrl+K)	Search (Ctrl+K)
+Разделы медиатеки	Library sections
+Ширина бокового меню	Sidebar width
+# Pages
+Apple Music не предоставил дату добавления	Apple Music didn't provide the date added
+Apple Music не предоставил даты добавления	Apple Music didn't provide dates added
+{n} слушателей в месяц · {}	{n} monthly listener · {}|{n} monthly listeners · {}
+{n} трек|{n} трека|{n} треков	{n} track|{n} tracks
+Альбом	Album
+Альбомы артиста	Artist's albums
+Артист	Artist
+Артисты медиатеки	Library artists
+В истории пока нет треков.	No tracks in history yet.
+В каталоге Apple Music не удалось найти исполнителя этой песни.	Couldn't find this song's artist in the Apple Music catalog.
+В медиатеке пока нет артистов.	No artists in your library yet.
+В этом разделе пока нет музыки.	No music in this section yet.
+Вернуть боковую панель	Back to the side panel
+Войти в Apple Music	Sign in to Apple Music
+Воспроизвести песни артиста	Play the artist's songs
+Воспроизвести подборку	Play collection
+Время	Time
+Выберите артиста, чтобы открыть его альбомы.	Choose an artist to open their albums.
+Выберите песню.	Choose a song.
+Выбор редакции	Editors' Picks
+Выбрать артиста	Choose artist
+Выйдет {}	Out {}
+Далее	Up Next
+Далее — {}. Включить	Up next — {}. Play
+Дата добавления	Date Added
+Действия с артистом	Artist actions
+Действия с карточкой	Card actions
+Действия с подборкой	Collection actions
+Для вас	For You
+Добавьте песни, альбомы, артистов или плейлисты в избранное Apple Music — они появятся здесь.	Add songs, albums, artists or playlists to your Apple Music favorites — they'll appear here.
+Добавьте треки, чтобы продолжить прослушивание.	Add tracks to keep listening.
+Ещё от {}	More by {}
+Жанр	Genre
+Загружаем альбомы…	Loading albums…
+Загружаем музыку…	Loading music…
+Загружаем текст…	Loading lyrics…
+Закрыть очередь	Close queue
+Закрыть текст песни	Close lyrics
+Избранное Apple Music	Apple Music favorite
+Инструментальный трек	Instrumental track
+Исполнители песни	Song artists
+История	History
+На очереди	Up Next
+Название	Title
+Настройки Spicy Lyrics	Spicy Lyrics settings
+Настройки подключения	Connection settings
+Настройки текста на весь экран	Full-screen lyrics settings
+Не удалось скопировать ссылку.	Couldn't copy the link.
+Ненормативный контент	Explicit
+Нет данных о популярных песнях.	No data on top songs.
+Об артисте	About the Artist
+Один человек может учитываться в обоих сервисах.	One person may be counted on both services.
+Перемешать «{}»	Shuffle “{}”
+Перемешать альбом	Shuffle album
+По возрастанию	Ascending
+По убыванию	Descending
+Повторить	Retry
+Поделиться	Share
+Поделиться: скопировать ссылку	Share: copy link
+Поделиться: скопировать ссылку на артиста	Share: copy link to artist
+Подключения	Connections
+Показать ещё	Show more
+Предстоящий релиз	Upcoming Release
+Прокрутить влево	Scroll left
+Прокрутить вправо	Scroll right
+Прослушивание	Listening
+Прослушивания	Plays
+Прослушивания Apple Music, если доступны, или прослушивания в Juniper	Apple Music plays when available, otherwise plays in Juniper
+Прослушивания в Juniper	Plays in Juniper
+Развернуть текст песни	Expand lyrics
+Родом из	From
+Рождение или основание	Born or formed
+Сведений об артисте нет	No artist info
+Скопировать ссылку	Copy Link
+Случайно	Shuffle
+Ссылка скопирована.	Link copied.
+Строки песни	Song lines
+Суммарная длительность следующих треков	Total length of upcoming tracks
+Текст на весь экран	Full-screen lyrics
+У этого артиста пока нет альбомов в медиатеке.	This artist has no albums in your library yet.
+Яндекс Музыка + Spotify	Yandex Music + Spotify
+# Player
+Apple Music не сохранил изменение избранного. Состояние восстановлено.	Apple Music didn't save the favorite change. The previous state is restored.
+Windows не смогла включить EFS для папки сессии. Выберите доступную папку на локальном диске NTFS.	Windows couldn't enable EFS for the session folder. Choose an accessible folder on a local NTFS drive.
+Аккаунт Apple Music подключён.	Apple Music account connected.
+В избранное Apple Music	Add to Apple Music favorites
+В подборке нет доступных треков.	The collection has no available tracks.
+Войдите в Apple Music, чтобы добавлять в избранное	Sign in to Apple Music to add favorites
+Войдите в Apple Music, чтобы слушать музыку с подпиской.	Sign in to Apple Music to listen with your subscription.
+Волна не нашла подходящих треков.	The wave found no matching tracks.
+Главная	Home
+Добавлено в избранное Apple Music.	Added to Apple Music favorites.
+Избранное	Favorites
+Не удалось сохранить настройки и очередь.	Couldn't save settings and the queue.
+Обзор	Browse
+Подборка	Collection
+Подключите Apple Music в настройках.	Connect Apple Music in Settings.
+Трек будет следующим в очереди.	The track will play next.
+Трек добавлен в очередь.	Track added to the queue.
+Треки добавлены в очередь.	Tracks added to the queue.
+Убрать из избранного Apple Music	Remove from Apple Music favorites
+Удалено из избранного Apple Music.	Removed from Apple Music favorites.
+Этого нет в каталоге Apple Music, поэтому его нельзя добавить в избранное	This isn't in the Apple Music catalog, so it can't be added to favorites
+# Packages: loading and the host API (shown in the catalogue and an extension's log)
+id «{}» занят встроенным пакетом	id “{}” is taken by a built-in package
+id «{}» уже занят другим пакетом	id “{}” is already taken by another package
+open_url работает только в ответ на нажатие пользователя (action, menu)	open_url works only in response to a user click (action, menu)
+plugin.json не в UTF-8	plugin.json is not UTF-8
+{} больше {} КБ	{} is larger than {} KB
+{} не в UTF-8	{} is not UTF-8
+{} — не PNG	{} is not a PNG
+{} — не модуль WebAssembly	{} is not a WebAssembly module
+{} — не файл	{} is not a file
+данные пакета больше {} КБ	package data is larger than {} KB
+ключ «{}»: латиница, цифры, - и _	key “{}”: Latin letters, digits, - and _
+логика не запустилась	the logic didn't start
+не больше одного адреса за событие	no more than one address per event
+неизвестная команда {}	unknown command {}
+неизвестная страница {}	unknown page {}
+нет разрешения {}	no {} permission
+нет файла {}	no file {}
+остановлено: {}	stopped: {}
+очередь событий переполнена: расширение не успевает, события пропущены	event queue full: the extension can't keep up, events were dropped
+поток расширения не запустился: {}	the extension's thread didn't start: {}
+пустое уведомление	empty notification
+путь «{}» ведёт за пределы пакета	path “{}” leads outside the package
+у пакета нет страницы	the package has no page
+{}: main не совпадает с модулем пакета	{}: main doesn't match the package's module
+homepage должен быть адресом https://	homepage must be an https:// address
+light-scheme нужна только теме с appearance: follow	light-scheme is only for a theme with appearance: follow
+note длиннее 160 символов	note is longer than 160 characters
+Видит и открывает разделы приложения	Sees and opens the app's pages
+Видит текст текущей песни	Sees the lyrics of the current song
+Видит, какая песня играет	Sees which song is playing
+Включает звёздный фон	Turns on the starry background
+Включает мини-плеер	Turns on the mini player
+Включает стиль текста Beautiful Lyrics	Turns on the Beautiful Lyrics style
+Включает стиль текста Spicy Lyrics	Turns on the Spicy Lyrics style
+Делает панели полупрозрачными	Makes panels translucent
+Заставляет звёзды двигаться в такт музыке	Makes the stars move to the music
+Обращается к сайтам из списка	Connects to the listed sites
+Открывает текст песни на весь экран	Opens lyrics full screen
+Показывает дату выхода песни (запрашивает её у открытых каталогов музыки)	Shows the song's release date (asks open music catalogs for it)
+Показывает длительность очереди	Shows the queue's length
+Показывает слушателей артиста из выбранного сервиса и предстоящий релиз из Яндекс Музыки	Shows the artist's listeners from the chosen service and the upcoming release from Yandex Music
+Показывает уведомления	Shows notifications
+Продолжает музыку после очереди	Keeps the music going after the queue
+Управляет воспроизведением	Controls playback
+Хранит свои данные (до 64 КБ)	Keeps its own data (up to 64 KB)
+в network не больше {} сайтов	no more than {} sites in network
+в схеме не больше 64 цветов	no more than 64 colors in a scheme
+версия «{}» не в формате 1.2.3	version “{}” is not in the 1.2.3 format
+возможности одной группы ({}) не включаются вместе	features of one group ({}) can't be on together
+возможность «{}» повторяется	feature “{}” is repeated
+дата «{}» не в формате ГГГГ-ММ-ДД	date “{}” is not in the YYYY-MM-DD format
+значок «{}» не из списка: {}	icon “{}” is not one of: {}
+имя и автор — от 1 до 48 символов	name and author: 1 to 48 characters
+имя — от 1 до 48 символов	name: 1 to 48 characters
+код языка из строчной латиницы, например en	the language code is lowercase Latin letters, such as en
+название страницы — от 1 до 32 символов	page title: 1 to 32 characters
+название страницы — от 1 до 32 символов, и только у пакета со страницей	page title: 1 to 32 characters, and only for a package with a page
+настройка «{}» повторяется	setting “{}” is repeated
+настройка «{}»: max-length от 1 до 2000	setting “{}”: max-length from 1 to 2000
+настройка «{}»: min < max, default между ними	setting “{}”: min < max, default between them
+настройка «{}»: варианта «{}» нет или подпись длиннее 40 символов	setting “{}”: there is no option “{}” or its label is longer than 40 characters
+настройка «{}»: ключ из латиницы, подпись до 60 символов	setting “{}”: Latin key, label up to 60 characters
+настройка «{}»: от 1 до 12 вариантов, значение по умолчанию среди них	setting “{}”: 1 to 12 options, the default among them
+настройка «{}»: подписи вариантов до 40 символов	setting “{}”: option labels up to 40 characters
+настройка «{}»: подпись до 60 символов, подсказка до 160	setting “{}”: label up to 60 characters, hint up to 160
+настройки «{}» нет в пакете	the package has no setting “{}”
+не больше 16 переводов	no more than 16 translations
+не больше 24 настроек	no more than 24 settings
+не больше 4 пунктов меню	no more than 4 menu items
+не больше 5 тегов по 20 символов	no more than 5 tags of 20 characters
+не больше 8 таблиц стилей	no more than 8 stylesheets
+недопустимый id «{}»	invalid id “{}”
+недопустимый id «{}»: латиница в нижнем регистре, цифры, точки и дефисы, 3–64 символа	invalid id “{}”: lowercase Latin letters, digits, dots and hyphens, 3–64 characters
+нужна версия API {}, Juniper поддерживает {}	needs API version {}, Juniper supports {}
+описание длиннее 240 символов	description is longer than 240 characters
+перевод «{}»: {}	translation “{}”: {}
+пункт меню «{}» повторяется	menu item “{}” is repeated
+пункт меню «{}»: id из латиницы, подпись до 40 символов	menu item “{}”: Latin id, label up to 40 characters
+пункт меню «{}»: такого нет или подпись длиннее 40 символов	menu item “{}”: there is no such item or its label is longer than 40 characters
+путь «{}» должен вести внутрь пакета	path “{}” must lead inside the package
+раздел theme есть только у тем	only themes have a theme section
+разрешению network нужен список сайтов network, а списку — разрешение	the network permission needs a network list of sites, and the list needs the permission
+сайт «{}» в network повторяется	site “{}” in network is repeated
+сайт «{}» в network: имя сайта в нижнем регистре или *.сайт, без схемы, порта и IP	site “{}” in network: a lowercase site name or *.site, without scheme, port or IP
+тема ничего не добавляет в интерфейс	a theme adds nothing to the interface
+тема состоит только из раздела theme: без main, styles, permissions и settings	a theme is only its theme section: no main, styles, permissions or settings
+у темы нет раздела theme	the theme has no theme section
+цвет схемы «{}: {}»: ключ из латиницы и цвет #rrggbb	scheme color “{}: {}”: a Latin key and a #rrggbb color
+IP-адреса не разрешены, только имена сайтов	IP addresses aren't allowed, only site names
+{} ведёт во внутреннюю сеть или не найден	{} leads into a private network or wasn't found
+адрес «{}»: {}	address “{}”: {}
+адрес длиннее 8 КБ	address is longer than 8 KB
+больше {} запросов в минуту	more than {} requests a minute
+в адресе нет сайта	the address has no site
+заголовок {} ставит Juniper	Juniper sets the {} header
+заголовок {}: недопустимое имя или значение	header {}: invalid name or value
+запрос: {}	request: {}
+логин и пароль в адресе не разрешены	a login and password in the address aren't allowed
+метод {}: только GET и POST	method {}: only GET and POST
+не больше {} заголовков	no more than {} headers
+ответ больше {} КБ	the response is larger than {} KB
+перенаправление отклонено: {}	redirect refused: {}
+разрешён только порт 443	only port 443 is allowed
+сайт {} не из интернета	site {} is not on the internet
+сайта {} нет в списке network пакета	site {} is not in the package's network list
+слишком много перенаправлений	too many redirects
+только https: {}	https only: {}
+у GET нет тела	GET has no body
+juniper_alloc вернул адрес за пределами памяти	juniper_alloc returned an address outside memory
+juniper_alloc вернул отрицательный адрес	juniper_alloc returned a negative address
+juniper_event вернул {}	juniper_event returned {}
+адрес за пределами памяти	address outside memory
+аргумент больше {} КБ	argument is larger than {} KB
+значение не JSON: {}	the value is not JSON: {}
+значение слишком большое	the value is too large
+логика пакетов работает только в основной сборке	package logic works only in the main build
+модуль не загрузился: {}	the module didn't load: {}
+модуль не запустился: {}	the module didn't start: {}
+модуль не экспортирует memory	the module doesn't export memory
+нет экспорта juniper_alloc(i32) -> i32	no juniper_alloc(i32) -> i32 export
+нет экспорта juniper_event(i32, i32) -> i32	no juniper_event(i32, i32) -> i32 export
+ответ слишком большой	the response is too large
+отказано: {}	refused: {}
+отрицательная длина	negative length
+отрицательный адрес	negative address
+ошибка выполнения: {}	runtime error: {}
+превышен лимит вычислений на одно событие	the computation limit for one event was exceeded
+событие слишком большое	the event is too large
+строка не в UTF-8	the string is not UTF-8
+HTML-сущности в CSS запрещены	HTML entities aren't allowed in CSS
+url() в CSS пакета — только data:image/…	url() in a package's CSS: data:image/… only
+«{}» в CSS пакета запрещено	“{}” isn't allowed in a package's CSS
+адреса в CSS запрещены: пакет не ходит в сеть	addresses aren't allowed in CSS: a package doesn't go online
+значение токена «{}» — не цвет и не размер: {}	the value of token “{}” is not a color or a size: {}
+незакрытый комментарий	unclosed comment
+таблица стилей больше {} КБ	the stylesheet is larger than {} KB
+токен «{}» не из публичного списка	token “{}” is not in the public list
+управляющие символы в CSS	control characters in CSS
+экранирование «\» в CSS запрещено: пишите символы как есть	“\” escapes aren't allowed in CSS: write characters as they are
+вид больше {} элементов или глубже {} уровней	the view has more than {} elements or is deeper than {} levels
+да	yes
+действие «{}»: ключ из латиницы или {}	action “{}”: a Latin key or {}
+нет	no
+слишком длинный progress	progress is too long
+текст длиннее {} символов	text is longer than {} characters
+у кнопки нет подписи	the button has no label
+# Settings
+Apple Music, регион, клипы и версия.	Apple Music, region, music videos and version.
+Discord не запущен	Discord isn't running
+Discord не принял ID	Discord rejected the ID
+ID приложения	Application ID
+apple music аккаунт вход регион версия программа	apple music account sign in region version about app
+discord статус presence активность профиль	discord status presence activity profile
+{} мс	{} ms
+Аккаунт	Account
+Акцент из обложки	Accent from artwork
+Анимации	Animations
+Анимированные обложки и фоны артистов Apple Music.	Animated artwork and artist backgrounds from Apple Music.
+Блок «Далее» под текстом, пока в очереди есть песни.	An “Up Next” block under the lyrics while the queue has songs.
+Больше нуля — строки появляются раньше.	Above zero, lines appear earlier.
+Быстродействие	Performance
+Ввести пароль	Enter password
+Версия {}	Version {}
+Вид размытого фона Spicy Lyrics задаётся в его настройках.	The look of the Spicy Lyrics blurred background is set in its settings.
+Видеообложки	Video artwork
+Внешний вид	Appearance
+Во весь экран	Full screen
+Войти	Sign In
+Воспроизведение	Playback
+Воспроизведение / пауза	Play / pause
+Встроенный	Built-in
+Вход в Apple Music	Sign in to Apple Music
+Вход внутри приложения доступен с ядром из сборки Juniper Music.	In-app sign-in is available with the core from the Juniper Music build.
+Выход из приложения	Quitting the app
+Громкость, качество потока и быстрый старт.	Volume, stream quality and quick start.
+Действует со следующего трека или после перемотки.	Applies from the next track or after seeking.
+Добавить ключ	Add key
+Дополнительно	Advanced
+Дополнять Apple Music	Fill gaps in Apple Music
+Замена очереди	Replacing the queue
+Заменить ключ	Replace key
+Запуск	Startup
+Звук	Sound
+Здесь создаётся своё приложение и его ID.	Create your own application and its ID here.
+Интерфейс	Interface
+Использовать Spicy Lyrics API	Use the Spicy Lyrics API
+Используется вместо встроенного приложения Juniper Music.	Used instead of the built-in Juniper Music application.
+Как подсвечивается текущая строка.	How the current line is highlighted.
+Каталог расширений и тем: установка, удаление и настройки.	The catalog of extensions and themes: install, remove and configure.
+Качество	Quality
+Качество потока	Stream quality
+Ключ проверен.	Key verified.
+Ключ сохранён	Key saved
+Ключ сохранён.	Key saved.
+Ключ удалён.	Key removed.
+Кнопки, переключатели и выделение.	Buttons, switches and selection.
+Компактные списки	Compact lists
+Меньше отступов в списках треков.	Less spacing in track lists.
+Мини-плеер не прячется за другими окнами.	The mini player stays above other windows.
+Назад / вперёд	Back / forward
+Название и исполнитель в углу экрана.	Title and artist in the corner of the screen.
+Название песни слева внизу	Song title at bottom left
+Название, исполнитель и обложка в вашем профиле.	Title, artist and artwork in your profile.
+Названия песен, альбомов и артистов не переводятся.	Song, album and artist names aren't translated.
+Не удалось открыть защищённый ввод.	Couldn't open secure input.
+Не удалось прочитать данные подключения.	Couldn't read the connection data.
+Не удалось сохранить ключ.	Couldn't save the key.
+Не удалось удалить ключ.	Couldn't remove the key.
+Необязательно. Пустое поле — приложение Juniper Music.	Optional. Leave empty for the Juniper Music application.
+Неофициальная интеграция. Без ключа используются Apple Music и LRCLIB.	Unofficial integration. Without a key, Apple Music and LRCLIB are used.
+Неофициальный клиент Apple Music.	An unofficial Apple Music client.
+Ничего не найдено. Попробуйте другое слово.	Nothing found. Try another word.
+О программе	About
+Обложка	Artwork
+Обложка на весь экран	Full-screen artwork
+Обложки	Artwork
+Обычный	Normal
+Основные	General
+Открыть	Open
+Открыть темы	Open themes
+Отображение	Display
+Оформление	Appearance
+Пароль	Password
+Первый трек начинает играть быстрее.	The first track starts playing sooner.
+Перевод	Translation
+Перезапустить его с новым качеством.	Restart it with the new quality.
+Переподключить	Reconnect
+Плавные переходы и движение интерфейса.	Smooth transitions and interface motion.
+По региону аккаунта	By account region
+Поверх других окон	On top of other windows
+Подготовка в фоне	Prepare in background
+Поддерживается ключ sl_pk_ с разрешением запросов без Origin.	An sl_pk_ key that allows requests without Origin is supported.
+Подключаемся к Apple Music…	Connecting to Apple Music…
+Подключаемся…	Connecting…
+Подключение	Connection
+Подключено	Connected
+Подключимся сами, когда Discord откроется.	We'll connect automatically when Discord opens.
+Подтвердить	Confirm
+Подтверждения	Confirmations
+Поиск настроек	Search settings
+Показывать трек в Discord	Show the track in Discord
+Попробовать ещё раз	Try again
+Попробуем ещё раз через минуту.	We'll try again in a minute.
+Портал разработчика	Developer portal
+Почта или телефон	Email or phone
+Предыдущий / следующий	Previous / next
+Применить сейчас	Apply now
+Приоритет источников	Source priority
+Пробел	Space
+Проверить ключ	Check key
+Проверьте свой ID приложения в разделе «Дополнительно».	Check your application ID under “Advanced”.
+Проверяем код…	Checking the code…
+Проверяем…	Checking…
+Продолжить	Continue
+Простой режим	Simple mode
+Публикуемый ключ	Publishable key
+Разделы настроек	Settings sections
+Размер текста	Text size
+Размытая обложка	Blurred artwork
+Расширения и темы	Extensions & Themes
+Регион аккаунта · {}	Account region · {}
+Регион обзора	Browse region
+Сбросить	Reset
+Светлое	Light
+Светлое, тёмное или как в системе.	Light, dark or same as system.
+Свой ID приложения Discord	Your own Discord application ID
+Своё приложение Discord вместо встроенного.	Your own Discord application instead of the built-in one.
+Свёрнутое боковое меню	Collapsed sidebar
+Сдвиг	Offset
+Сдвиг синхронизации	Sync offset
+Синхронизация	Sync
+Синхронизация, размер и источники текстов.	Sync, size and lyrics sources.
+Скрывать пропетые строки на весь экран	Hide sung lines in full screen
+Скрыта	Hidden
+Слева	Left
+Следовать за текстом	Follow the lyrics
+Сначала сообщество	Community first
+Сохраняем сессию…	Saving the session…
+Сочетания клавиш	Keyboard shortcuts
+Спрашивать перед закрытием окна.	Ask before closing the window.
+Спрашивать, прежде чем заменить или очистить очередь.	Ask before replacing or clearing the queue.
+Статус в Discord	Discord status
+Стиль текста	Lyrics style
+Тексты песен	Lyrics
+Текущая строка держится в центре.	The current line stays centered.
+Текущий трек	Current track
+Тема	Theme
+Тема оформления	Theme
+Темы ставятся и меняются в каталоге расширений и тем.	Themes are installed and switched in the catalog of extensions and themes.
+Только значки разделов слева.	Only section icons on the left.
+Трек виден в вашем профиле, пока играет музыка.	The track shows in your profile while music plays.
+Тёмное	Dark
+У этого текста нет перевода.	These lyrics have no translation.
+У этого текста нет транслитерации.	These lyrics have no romanization.
+Удалить ключ	Remove key
+Фон	Background
+Фон на весь экран	Full-screen background
+Цвет акцента	Accent color
+Цвет акцента в HEX	Accent color in HEX
+Цвет выделения берётся из текущей обложки.	The highlight color comes from the current artwork.
+Цвет темы	Theme color
+Цвета	Colors
+Цвета, акцент и плотность интерфейса.	Colors, accent and interface density.
+Чей каталог показывать в «Обзоре».	Whose catalog to show in “Browse”.
+Что вы слушаете — в вашем профиле Discord.	What you're listening to, in your Discord profile.
+Что открывается после старта приложения.	What opens when the app starts.
+Шестизначный код с доверенного устройства	Six-digit code from a trusted device
+Экран при запуске	Start screen
+Это не ID приложения — используется встроенный.	That's not an application ID; the built-in one is used.
+Язык	Language
+Язык интерфейса	Interface language
+Язык, запуск, подтверждения и сочетания клавиш.	Language, startup, confirmations and keyboard shortcuts.
+звук громкость качество aac lossless поток подготовка фон	sound volume quality aac lossless stream prepare background
+расширения темы тема палитра каталог маркетплейс wave queue cosmic glass звёзды дата релиза артист smart	extensions themes theme palette catalog marketplace wave queue cosmic glass stars release date artist smart
+текст синхронизация сдвиг размер spicy beautiful перевод транслитерация ключ	lyrics sync offset size spicy beautiful translation romanization key
+цвет акцент светлая тёмная меню компакт анимации обложки видео	color accent light dark menu compact animations artwork video
+язык language запуск экран очередь выход мини-плеер поверх окон клавиши сочетания горячие	language язык startup screen queue quit exit mini player on top windows keys keyboard shortcuts hotkeys
+# Radio
+Apple Music не вернул радиостанции для этого региона.	Apple Music returned no radio stations for this region.
+{} · остановлено	{} · stopped
+{} · пауза	{} · paused
+Все радиостанции	All radio stations
+Подключаемся к эфиру…	Tuning in…
+Позиция в песне станции	Position in the station's song
+Поставить радио на паузу	Pause radio
+Слушать станцию	Listen to station
+Станция недоступна	Station unavailable
+# Release date
+{n} г.|{n} г.|{n} л.	{n} yr|{n} yrs
+{n} мес.	{n} mo
+АЛЬБОМ	ALBUM
+Активный акцент	Active accent
+Акцент	Accent
+Белый	White
+Время с выхода	Time since release
+Второстепенный текст	Secondary text
+ГГГГ-ММ-ДД	YYYY-MM-DD
+Голубой	Blue
+ДД-ММ-ГГГГ	DD-MM-YYYY
+Данные	Data
+Дата в полноэкранном Spicy Lyrics	Date in full-screen Spicy Lyrics
+Дата неизвестна	Unknown date
+Зелёный	Green
+Знак «E» для откровенных треков	“E” badge for explicit tracks
+Кнопка обновления	Refresh button
+Красный	Red
+Крупный	Large
+Лейбл	Label
+ММ-ДД-ГГГГ	MM-DD-YYYY
+Мелкий	Small
+Название трека	Track title
+Настройки Beautiful Release Date	Beautiful Release Date settings
+Насыщенность шрифта	Font weight
+Ненормативная лексика	Explicit lyrics
+Нет	None
+Обновить дату и данные трека	Refresh the date and track data
+Обновить дату релиза	Refresh release date
+Обновляем данные трека…	Refreshing track data…
+Очень жирный	Black
+Плавающая капсула	Floating pill
+По умолчанию	Default
+Подсветка годовщины	Highlight anniversaries
+Полужирный	Semibold
+Предпросмотр	Preview
+Разделитель	Separator
+Разделы настроек даты релиза	Release date settings sections
+Размер шрифта	Font size
+Расположение	Layout
+СБОРНИК	COMPILATION
+СИНГЛ	SINGLE
+Стиль	Style
+Тип релиза	Release type
+Тире (-)	Dash (-)
+Точка (•)	Dot (•)
+Формат даты	Date format
+Цвет даты	Date color
+Цвет текста	Text color
+# Search
+В медиатеке нет совпадений. Попробуйте поиск в Apple Music.	No matches in your library. Try searching Apple Music.
+Видеоклип	Music Video
+Выбрать	Select
+Ищем…	Searching…
+Недавние запросы	Recent Searches
+Ничего не найдено	No results
+Перейти	Go to
+Песни, артисты, альбомы	Songs, artists, albums
+Песня	Song
+Плейлист	Playlist
+Поиск музыки	Search music
+Поиск недоступен	Search unavailable
+Показать все · {}	Show all · {}
+Проверьте запрос или попробуйте другие слова.	Check the search or try other words.
+Радиостанция	Radio Station
+Раздел	Section
+Результаты поиска	Search results
+Следующим	Play next
+Убрать из недавних	Remove from recents
+# System media
+Предыдущий	Previous
+Следующий	Next
+# Music videos
+Apple Music не дала превью этого клипа. Полный клип — в Apple Music.	Apple Music gave no preview of this video. The full video is in Apple Music.
+Apple Music не подтвердила паузу. Попробуйте ещё раз.	Apple Music didn't confirm the pause. Try again.
+В Apple Music нет клипа к этой песне.	Apple Music has no video for this song.
+В этой сборке клипы открываются в Apple Music.	In this build, music videos open in Apple Music.
+Ищем клип в Apple Music…	Looking for the video in Apple Music…
+Клип недоступен в вашем регионе Apple Music.	The video isn't available in your Apple Music region.
+Клипы есть только у песен из каталога Apple Music.	Only songs from the Apple Music catalog have videos.
+Не удалось воспроизвести превью клипа.	Couldn't play the video preview.
+Не удалось открыть браузер.	Couldn't open the browser.
+Остановить	Stop
+Открыть в Apple Music	Open in Apple Music
+Подключите Apple Music, чтобы смотреть клипы.	Connect Apple Music to watch music videos.
+Превью клипа из каталога Apple Music. Полный клип — в Apple Music.	A video preview from the Apple Music catalog. The full video is in Apple Music.
+Смотреть клип	Watch Video
+Смотреть превью	Watch preview
+Смотреть превью клипа — {}	Watch video preview — {}
+# Discord
+Слушать в Apple Music	Listen on Apple Music
+# Engine
+Apple Music отклонил вход. Проверьте пароль и код.	Apple Music rejected the sign-in. Check the password and code.
+Готовим библиотеки Native Core…	Preparing Native Core libraries…
+Для встроенного входа требуется amcore-juniper.exe.	In-app sign-in requires amcore-juniper.exe.
+Для этой песни доступен Lossless до 48 кГц.	Lossless up to 48 kHz is available for this song.
+Загружаем Native Core 0.2.0…	Downloading Native Core 0.2.0…
+Не удалось зашифровать папку сессии.	Couldn't encrypt the session folder.
+Проверьте данные и повторите отправку.	Check the details and submit again.
+Проверяем Native Core…	Checking Native Core…
+Проверяем аккаунт…	Checking the account…
+Регион аккаунта недоступен. Подключите каталог и попробуйте снова.	The account region is unavailable. Connect the catalog and try again.
+Ядро вернуло другой кодек. Выберите подходящее качество в настройках.	The core returned a different codec. Choose a suitable quality in Settings.
+# Lyrics services
+Для этой версии трека текст пока не найден.	No lyrics found for this version of the track yet.
+Не удалось связаться с сервисом текстов.	Couldn't reach the lyrics service.
+Неизвестный источник	Unknown source
+Сервис текстов вернул неожиданный ответ.	The lyrics service returned an unexpected response.
+Spicy Lyrics вернул некорректный ответ.	Spicy Lyrics returned an invalid response.
+Spicy Lyrics временно недоступен. Попробуйте позже.	Spicy Lyrics is temporarily unavailable. Try again later.
+Spicy Lyrics отклонил ключ. Проверьте его или добавьте новый.	Spicy Lyrics rejected the key. Check it or add a new one.
+Введите публикуемый ключ с префиксом sl_pk_.	Enter a publishable key starting with sl_pk_.
+Для этого трека нет текста в Spicy Lyrics.	Spicy Lyrics has no lyrics for this track.
+Достигнут лимит Spicy Lyrics. Попробуйте позже.	Spicy Lyrics limit reached. Try again later.
+Ключ Spicy Lyrics не добавлен.	No Spicy Lyrics key added.
+Не удалось получить доступ к защищённому хранилищу Windows.	Couldn't access Windows secure storage.
+Не удалось связаться со Spicy Lyrics.	Couldn't reach Spicy Lyrics.
+Разрешите запросы без Origin для ключа в панели Spicy Lyrics.	Allow requests without Origin for the key in the Spicy Lyrics dashboard.
+У ключа нет доступа к текстам Spicy Lyrics.	The key has no access to Spicy Lyrics lyrics.
+# Model choices
+Не показывать	Don't show
+Оба сервиса (отдельно)	Both services (separately)
+Оба сервиса (сумма)	Both services (sum)
+Оригинальная	Original
+Яндекс Музыка	Yandex Music
+# Radio groups
+Apple Music вернул станцию без идентификатора.	Apple Music returned a station without an ID.
+В ЭФИРЕ	LIVE
+Ваша станция	Your Station
+Недавние станции	Recent Stations
+Прямой эфир	Live
+Радио	Radio
+Радио Apple Music	Apple Music Radio
+Станции	Stations
+Станция Apple Music	Apple Music station
+Это ядро не умеет играть радио: эфир Apple Music идёт в AAC, а в Native Core нет декодера AAC. Обновите ядро или установите кодек AAC.	This core can't play radio: Apple Music broadcasts in AAC, and Native Core has no AAC decoder. Update the core or install an AAC codec.
+# Package UI
+Журнал расширения	Extension log
+Не загрузились:	Failed to load:
+Ничего сверх своих настроек, страницы и стилей.	Nothing beyond its own settings, page and styles.
+Остановлено: {}	Stopped: {}
+Открыть папку расширений	Open extensions folder
+Разрешения	Permissions
+Расширение «{}» выключено. Включите его в Настройки → Расширения.	The “{}” extension is off. Turn it on in Settings → Extensions.
+Расширение остановлено: {}	Extension stopped: {}
+Установлено в папке {}	Installed in the folder {}
