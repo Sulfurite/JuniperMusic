@@ -444,8 +444,8 @@ pub(super) fn Detail() -> Element {
 }
 
 /// The services whose options the app draws in a package's dialog.
-const OPTIONS: [Feature; 4] = [
-    Feature::SpicyLyrics, Feature::ReleaseInfo, Feature::SmartQueue, Feature::ArtistStats,
+const OPTIONS: [Feature; 5] = [
+    Feature::SpicyLyrics, Feature::ReleaseInfo, Feature::SmartQueue, Feature::ArtistStats, Feature::LyricsStage,
 ];
 
 fn has_options(item: Item) -> bool {
@@ -466,6 +466,9 @@ fn FeatureOptions(
     }
     let has = |feature| item.0.manifest.has(feature);
     rsx! {
+        if has(Feature::LyricsStage) {
+            div { class: "group-card", super::preferences::LyricStageOptions {} }
+        }
         if has(Feature::SpicyLyrics) {
             div { class: "group-card", SpicyOptions {} }
         }

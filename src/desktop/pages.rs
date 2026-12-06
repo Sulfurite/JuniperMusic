@@ -1906,7 +1906,8 @@ pub(super) fn LyricsStage() -> Element {
                 }
             }
             if let Some(next) = next {
-                div { class: "lyrics-stage-next", role: "note", "aria-label": "Далее — {next.title}",
+                button { class: "lyrics-stage-next", "aria-label": "Далее — {next.title}. Включить",
+                    onclick: move |_| ui.update(|player| player.next(false)),
                     Cover { art: next.art.clone(), pixels: 96, class: "lyrics-stage-next-art" }
                     div { class: "lyrics-stage-next-copy",
                         span { class: "lyrics-stage-next-label", "Далее" }

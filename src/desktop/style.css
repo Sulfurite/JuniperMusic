@@ -748,6 +748,11 @@ time { font-variant-numeric: tabular-nums; }
     margin-inline-start: 26px; padding: 8px var(--stage-gutter) clamp(18px, 3.4vh, 34px) 0;
 }
 .lyrics-stage[data-artwork="hidden"] .lyrics-stage-next { justify-self: end; margin-inline-start: 0; }
+button.lyrics-stage-next {
+    background: none; border: 0; border-radius: 10px; color: inherit; font: inherit; text-align: start;
+    cursor: pointer; transition: opacity .15s ease;
+}
+button.lyrics-stage-next:hover { opacity: .8; }
 .lyrics-stage-next-art { width: 52px; height: 52px; border-radius: 7px; }
 .lyrics-stage-next-copy { display: flex; flex-direction: column; gap: 1px; min-width: 0; }
 .lyrics-stage-next-copy > * { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
