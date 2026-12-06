@@ -140,6 +140,7 @@ pub(super) fn Glyph(name: &'static str) -> Element {
         "info" => "M12 11v5M21 12a9 9 0 1 1-18 0 9 9 0 0 1 18 0Z",
         // The "i" alone, for a round button that is its own circle.
         "about" => "M10.5 10.5H12v7m-2 0h4",
+        "radio" => "M7.8 7.8a6 6 0 0 0 0 8.4m8.4-8.4a6 6 0 0 1 0 8.4M5 5a10 10 0 0 0 0 14m14-14a10 10 0 0 1 0 14M13.5 12a1.5 1.5 0 1 1-3 0 1.5 1.5 0 0 1 3 0Z",
         _ => "",
     };
     // Dots are filled circles: Vello draws no round caps on a zero-length stroke.
@@ -817,6 +818,9 @@ pub(super) fn activation_key(event: &KeyboardEvent) -> bool {
 #[component]
 pub(super) fn CollectionMenu(item: Collection) -> Element {
     let ui = use_context::<Ui>();
+    if let Some(station) = crate::radio::Station::from_collection(&item) {
+        return rsx! { super::radio::StationMenu { station } };
+    }
     let player = ui.player.peek();
     let opens = if item.kind.ends_with("artists") {
         "Открыть артиста"
@@ -920,7 +924,7 @@ pub(super) fn Transport() -> Element {
     rsx! {
         header { class: "titlebar", onmousedown: title_drag,
             if mini && player.mini_expanded {
-                Cover { art: player.settings.queue.current.as_ref().and_then(|track| track.art.clone()), pixels: 720, class: "mini-backdrop" }
+                Cover { art: player.radio.as_ref().map_or_else(|| player.settings.queue.current.as_ref().and_then(|track| track.art.clone()), |station| station.art.clone()), pixels: 720, class: "mini-backdrop" }
             }
             if !cfg!(feature = "blitz-ui") {
                 WindowDrag { class: "titlebar-drag" }
@@ -1083,8 +1087,9 @@ pub(super) fn PlayerControls() -> Element {
     let repeat = player.settings.repeat;
     let running = player.playback_running();
     let available = player.playable();
-    let current = player.settings.queue.current.is_some();
-    let next = !player.settings.queue.upcoming.is_empty()
+    let radio = player.radio.is_some();
+    let current = player.settings.queue.current.is_some() && !radio;
+    let next = (!radio && !player.settings.queue.upcoming.is_empty())
         || (current
             && (repeat == Repeat::All
                 || player.settings.extensions.wave_mode != crate::model::WaveMode::Off));
@@ -1105,7 +1110,7 @@ pub(super) fn PlayerControls() -> Element {
         div { class: "player-controls",
             IconButton { class: "secondary-transport", icon: "shuffle", label: "Перемешать", active: player.settings.shuffle, action: move |_| ui.update(Player::toggle_shuffle) }
             IconButton { icon: "previous", label: "Предыдущий трек", disabled: !available || !current, action: move |_| ui.transport(Player::previous) }
-            IconButton { class: "play-button", icon: play_icon, label: play_label, busy: buffering, disabled: !available || (!current && !next), action: move |_| ui.transport(Player::toggle) }
+            IconButton { class: "play-button", icon: play_icon, label: play_label, busy: buffering, disabled: !available || (!current && !next && !radio), action: move |_| ui.transport(Player::toggle) }
             IconButton { icon: "next", label: "Следующий трек", disabled: !available || !next, action: move |_| ui.transport(|p| p.next(false)) }
             IconButton { class: "secondary-transport", icon: repeat_icon, label: "Повтор", active: repeat != Repeat::Off, action: move |_| ui.settings(|s| s.repeat = s.repeat.toggle()) }
         }
@@ -1312,6 +1317,9 @@ fn NowPlaying() -> Element {
     let _ = ui.playback.read();
     let player = ui.player.peek();
     let window = shell::use_window();
+    if let Some(station) = player.radio.clone() {
+        return rsx! { super::radio::StationNowPlaying { station } };
+    }
     let mini = player.settings.mini;
     let track = player.settings.queue.current.clone();
     let title = track

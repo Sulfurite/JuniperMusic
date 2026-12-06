@@ -11,6 +11,7 @@ mod preferences;
 pub(crate) mod release_date;
 #[cfg(all(test, feature = "blitz-ui", windows))]
 mod qa;
+mod radio;
 mod search;
 mod shell;
 mod system_media;
@@ -511,6 +512,7 @@ fn Sidebar() -> Element {
                     }
                     NavButton { view: View::ForYou, icon: "home", selected: player.view == View::ForYou }
                     NavButton { view: View::Browse, icon: "browse", selected: player.view == View::Browse }
+                    radio::RadioNav {}
                 }
                 div { class: "nav-group",
                     div { class: "rail-library", "data-current": active_tab.is_some().to_string(),

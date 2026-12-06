@@ -230,6 +230,8 @@ pub(super) struct Player {
     pub(super) pending_collection: Option<CollectionAction>,
     /// Third-party extensions and themes.
     pub(super) plugins: super::plugins::Host,
+    /// The station on air; `None` while songs from the queue play.
+    pub(super) radio: Option<crate::radio::Station>,
 }
 
 impl Player {
@@ -294,6 +296,7 @@ impl Player {
             page_query: None,
             collection_request: 0,
             pending_collection: None,
+            radio: None,
             cover_tone: None,
             tone_requested: None,
             plugins: Default::default(),
@@ -305,12 +308,10 @@ impl Player {
 
     /// Requests the current artwork's colour once per artwork.
     pub(super) fn refresh_cover_tone(&mut self) {
-        let template = self
-            .settings
-            .queue
-            .current
-            .as_ref()
-            .and_then(|track| track.art.clone());
+        let template = match &self.radio {
+            Some(station) => station.art.clone(),
+            None => self.settings.queue.current.as_ref().and_then(|track| track.art.clone()),
+        };
         if template == self.tone_requested {
             return;
         }
@@ -336,6 +337,7 @@ impl Player {
             View::Favorites => Some(ViewQuery::Favorites(
                 self.settings.favorites_playlist.clone(),
             )),
+            View::Collection if self.on_radio_page() => Some(ViewQuery::Radio),
             View::Collection => self
                 .collection
                 .clone()
@@ -458,7 +460,7 @@ impl Player {
             }
             Event::Storefronts(Err(error)) => self.stores_error = Some(error),
             Event::Playback(generation, state) if generation == self.generation => {
-                if state.status == Playback::Playing && self.logged_playback != Some(generation) {
+                if state.status == Playback::Playing && self.logged_playback != Some(generation) && self.radio.is_none() {
                     self.settings.queue.log_playback();
                     self.logged_playback = Some(generation);
                     self.changed();
@@ -470,7 +472,7 @@ impl Player {
                 {
                     self.seek_to(position);
                 }
-                if self.end_gate.consume(generation, self.state.status) {
+                if self.end_gate.consume(generation, self.state.status) && self.radio.is_none() {
                     self.next(true);
                 }
             }
@@ -640,6 +642,7 @@ impl Player {
             motion_wide: None,
             preview_url: None,
             url: None,
+            live: false,
         });
     }
 
@@ -888,6 +891,7 @@ impl Player {
 
     fn launch_at(&mut self, track: Track, position: u64) {
         self.youtube.stop();
+        self.radio = None;
         self.pending_collection = None;
         self.deferred_lyric_seek = None;
         self.wave_pending = false;
@@ -935,7 +939,9 @@ impl Player {
                 self.send(Command::Toggle)
             }
             _ => {
-                if let Some(track) = self.settings.queue.current.clone() {
+                if let Some(station) = self.radio.clone() {
+                    self.play_station(station);
+                } else if let Some(track) = self.settings.queue.current.clone() {
                     self.launch(track);
                 } else {
                     self.next(false);
@@ -1021,6 +1027,7 @@ impl Player {
 
     pub(super) fn previous(&mut self) {
         if self.playable()
+            && self.radio.is_none()
             && let Some(track) = self.settings.queue.previous()
         {
             self.launch(track);
@@ -1331,8 +1338,9 @@ impl Player {
 
     pub(super) fn update_presence(&self) {
         let Some(engine) = &self.engine else { return };
+        let station = self.radio.as_ref().map(crate::radio::Station::as_track);
         let song = (self.state.status == Playback::Playing)
-            .then_some(self.settings.queue.current.as_ref())
+            .then_some(station.as_ref().or(self.settings.queue.current.as_ref()))
             .flatten();
         let playback_ms = song.and_then(|_| {
             let duration = self.duration();

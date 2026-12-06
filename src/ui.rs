@@ -481,6 +481,7 @@ impl Juniper {
             motion_wide: None,
             preview_url: None,
             url: None,
+            live: false,
         });
     }
 
@@ -2157,6 +2158,7 @@ impl Juniper {
                                     motion_wide: None,
                                     preview_url: None,
                                     url: None,
+                                    live: false,
                                 });
                             }
                         } else {

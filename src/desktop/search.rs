@@ -137,10 +137,12 @@ enum Kind {
     Album,
     Playlist,
     Video,
+    Station,
 }
 
 impl Kind {
-    const ALL: [Self; 5] = [Self::Song, Self::Artist, Self::Album, Self::Playlist, Self::Video];
+    const ALL: [Self; 6] =
+        [Self::Song, Self::Artist, Self::Album, Self::Playlist, Self::Video, Self::Station];
 
     fn title(self) -> &'static str {
         match self {
@@ -149,6 +151,7 @@ impl Kind {
             Self::Album => "Альбомы",
             Self::Playlist => "Плейлисты",
             Self::Video => "Видеоклипы",
+            Self::Station => crate::radio::SEARCH_GROUP,
         }
     }
 
@@ -159,6 +162,7 @@ impl Kind {
             Self::Album => "Альбом",
             Self::Playlist => "Плейлист",
             Self::Video => "Видеоклип",
+            Self::Station => "Радиостанция",
         }
     }
 
@@ -172,6 +176,7 @@ impl Kind {
 enum Quick {
     Page(View),
     Library,
+    Radio,
     Toggle(bool),
     Next,
 }
@@ -181,6 +186,7 @@ impl Quick {
         let mut list = vec![
             Self::Page(View::ForYou),
             Self::Page(View::Browse),
+            Self::Radio,
             Self::Library,
             Self::Page(View::Favorites),
             Self::Page(View::Recent),
@@ -198,6 +204,7 @@ impl Quick {
         match self {
             Self::Page(view) => view.title(),
             Self::Library => View::Library.title(),
+            Self::Radio => "Радио",
             Self::Toggle(true) => "Пауза",
             Self::Toggle(false) => "Воспроизвести",
             Self::Next => "Следующий трек",
@@ -213,6 +220,7 @@ impl Quick {
             Self::Page(View::Queue) => "queue",
             Self::Page(_) => "settings",
             Self::Library => "library",
+            Self::Radio => "radio",
             Self::Toggle(true) => "pause",
             Self::Toggle(false) => "play",
             Self::Next => "next",
@@ -237,6 +245,7 @@ impl Entry {
                 Some("artists") => Kind::Artist,
                 Some("albums") => Kind::Album,
                 Some("playlists") => Kind::Playlist,
+                Some("stations") => Kind::Station,
                 _ => Kind::Video,
             }),
             _ => None,
@@ -254,6 +263,11 @@ impl Entry {
     fn subtitle(&self) -> String {
         let parts = match self {
             Self::Track(track) => [track.artist.as_str(), track.album.as_str()],
+            Self::Collection(item) if item.kind == crate::radio::KIND => {
+                return crate::radio::Station::from_collection(item)
+                    .map(|station| format!("{} · {}", station.badge(), station.subtitle()))
+                    .unwrap_or_default();
+            }
             Self::Collection(item) if item.artist.is_empty() => [item.genre.as_str(), &item.year],
             Self::Collection(item) => [item.artist.as_str(), &item.year],
             _ => return String::new(),
@@ -381,6 +395,11 @@ fn activate(ui: Ui, entry: &Entry, next: bool) {
         ui.settings(|settings| remember(&mut settings.recent_searches, &term));
     }
     match entry {
+        Entry::Collection(item) if item.kind == crate::radio::KIND => {
+            if let Some(station) = crate::radio::Station::from_collection(item) {
+                ui.update(|player| player.play_station(station));
+            }
+        }
         Entry::Track(track) if next => {
             ui.update(|player| player.track_action(track, TrackAction::Next));
             return;
@@ -403,6 +422,7 @@ fn activate(ui: Ui, entry: &Entry, next: bool) {
         Entry::Quick(Quick::Library) => {
             ui.update(|player| player.select_library_tab(LibraryTab::Songs));
         }
+        Entry::Quick(Quick::Radio) => ui.update(Player::open_radio),
         Entry::Quick(Quick::Toggle(_)) => ui.transport(Player::toggle),
         Entry::Quick(Quick::Next) => ui.transport(|player| player.next(false)),
     }
@@ -744,7 +764,8 @@ fn Row(
         Entry::Collection(item) => {
             let item = item.as_ref().clone();
             let play = item.clone();
-            let playable = top && supports_collection_play(&item) && ui.player.peek().playable();
+            let station = crate::radio::Station::from_collection(&item);
+            let playable = top && (supports_collection_play(&item) || station.is_some()) && ui.player.peek().playable();
             row(
                 rsx! { Hit { entry: entry.clone(), top } },
                 rsx! {
@@ -753,7 +774,10 @@ fn Row(
                             action: move |_| {
                                 let term = ui.search.peek().term().to_owned();
                                 ui.settings(|settings| remember(&mut settings.recent_searches, &term));
-                                ui.update(|player| player.collection_action(play.clone(), CollectionAction::Play));
+                                match &station {
+                                    Some(station) => ui.update(|player| player.play_station(station.clone())),
+                                    None => ui.update(|player| player.collection_action(play.clone(), CollectionAction::Play)),
+                                }
                                 close(ui);
                             }
                         }
@@ -932,6 +956,20 @@ pub(super) mod tests {
     }
 
     #[test]
+    fn stations_get_their_own_section_and_a_badge() {
+        let station = crate::radio::Station {
+            id: "ra.978194965".into(),
+            store: "us".into(),
+            name: "Apple Music 1".into(),
+            live: true,
+            ..crate::radio::Station::default()
+        };
+        let entry = Entry::Collection(Box::new(station.collection()));
+        assert_eq!(entry.kind(), Some(Kind::Station));
+        assert_eq!(entry.subtitle(), "В ЭФИРЕ · Радио Apple Music");
+    }
+
+    #[test]
     fn empty_query_lists_recents_and_matching_places() {
         let mut player = player();
         player.settings.recent_searches = vec!["jazz".into(), "rock".into()];
@@ -939,7 +977,7 @@ pub(super) mod tests {
         search.show("");
         let all = titles(&search, &player);
         assert_eq!(all[0], ("Недавние запросы", 2));
-        assert_eq!(all[1], ("Перейти", 7));
+        assert_eq!(all[1], ("Перейти", 8));
         search.set_query(View::Settings.title().to_lowercase());
         assert_eq!(titles(&search, &player), [("Перейти", 1)]);
     }

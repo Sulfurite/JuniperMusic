@@ -109,6 +109,11 @@ pub enum Command {
         quality: Quality,
     },
     Warm(Track, Quality),
+    /// Plays an Apple Music radio station through the core's `playRadio`.
+    PlayStation {
+        generation: u64,
+        station: crate::radio::Station,
+    },
     Toggle,
     Seek {
         position: u64,
@@ -258,6 +263,8 @@ struct Active {
     generation: u64,
     id: String,
     quality: Quality,
+    /// A radio station: the core may report any song id, and the stream cannot seek.
+    radio: bool,
 }
 
 struct Resolved {
@@ -266,6 +273,8 @@ struct Resolved {
     quality: Quality,
     result: Result<Track, ApiError>,
     next_id: Option<String>,
+    /// `result` carries a station id for `playRadio` instead of a song.
+    station: bool,
 }
 
 struct StartedAudio {
@@ -564,6 +573,7 @@ impl Actor {
                                 quality,
                                 result,
                                 next_id,
+                                station: false,
                             });
                         }));
                     } else {
@@ -573,10 +583,37 @@ impl Actor {
                             quality,
                             result: Ok(track),
                             next_id,
+                            station: false,
                         });
                     }
                 } else {
                     self.failed(generation, ApiError::Region.message());
+                }
+            }
+            Command::PlayStation {
+                generation,
+                station,
+            } => {
+                abort(&mut self.resolve);
+                self.queued_audio = None;
+                self.pause_after_start = false;
+                self.requested = Some(generation);
+                self.active = None;
+                self.state = State::default();
+                match radio_request(self.hello.as_ref(), &station) {
+                    Ok(_) => self.start_play(Resolved {
+                        generation,
+                        position: 0,
+                        quality: Quality::Aac,
+                        result: Ok(Track {
+                            id: station.id,
+                            store: station.store,
+                            ..Track::default()
+                        }),
+                        next_id: None,
+                        station: true,
+                    }),
+                    Err(message) => self.failed(generation, message),
                 }
             }
             Command::Prewarm(enabled) => {
@@ -627,6 +664,9 @@ impl Actor {
                 }
             }
             Command::Seek { position, quality } => {
+                if self.active.as_ref().is_some_and(|active| active.radio) {
+                    return;
+                }
                 if !self.supports(quality) {
                     self.events
                         .send(Event::Notice(CoreError::Unsupported.message()));
@@ -974,10 +1014,15 @@ impl Actor {
                 return;
             }
         };
-        let mut params = json!({ "trackId": track.id, "position": play.position, "quality": play.quality.wire() });
-        if let Some(next) = play.next_id {
-            params["nextTrackId"] = json!(next);
-        }
+        let (method, params) = if play.station {
+            ("playRadio", crate::radio::play_params(&track.id))
+        } else {
+            let mut params = json!({ "trackId": track.id, "position": play.position, "quality": play.quality.wire() });
+            if let Some(next) = play.next_id {
+                params["nextTrackId"] = json!(next);
+            }
+            ("play", params)
+        };
         let Some(core) = &self.core else {
             self.failed(play.generation, CoreError::Pipe.message());
             return;
@@ -987,9 +1032,10 @@ impl Actor {
             generation: play.generation,
             id: track.id,
             quality: play.quality,
+            radio: play.station,
         };
         self.starting_audio = Some(tokio::spawn(async move {
-            let result = rpc.call("play", Some(params)).await;
+            let result = rpc.call(method, Some(params)).await;
             StartedAudio { playback, result }
         }));
     }
@@ -1046,8 +1092,8 @@ impl Actor {
             return;
         }
         match core.rpc.call::<State>("state", None).await {
-            Ok(state) if state.track_id == active.id => {
-                if state.format.as_ref().is_some_and(|f| {
+            Ok(state) if active.radio || state.track_id == active.id => {
+                if !active.radio && state.format.as_ref().is_some_and(|f| {
                     !f.codec.is_empty()
                         && f.codec
                             != if active.quality == Quality::Aac {
@@ -1185,8 +1231,73 @@ impl Actor {
     }
 }
 
+/// The `playRadio` parameters for `station`, or why the connected core cannot play it.
+fn radio_request(
+    hello: Option<&Hello>,
+    station: &crate::radio::Station,
+) -> Result<Value, &'static str> {
+    let Some(hello) = hello else {
+        return Err(CoreError::Pipe.message());
+    };
+    if !hello.live_radio {
+        return Err(crate::radio::UNSUPPORTED);
+    }
+    if !station.playable() {
+        return Err(crate::radio::INVALID);
+    }
+    Ok(crate::radio::play_params(&station.id))
+}
+
 fn abort<T>(task: &mut Option<JoinHandle<T>>) {
     if let Some(task) = task.take() {
         task.abort();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::radio::Station;
+
+    fn hello(live_radio: bool) -> Hello {
+        serde_json::from_value(json!({
+            "protocol": 1, "version": "0.2.0", "formats": ["alac", "aac"], "liveRadio": live_radio,
+        }))
+        .unwrap()
+    }
+
+    #[test]
+    fn play_station_sends_the_station_id_to_play_radio() {
+        let station = Station {
+            id: "ra.978194965".into(),
+            name: "Apple Music 1".into(),
+            live: true,
+            ..Station::default()
+        };
+        assert_eq!(
+            radio_request(Some(&hello(true)), &station),
+            Ok(json!({ "stationId": "ra.978194965" }))
+        );
+    }
+
+    #[test]
+    fn play_station_explains_a_core_without_live_radio() {
+        let station = Station {
+            id: "ra.978194965".into(),
+            ..Station::default()
+        };
+        assert_eq!(
+            radio_request(Some(&hello(false)), &station),
+            Err(crate::radio::UNSUPPORTED)
+        );
+        assert_eq!(radio_request(None, &station), Err(CoreError::Pipe.message()));
+        let broken = Station {
+            id: "ra.1/x".into(),
+            ..Station::default()
+        };
+        assert_eq!(
+            radio_request(Some(&hello(true)), &broken),
+            Err(crate::radio::INVALID)
+        );
     }
 }

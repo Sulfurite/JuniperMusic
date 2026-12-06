@@ -98,6 +98,9 @@ pub struct Collection {
     #[serde(default)]
     pub preview_url: Option<String>,
     pub url: Option<String>,
+    /// A live radio broadcast (only on `stations`).
+    #[serde(default)]
+    pub live: bool,
 }
 
 /// What an Apple Music favorite refers to: the `ids[…]` type of `/v1/me/favorites`.
@@ -266,6 +269,7 @@ pub enum ViewQuery {
     Favorites(String),
     Collection(Box<Collection>),
     ArtistSection(Box<Collection>, ArtistSection),
+    Radio,
 }
 
 impl ViewQuery {
@@ -278,6 +282,7 @@ impl ViewQuery {
             Self::LibraryArtists => serde_json::json!(["library-artists", 2]),
             Self::ForYou => serde_json::json!(["home", 2]),
             Self::Recent => serde_json::json!(["recent"]),
+            Self::Radio => serde_json::json!(["radio", 1]),
             Self::Favorites(playlist) => serde_json::json!(["favorites", playlist]),
             Self::Collection(item) if item.kind == "artist-of-song" => {
                 serde_json::json!(["song-artists", item.store, item.id, item.name])
@@ -344,6 +349,8 @@ struct Attributes {
     play_count: Option<u32>,
     date_added: Option<String>,
     previews: Vec<VideoPreview>,
+    is_live: bool,
+    station_provider_name: String,
 }
 
 #[derive(Default, Deserialize)]
@@ -378,6 +385,7 @@ impl MotionAsset {
 struct EditorialNotes {
     standard: Option<String>,
     short: Option<String>,
+    tagline: Option<String>,
 }
 
 impl EditorialNotes {
@@ -389,6 +397,7 @@ impl EditorialNotes {
     fn summary(&self) -> Option<String> {
         self.short.as_deref().and_then(clean_editorial_text)
             .or_else(|| self.standard.as_deref().and_then(clean_editorial_text))
+            .or_else(|| self.tagline.as_deref().and_then(clean_editorial_text))
             .map(|text| text.split_whitespace().collect::<Vec<_>>().join(" "))
     }
 }
@@ -500,7 +509,27 @@ impl Resource {
         })
     }
 
+    fn station(&self, store: &str) -> Option<crate::radio::Station> {
+        let attributes = &self.attributes;
+        if self.kind != crate::radio::KIND || !crate::radio::Station::valid_id(&self.id) || attributes.name.trim().is_empty() {
+            return None;
+        }
+        Some(crate::radio::Station {
+            id: self.id.clone(),
+            store: store.into(),
+            name: attributes.name.clone(),
+            art: attributes.artwork.as_ref().and_then(|artwork| artwork_template(&artwork.url)),
+            notes: attributes.editorial_notes.as_ref().and_then(EditorialNotes::summary),
+            provider: attributes.station_provider_name.trim().to_owned(),
+            live: attributes.is_live,
+            url: attributes.url.as_deref().and_then(public_music_url),
+        })
+    }
+
     fn collection(&self, store: &str) -> Option<Collection> {
+        if self.kind == crate::radio::KIND {
+            return self.station(store).map(|station| station.collection());
+        }
         match self.kind.as_str() {
             "albums" | "artists" | "library-artists" | "playlists" | "library-albums" | "library-playlists"
             | "music-videos" => {}
@@ -570,6 +599,7 @@ impl Resource {
             motion_wide: attributes.editorial_video.as_ref()
                 .and_then(|video| video.motion_artist_fullscreen.as_ref())
                 .and_then(MotionAsset::manifest),
+            live: false,
             preview_url: (self.kind == "music-videos").then(|| {
                 attributes.previews.iter().filter_map(|item| item.url.as_deref()).find_map(video_preview_url)
             }).flatten(),
@@ -615,6 +645,7 @@ fn search_kinds(library: bool) -> &'static [(&'static str, &'static str)] {
             ("albums", "Альбомы"),
             ("playlists", "Плейлисты"),
             ("music-videos", "Видеоклипы"),
+            (crate::radio::KIND, crate::radio::SEARCH_GROUP),
         ]
     }
 }
@@ -832,6 +863,7 @@ impl Catalog {
                 &self.store,
             )],
             ViewQuery::Library => self.library().await?,
+            ViewQuery::Radio => self.radio().await?,
             ViewQuery::LibrarySongs => return self.library_songs().await,
             ViewQuery::LibraryArtists => {
                 let path = ["me", "library", "artists"];
@@ -983,6 +1015,21 @@ impl Catalog {
             self.get(&catalog, &query).await?
         };
         Ok(search_groups(response.results, library, &self.store))
+    }
+
+    /// Live broadcasts, the listener's personal station and recently played stations.
+    async fn radio(&self) -> Result<Vec<Group>, ApiError> {
+        let path = ["catalog", self.store.as_str(), "stations"];
+        let (live, personal, recent) = tokio::join!(
+            self.get::<Envelope>(&path, &[("filter[featured]", "apple-music-live-radio")]),
+            self.get::<Envelope>(&path, &[("filter[identity]", "personal")]),
+            self.get::<Envelope>(&["me", "recent", "radio-stations"], &[("limit", "20")]),
+        );
+        if let (Err(error), Err(_), Err(_)) = (&live, &personal, &recent) {
+            return Err(*error);
+        }
+        let data = |result: Result<Envelope, ApiError>| result.map_or_else(|_| Vec::new(), |page| page.data);
+        Ok(station_groups(data(live), data(personal), data(recent), &self.store))
     }
 
     async fn browse(&self, region: &str) -> Result<Vec<Group>, ApiError> {
@@ -1819,6 +1866,29 @@ fn library_song_page(tracks: Vec<Track>) -> Arc<Page> {
     })
 }
 
+/// Radio page groups; a station appears once, in the first group that lists it.
+fn station_groups(live: Vec<Resource>, personal: Vec<Resource>, recent: Vec<Resource>, store: &str) -> Vec<Group> {
+    let mut seen = std::collections::HashSet::new();
+    [
+        (crate::radio::LIVE_GROUP, live),
+        (crate::radio::PERSONAL_GROUP, personal),
+        (crate::radio::RECENT_GROUP, recent),
+    ]
+    .into_iter()
+    .map(|(title, data)| Group {
+        title: title.into(),
+        tracks: Vec::new(),
+        collections: data
+            .iter()
+            .filter_map(|item| item.station(store))
+            .filter(|station| seen.insert(station.id.clone()))
+            .map(|station| station.collection())
+            .collect(),
+    })
+    .filter(|group| !group.collections.is_empty())
+    .collect()
+}
+
 pub fn http_client() -> Result<Client, ApiError> {
     Client::builder()
         .https_only(true)
@@ -2036,6 +2106,88 @@ mod tests {
         );
     }
 
+    const LIVE_STATIONS: &str = r#"{"data":[
+        {"id":"ra.978194965","type":"stations","href":"/v1/catalog/us/stations/ra.978194965",
+         "attributes":{"name":"Apple Music 1","isLive":true,"mediaKind":"audio","stationProviderName":"Apple Music",
+           "artwork":{"url":"https://is1-ssl.mzstatic.com/image/thumb/Features/v4/am1/{w}x{h}bb.{f}","width":4320,"height":4320},
+           "editorialNotes":{"name":"Apple Music 1","short":"The new music that matters.","tagline":"<b>Live</b> from LA"},
+           "playParams":{"id":"ra.978194965","kind":"radioStation","format":"stream","stationHash":"CgkIBRoFlaS40gMQBA"},
+           "url":"https://music.apple.com/us/station/apple-music-1/ra.978194965"}},
+        {"id":"ra.1498155548","type":"stations",
+         "attributes":{"name":"Apple Music Hits","isLive":true,
+           "editorialNotes":{"tagline":"Songs you know and love."},
+           "url":"https://evil.example/station"}}
+    ]}"#;
+    const PERSONAL_STATION: &str = r#"{"data":[
+        {"id":"ra.u-a7e1c0de","type":"stations",
+         "attributes":{"name":"Станция Ивана","isLive":false,
+           "artwork":{"url":"https://is1-ssl.mzstatic.com/image/thumb/personal/{w}x{h}bb.jpg"},
+           "playParams":{"id":"ra.u-a7e1c0de","kind":"radioStation","format":"tracks"}}}
+    ]}"#;
+    const RECENT_STATIONS: &str = r#"{"data":[
+        {"id":"ra.978194965","type":"stations","attributes":{"name":"Apple Music 1","isLive":true}},
+        {"id":"ra.1/../me","type":"stations","attributes":{"name":"Broken"}},
+        {"id":"ra.555","type":"stations","attributes":{"name":"  "}},
+        {"id":"ra.1460404020","type":"stations","attributes":{"name":"Imagine Dragons Station","isLive":false}},
+        {"id":"pl.1","type":"playlists","attributes":{"name":"Not a station"}}
+    ]}"#;
+
+    #[test]
+    fn radio_page_groups_stations_by_kind_without_duplicates() {
+        let parse = |json: &str| serde_json::from_str::<Envelope>(json).unwrap().data;
+        let groups = station_groups(parse(LIVE_STATIONS), parse(PERSONAL_STATION), parse(RECENT_STATIONS), "us");
+        let titles = groups.iter().map(|group| group.title.as_str()).collect::<Vec<_>>();
+        assert_eq!(titles, [crate::radio::LIVE_GROUP, crate::radio::PERSONAL_GROUP, crate::radio::RECENT_GROUP]);
+
+        let live = &groups[0].collections;
+        assert_eq!(live.len(), 2);
+        let am1 = &live[0];
+        assert_eq!((am1.kind.as_str(), am1.id.as_str(), am1.name.as_str()), ("stations", "ra.978194965", "Apple Music 1"));
+        assert!(am1.live && live[1].live);
+        assert_eq!(am1.store, "us");
+        assert_eq!(am1.artist, "Apple Music");
+        assert_eq!(am1.editorial_summary.as_deref(), Some("The new music that matters."));
+        assert!(am1.art.as_deref().is_some_and(|art| art.contains("{w}x{h}")));
+        assert_eq!(am1.url.as_deref(), Some("https://music.apple.com/us/station/apple-music-1/ra.978194965"));
+        // The tagline is the fallback description; links outside music.apple.com are dropped.
+        assert_eq!(live[1].editorial_summary.as_deref(), Some("Songs you know and love."));
+        assert_eq!(live[1].url, None);
+
+        let personal = crate::radio::Station::from_collection(&groups[1].collections[0]).unwrap();
+        assert_eq!(personal.id, "ra.u-a7e1c0de");
+        assert!(!personal.live);
+        assert_eq!(personal.badge(), "Радио");
+
+        // Apple Music 1 is already listed live; invalid ids, blank names and other kinds are skipped.
+        let recent = groups[2].collections.iter().map(|item| item.id.as_str()).collect::<Vec<_>>();
+        assert_eq!(recent, ["ra.1460404020"]);
+    }
+
+    #[test]
+    fn search_results_keep_stations_as_playable_cards() {
+        let response: Mapped<Envelope> = serde_json::from_str(&format!(
+            r#"{{"results":{{"stations":{LIVE_STATIONS},"albums":{{"data":[]}}}}}}"#
+        ))
+        .unwrap();
+        let data = response.results.into_iter().find(|(kind, _)| kind == "stations").unwrap().1.data;
+        let group = Group::resources(crate::radio::SEARCH_GROUP.into(), data, "us");
+        assert!(group.tracks.is_empty());
+        assert_eq!(group.collections.len(), 2);
+        assert!(group.collections.iter().all(|item| item.kind == crate::radio::KIND && item.live));
+    }
+
+    #[test]
+    fn cached_pages_without_the_live_flag_still_load() {
+        let page: Page = serde_json::from_str(
+            r#"{"groups":[{"title":"Альбомы","tracks":[],"collections":[{"id":"1","kind":"albums","name":"A",
+            "artist":"B","store":"us","art":null,"genre":"","year":"","explicit":false,"artist_id":null,
+            "release_date":"","copyright":"","wide_art":false,"biography":null,"origin":null,
+            "born_or_formed":null,"motion_square":null,"motion_tall":null,"url":null}]}],"collection":null}"#,
+        )
+        .unwrap();
+        assert!(!page.groups[0].collections[0].live);
+    }
+
     #[tokio::test]
     #[ignore = "requires a connected Apple Music account"]
     async fn live_catalog() {
@@ -2144,7 +2296,7 @@ mod tests {
                 year: String::new(), explicit: false, artist_id: None, artist_credits: Vec::new(), release_date: String::new(),
                 copyright: String::new(), track_count: None, editorial_summary: None, wide_art: false,
                 portrait_art: None, biography: None, origin: None, born_or_formed: None, url: None,
-                motion_square: None, motion_tall: None, motion_wide: None, preview_url: None,
+                motion_square: None, motion_tall: None, motion_wide: None, preview_url: None, live: false,
             };
             let artist_from_song = catalog.page(ViewQuery::Collection(Box::new(from_song))).await?;
             assert!(artist_from_song.collection.as_ref().is_some_and(|entry|

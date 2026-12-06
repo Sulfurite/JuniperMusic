@@ -60,7 +60,7 @@ pub(super) fn apply(player: &mut Player, command: MediaCommand) {
         MediaCommand::Previous => player.previous(),
         MediaCommand::Stop => player.send(Command::Stop(player.generation)),
         MediaCommand::Seek(position) => {
-            if player.settings.queue.current.is_some() && player.duration() > 0 {
+            if player.settings.queue.current.is_some() && player.radio.is_none() && player.duration() > 0 {
                 player.seek_to(position);
             }
         }
@@ -134,9 +134,12 @@ impl NowPlaying {
     /// The same state the transport buttons in the window show.
     fn of(player: &Player) -> Self {
         let available = player.playable();
-        let track = player.settings.queue.current.as_ref();
-        let current = track.is_some();
-        let next = !player.settings.queue.upcoming.is_empty()
+        // A station on air replaces the song, as in the title bar.
+        let station = player.radio.as_ref().map(crate::radio::Station::as_track);
+        let radio = station.is_some();
+        let track = station.as_ref().or(player.settings.queue.current.as_ref());
+        let current = track.is_some() && !radio;
+        let next = (!radio && !player.settings.queue.upcoming.is_empty())
             || (current
                 && (player.settings.repeat == Repeat::All
                     || player.settings.extensions.wave_mode != WaveMode::Off));
@@ -156,10 +159,10 @@ impl NowPlaying {
                 .and_then(|template| crate::catalog::artwork_url(template, 600))
                 .filter(|url| url.scheme() == "https")
                 .map(String::from),
-            duration: player.duration(),
+            duration: if radio { 0 } else { player.duration() },
             status,
             can_previous: available && current,
-            can_toggle: available && (current || next),
+            can_toggle: available && (current || next || radio),
             can_next: available && next,
         }
     }

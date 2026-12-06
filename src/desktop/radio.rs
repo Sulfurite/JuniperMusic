@@ -1,0 +1,542 @@
+//! Radio: the station page, station cards and the now-playing view of a station.
+//!
+//! Stations reuse the catalog card classes (`card-tile`, `music-card`, `featured-grid`,
+//! `cards`) and the title bar's `now` layout; only the badges are radio-specific.
+
+use super::{
+    Ui,
+    controls::{Glyph, IconButton, Slider},
+    media::Cover,
+    player::{Player, View},
+    time_text,
+};
+use crate::{
+    catalog::{Collection, Page},
+    engine::{Command, Connection},
+    model::{Playback, State},
+    radio::{self, Station},
+};
+use dioxus::prelude::*;
+use std::{sync::Arc, time::Instant};
+
+impl Player {
+    /// Tunes in to `station`; the queue stays as it is and resumes with the next song played.
+    pub(super) fn play_station(&mut self, station: Station) {
+        if !self.playable() {
+            self.notice("Подключите Apple Music в настройках.");
+            return;
+        }
+        if !self.radio_supported() {
+            self.notice(radio::UNSUPPORTED);
+            return;
+        }
+        if !station.playable() {
+            self.notice(radio::INVALID);
+            return;
+        }
+        self.youtube.stop();
+        self.pending_collection = None;
+        self.wave_pending = false;
+        self.generation += 1;
+        self.state = State {
+            status: Playback::Buffering,
+            ..State::default()
+        };
+        self.seek = None;
+        self.synced = Instant::now();
+        self.radio = Some(station.clone());
+        self.refresh_cover_tone();
+        self.send(Command::PlayStation {
+            generation: self.generation,
+            station,
+        });
+    }
+
+    /// The core reports AAC (and with it `liveRadio`) once it is connected.
+    pub(super) fn radio_supported(&self) -> bool {
+        !matches!(self.connection, Connection::Ready { aac: false, .. })
+    }
+
+    /// Opens the radio page. It is a reserved collection, so history and the page cache
+    /// treat it like any other page without a dedicated `View`.
+    pub(super) fn open_radio(&mut self) {
+        self.open_collection(page_collection());
+    }
+
+    pub(super) fn on_radio_page(&self) -> bool {
+        self.view == View::Collection && self.collection.as_ref().is_some_and(is_page)
+    }
+
+    fn on_air(&self, station: &Station) -> bool {
+        self.radio.as_ref().is_some_and(|current| current.id == station.id)
+            && !matches!(self.state.status, Playback::Idle | Playback::Ended | Playback::Error)
+    }
+}
+
+/// `Collection::kind` of the radio page.
+const PAGE_KIND: &str = "radio";
+const TITLE: &str = "Радио";
+
+fn page_collection() -> Collection {
+    Collection {
+        id: PAGE_KIND.into(),
+        kind: PAGE_KIND.into(),
+        name: TITLE.into(),
+        ..Station::default().collection()
+    }
+}
+
+fn is_page(item: &Collection) -> bool {
+    item.kind == PAGE_KIND && item.id == PAGE_KIND
+}
+
+/// The «Радио» sidebar entry, styled like the other navigation buttons.
+#[component]
+pub(super) fn RadioNav() -> Element {
+    let ui = use_context::<Ui>();
+    let _ = ui.structure.read();
+    let selected = ui.player.peek().on_radio_page();
+    rsx! {
+        button {
+            class: "nav-item",
+            title: TITLE,
+            "aria-label": TITLE,
+            "aria-current": if selected { "page" } else { "false" },
+            onclick: move |_| ui.update(Player::open_radio),
+            Glyph { name: "radio" }
+            span { "{TITLE}" }
+        }
+    }
+}
+
+/// A station's context menu: stations are played, never opened.
+#[component]
+pub(super) fn StationMenu(station: Station) -> Element {
+    let ui = use_context::<Ui>();
+    let player = ui.player.peek();
+    let can_play = player.playable() && player.radio_supported() && station.playable();
+    rsx! {
+        if can_play {
+            button { onclick: move |_| ui.update(|p| p.play_station(station.clone())), "Слушать станцию" }
+            hr {}
+        }
+        button { onclick: move |_| ui.update(Player::open_radio), "Все радиостанции" }
+    }
+}
+
+/// The radio page as the engine delivered it; compared by identity like other pages.
+#[derive(Clone)]
+pub(super) struct RadioData(pub Arc<Page>);
+
+impl PartialEq for RadioData {
+    fn eq(&self, other: &Self) -> bool {
+        Arc::ptr_eq(&self.0, &other.0)
+    }
+}
+
+#[component]
+pub(super) fn RadioPage(page: RadioData) -> Element {
+    let ui = use_context::<Ui>();
+    let _ = ui.structure.read();
+    let player = ui.player.peek();
+    let supported = player.radio_supported();
+    let stations = |title: &str| -> Vec<Station> {
+        page.0
+            .groups
+            .iter()
+            .filter(|group| group.title == title)
+            .flat_map(|group| &group.collections)
+            .filter_map(Station::from_collection)
+            .collect()
+    };
+    let live = stations(radio::LIVE_GROUP);
+    let shelves = [radio::PERSONAL_GROUP, radio::RECENT_GROUP]
+        .into_iter()
+        .map(|title| (title, stations(title)))
+        .filter(|(_, stations)| !stations.is_empty())
+        .collect::<Vec<_>>();
+    let empty = live.is_empty() && shelves.is_empty();
+    rsx! {
+        h1 { "{TITLE}" }
+        if !supported {
+            div { class: "radio-note", role: "status",
+                Glyph { name: "info" }
+                p { "{radio::UNSUPPORTED}" }
+            }
+        }
+        if empty {
+            p { class: "empty", "Apple Music не вернул радиостанции для этого региона." }
+        }
+        if !live.is_empty() {
+            section { class: "shelf radio-live",
+                h2 { "{radio::LIVE_GROUP}" }
+                div { class: "featured-grid",
+                    for station in live {
+                        StationCard { key: "{station.id}", station, featured: true }
+                    }
+                }
+            }
+        }
+        for (title, stations) in shelves {
+            section { key: "{title}", class: "shelf",
+                h2 { "{title}" }
+                div { class: "cards",
+                    for station in stations {
+                        StationCard { key: "{station.id}", station }
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// A station card: a click tunes in (or pauses the station already on air).
+#[component]
+pub(super) fn StationCard(station: Station, #[props(default)] featured: bool) -> Element {
+    let ui = use_context::<Ui>();
+    let _ = ui.playback.read();
+    let player = ui.player.peek();
+    let on_air = player.on_air(&station);
+    let can_play = player.playable() && player.radio_supported() && station.playable();
+    let subtitle = station.subtitle();
+    let editorial = station.notes.clone().filter(|_| featured);
+    let (icon, label) = if on_air && player.playback_running() {
+        ("pause", "Поставить радио на паузу")
+    } else {
+        ("play", "Слушать станцию")
+    };
+    let listen = station.clone();
+    let tune = station.clone();
+    let act = move |station: Station| {
+        let playing = ui.player.peek().on_air(&station);
+        if playing {
+            ui.transport(Player::toggle);
+        } else {
+            ui.update(|p| p.play_station(station));
+        }
+    };
+    rsx! {
+        article { class: "card-tile station-card", class: if featured { "featured" },
+            "data-live": station.live.to_string(), "data-on-air": on_air.to_string(),
+            button { class: "music-card", title: "{station.name}",
+                onclick: move |_| act(listen.clone()),
+                Cover { art: station.art.clone(), pixels: if featured { 720 } else { 400 }, eager: featured }
+                span { class: "station-badge", "{station.badge()}" }
+                span { class: "card-copy",
+                    strong { title: "{station.name}", "{station.name}" }
+                    if let Some(notes) = editorial {
+                        span { class: "card-editorial", title: "{notes}", "{notes}" }
+                    } else {
+                        span { title: "{subtitle}", "{subtitle}" }
+                    }
+                }
+            }
+            if can_play {
+                IconButton { class: "card-play", icon, label, action: move |_| act(tune.clone()) }
+            }
+        }
+    }
+}
+
+/// The title bar's now-playing block while a station is on air.
+#[component]
+pub(super) fn StationNowPlaying(station: Station) -> Element {
+    let ui = use_context::<Ui>();
+    let _ = ui.playback.read();
+    let player = ui.player.peek();
+    let mini = player.settings.mini;
+    let line = match player.state.status {
+        Playback::Buffering => "Подключаемся к эфиру…".to_owned(),
+        Playback::Paused => format!("{} · пауза", station.subtitle()),
+        Playback::Error => "Станция недоступна".to_owned(),
+        Playback::Idle | Playback::Ended => format!("{} · остановлено", station.subtitle()),
+        Playback::Playing => station.subtitle(),
+    };
+    // A live broadcast has no length; song-sequence stations may report the current song's.
+    let duration = if station.live { 0 } else { player.state.duration };
+    let position = player.position().min(duration);
+    rsx! {
+        div { class: "now station-now", "data-live": station.live.to_string(),
+            Cover { art: station.art.clone(), pixels: 128, class: "now-art" }
+            div { class: "now-meta",
+                div { class: "now-heading",
+                    span { class: "now-badge", "data-live": station.live.to_string(), "{station.badge()}" }
+                    strong { class: "now-title", title: "{station.name}", "{station.name}" }
+                }
+                div { class: "now-subtitle",
+                    span { title: "{line}", "{line}" }
+                }
+            }
+            if duration > 0 && !mini {
+                div { class: "now-progress",
+                    div { class: "now-times", "aria-hidden": "true",
+                        time { "{time_text(position)}" }
+                        time { "{time_text(duration)}" }
+                    }
+                    Slider {
+                        min: 0.0, max: duration as f64, step: 100.0, value: position as f64,
+                        disabled: true, label: "Позиция в песне станции",
+                        change: move |_| {},
+                    }
+                }
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{
+        catalog::Group,
+        engine::Event,
+        model::{Settings, Track},
+    };
+    use std::path::PathBuf;
+
+    fn station(id: &str, name: &str, live: bool) -> Station {
+        Station {
+            id: id.into(),
+            store: "us".into(),
+            name: name.into(),
+            art: Some("https://is1-ssl.mzstatic.com/image/thumb/radio/{w}x{h}bb.jpg".into()),
+            notes: live.then(|| "Новая музыка, которая важна.".into()),
+            provider: String::new(),
+            live,
+            url: None,
+        }
+    }
+
+    fn ready(aac: bool) -> Player {
+        let mut player = Player::from_settings(Settings::default(), PathBuf::new(), None);
+        player.connection = Connection::Ready {
+            store: Some("us".into()),
+            aac,
+            embedded_auth: false,
+            catalog_error: None,
+        };
+        player
+    }
+
+    #[test]
+    fn a_station_takes_over_playback_until_a_song_is_played() {
+        let mut player = ready(true);
+        let song = Track {
+            id: "1".into(),
+            title: "Song".into(),
+            duration: 200_000,
+            ..Track::default()
+        };
+        player.settings.queue.start(song.clone());
+        player.settings.queue.upcoming.push(Track {
+            id: "2".into(),
+            ..Track::default()
+        });
+        player.play_station(station("ra.978194965", "Apple Music 1", true));
+        assert_eq!(player.radio.as_ref().map(|s| s.id.as_str()), Some("ra.978194965"));
+        assert_eq!(player.state.status, Playback::Buffering);
+        let generation = player.generation;
+
+        // Previous has no meaning on air; the broadcast's end does not advance the queue.
+        player.previous();
+        player.receive(Event::Playback(
+            generation,
+            State {
+                status: Playback::Ended,
+                ..State::default()
+            },
+        ));
+        assert_eq!(player.generation, generation);
+        assert_eq!(player.settings.queue.upcoming.len(), 1);
+        assert!(player.radio.is_some());
+        // Radio is not counted as a played song.
+        assert!(player.settings.queue.recent().next().is_none());
+
+        // Starting a song or the queue (next, an album, a playlist) leaves the radio.
+        player.next(false);
+        assert!(player.radio.is_none());
+        assert_eq!(player.settings.queue.current.as_ref().map(|t| t.id.as_str()), Some("2"));
+        assert_eq!(player.generation, generation + 1);
+        player.play_station(station("ra.978194965", "Apple Music 1", true));
+        player.play(song);
+        assert!(player.radio.is_none());
+        assert_eq!(player.generation, generation + 3);
+    }
+
+    #[test]
+    fn the_radio_page_is_a_reserved_collection_in_history() {
+        let mut player = ready(true);
+        assert!(!player.on_radio_page());
+        player.open_radio();
+        assert!(player.on_radio_page());
+        assert_eq!(player.view.title(), View::Collection.title());
+        player.go_back();
+        assert!(!player.on_radio_page());
+        player.go_forward();
+        assert!(player.on_radio_page());
+        // A station card is never mistaken for the page.
+        assert!(!is_page(&station("radio", "Радио", false).collection()));
+    }
+
+    #[test]
+    fn a_core_without_aac_explains_why_radio_does_not_play() {
+        let mut player = ready(false);
+        player.play_station(station("ra.978194965", "Apple Music 1", true));
+        assert!(player.radio.is_none());
+        assert_eq!(player.generation, 0);
+        assert_eq!(player.notice.map(|(text, _)| text), Some(radio::UNSUPPORTED));
+    }
+
+    /// Headless Blitz renders of the radio components with a fixture player.
+    #[cfg(feature = "blitz-ui")]
+    mod rendering {
+        use super::*;
+        use dioxus::native::{DioxusDocument, DocumentConfig};
+
+        thread_local! {
+            static FIXTURE: std::cell::RefCell<Option<Player>> = const { std::cell::RefCell::new(None) };
+        }
+
+        fn provide() -> Ui {
+            let player = use_hook(|| {
+                CopyValue::new(FIXTURE.with(|slot| slot.borrow_mut().take()).expect("fixture player"))
+            });
+            use_context_provider(|| Ui {
+                player,
+                structure: Signal::new(0),
+                playback: Signal::new(0),
+                queue: Signal::new(0),
+                rail: Signal::new(None),
+                menu: Signal::new(None),
+                search: Signal::new(crate::desktop::search::Search::default()),
+            })
+        }
+
+        fn render(player: Player, app: fn() -> Element) -> DioxusDocument {
+            FIXTURE.with(|slot| *slot.borrow_mut() = Some(player));
+            let mut doc = DioxusDocument::new(VirtualDom::new(app), DocumentConfig::default());
+            for css in [include_str!("style.css"), include_str!("native.css"), include_str!("blitz.css")] {
+                doc.create_head_element("style", &[], &Some(css.into()));
+            }
+            doc.initial_build();
+            doc.resolve(0.0);
+            doc
+        }
+
+        fn count(doc: &DioxusDocument, selector: &str) -> usize {
+            doc.query_selector_all(selector).unwrap().len()
+        }
+
+        fn text(doc: &DioxusDocument, selector: &str) -> String {
+            let id = doc.query_selector(selector).unwrap().unwrap_or_else(|| panic!("{selector}"));
+            doc.get_node(id).unwrap().text_content()
+        }
+
+        fn radio_page() -> Arc<Page> {
+            let group = |title: &str, stations: &[Station]| Group {
+                title: title.into(),
+                tracks: Vec::new(),
+                collections: stations.iter().map(Station::collection).collect(),
+            };
+            Arc::new(Page {
+                groups: vec![
+                    group(radio::LIVE_GROUP, &[
+                        station("ra.978194965", "Apple Music 1", true),
+                        station("ra.1498155548", "Apple Music Hits", true),
+                        station("ra.1498157166", "Apple Music Country", true),
+                    ]),
+                    group(radio::PERSONAL_GROUP, &[station("ra.u-a7e1c0de", "Станция Ивана", false)]),
+                    group(radio::RECENT_GROUP, &[station("ra.1460404020", "Imagine Dragons Station", false)]),
+                ],
+                collection: None,
+            })
+        }
+
+        #[allow(non_snake_case)]
+        fn RadioFixture() -> Element {
+            provide();
+            let page = use_hook(radio_page);
+            rsx! {
+                div { class: "app", "data-renderer": "native", style: "--cq:9px;--window-width:1192px;--window-height:740px",
+                    main { class: "content", RadioPage { page: RadioData(page) } }
+                }
+            }
+        }
+
+        #[test]
+        fn radio_page_lists_live_personal_and_recent_stations() {
+            let mut player = ready(true);
+            player.radio = Some(station("ra.978194965", "Apple Music 1", true));
+            player.state.status = Playback::Playing;
+            let doc = render(player, RadioFixture);
+            assert_eq!(count(&doc, ".radio-live .featured-grid .station-card.featured"), 3);
+            assert_eq!(count(&doc, ".station-card"), 5);
+            assert_eq!(count(&doc, ".station-card[data-live=\"true\"]"), 3);
+            assert_eq!(count(&doc, ".radio-note"), 0);
+            let headings = doc.query_selector_all(".shelf h2").unwrap().iter()
+                .map(|id| doc.get_node(*id).unwrap().text_content()).collect::<Vec<_>>();
+            assert_eq!(headings, [radio::LIVE_GROUP, radio::PERSONAL_GROUP, radio::RECENT_GROUP]);
+            assert_eq!(text(&doc, "h1"), "Радио");
+            let on_air = text(&doc, ".station-card[data-on-air=\"true\"]");
+            assert!(on_air.contains("Apple Music 1") && on_air.contains("В ЭФИРЕ"), "{on_air}");
+            assert!(text(&doc, ".radio-live").contains("Новая музыка, которая важна."));
+            assert!(text(&doc, ".station-card[data-live=\"false\"]").contains("Радио"));
+            assert_eq!(count(&doc, ".station-card .card-play[aria-label=\"Поставить радио на паузу\"]"), 1);
+        }
+
+        #[test]
+        fn radio_page_warns_when_the_core_has_no_aac() {
+            let doc = render(ready(false), RadioFixture);
+            assert!(text(&doc, ".radio-note").contains("нет декодера AAC"));
+            assert_eq!(count(&doc, ".station-card"), 5);
+            assert_eq!(count(&doc, ".station-card .card-play"), 0);
+        }
+
+        #[allow(non_snake_case)]
+        fn NowPlayingFixture() -> Element {
+            let ui = provide();
+            let station = ui.player.peek().radio.clone().expect("station on air");
+            rsx! {
+                div { class: "app", "data-renderer": "native", style: "--window-width:1192px;--window-height:740px;--cq:8px;",
+                    header { class: "titlebar",
+                        div { class: "transport-start", super::super::super::controls::PlayerControls {} }
+                        StationNowPlaying { station }
+                    }
+                }
+            }
+        }
+
+        #[test]
+        fn now_playing_shows_the_live_station_without_a_seek_bar() {
+            let mut player = ready(true);
+            player.settings.queue.start(Track {
+                id: "1".into(),
+                title: "Previous song".into(),
+                duration: 200_000,
+                ..Track::default()
+            });
+            player.settings.queue.upcoming.push(Track {
+                id: "2".into(),
+                ..Track::default()
+            });
+            player.play_station(station("ra.978194965", "Apple Music 1", true));
+            player.state = State {
+                status: Playback::Playing,
+                position: 42_000,
+                ..State::default()
+            };
+            let doc = render(player, NowPlayingFixture);
+            assert_eq!(text(&doc, ".station-now .now-title"), "Apple Music 1");
+            assert_eq!(text(&doc, ".station-now .now-badge"), "В ЭФИРЕ");
+            assert_eq!(text(&doc, ".station-now .now-subtitle"), "Радио Apple Music");
+            assert!(!text(&doc, ".titlebar").contains("Previous song"));
+            assert_eq!(count(&doc, ".now-progress"), 0);
+            assert_eq!(count(&doc, ".station-now .now-art"), 1);
+            for label in ["Предыдущий трек", "Следующий трек"] {
+                assert_eq!(count(&doc, &format!("button[aria-label=\"{label}\"][disabled]")), 1, "{label}");
+            }
+            assert_eq!(count(&doc, "button.play-button[disabled]"), 0);
+            assert_eq!(count(&doc, "button.play-button[aria-label=\"Пауза\"]"), 1);
+        }
+    }
+}

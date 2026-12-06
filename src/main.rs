@@ -20,6 +20,7 @@ mod login;
 mod lyrics;
 mod model;
 mod motion;
+mod radio;
 mod release;
 mod session;
 #[cfg(feature = "dioxus-app")]

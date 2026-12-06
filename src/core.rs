@@ -96,6 +96,9 @@ pub struct Hello {
     pub embedded_auth: bool,
     #[serde(default, rename = "prepareTrack")]
     pub prepare_track: bool,
+    /// `playRadio` works: the core has an AAC decoder for Apple Music live radio streams.
+    #[serde(default, rename = "liveRadio")]
+    pub live_radio: bool,
 }
 
 #[derive(Serialize)]
@@ -437,6 +440,18 @@ impl Core {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn hello_reports_live_radio_support() {
+        let hello: Hello = serde_json::from_str(
+            r#"{"protocol":1,"version":"0.2.0","formats":["alac","aac"],"liveRadio":true,"devices":["default"]}"#,
+        )
+        .unwrap();
+        assert!(hello.live_radio);
+        let without_aac: Hello =
+            serde_json::from_str(r#"{"protocol":1,"version":"0.2.0","formats":["alac"]}"#).unwrap();
+        assert!(!without_aac.live_radio);
+    }
 
     #[test]
     fn replies_match_request_ids_and_pipe_failure_drains_pending_calls() {

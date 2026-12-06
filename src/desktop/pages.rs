@@ -91,6 +91,8 @@ pub(super) fn Content() -> Element {
                     ArtistBrowser {}
                 } else if let (View::Favorites, Some(Ok(page))) = (view, &page) {
                     FavoritesBody { page: VisiblePage(page.clone()) }
+                } else if player.on_radio_page() && let Some(Ok(page)) = page {
+                    super::radio::RadioPage { page: super::radio::RadioData(page) }
                 } else if let Some(Ok(page)) = page {
                     PageBody { page: VisiblePage(page), view, tab: player.library_tab }
                 } else if let Some(Err(error)) = page {
@@ -463,6 +465,9 @@ fn Card(
     #[props(default)] animated: bool,
     #[props(default)] release_year: bool,
 ) -> Element {
+    if let Some(station) = crate::radio::Station::from_collection(&item) {
+        return rsx! { super::radio::StationCard { station, featured } };
+    }
     let ui = use_context::<Ui>();
     let menu = super::controls::use_menu_scope();
     let artist = is_artist(&item);
