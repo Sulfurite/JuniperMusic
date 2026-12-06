@@ -70,9 +70,9 @@
 }
 
 .market-footer { display: flex; align-items: center; justify-content: space-between; gap: 6px; min-height: 30px; margin-top: auto; }
-.market-footer .button { flex: none; min-height: 30px; padding: 4px 12px; font-size: 12px; }
+.market-footer .button { flex: none; min-height: 30px; padding: 4px 9px; font-size: 12px; }
 .market-footer .market-install { flex: 1 1 auto; }
-.market-installed { flex: 0 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; color: var(--accent-text); font-size: 12px; font-weight: 700; white-space: nowrap; }
+.market-installed { flex: 0 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; color: var(--accent-text); font-size: 11px; font-weight: 700; white-space: nowrap; }
 
 /* The settings of one item. */
 .market-modal { width: min(94vw, 600px); }

@@ -265,6 +265,12 @@
         border-bottom-right-radius: 0;
     }
 }
+/* Spicy's lyrics are light on a dark panel; the light schemes' rail colour made them pale on pale. */
+#juniper:is([data-palette="nord-dark"], [data-palette="catppuccin-mocha"])[data-theme="light"][data-lyrics-style="spicy"]:not(.mini, [data-lyrics-stage="true"]) .workspace > .lyrics-panel {
+    --text: #f5f6fb; --muted: #a7afc0; --border: #ffffff1f; --hover: #ffffff14; --pressed: #ffffff24;
+    --surface: #0b0c11; --raised: #1a1c25; --accent-text: #f5f6fb;
+    background: #0b0c11; color: #f5f6fb;
+}
 @media (max-width: 805px) {
     #juniper:is([data-palette="nord-dark"], [data-palette="catppuccin-mocha"]):not(.mini, [data-lyrics-stage="true"]) .workspace > .listen-panel {
         inset: var(--header-height) var(--main-gap) var(--main-gap) auto;
@@ -347,7 +353,9 @@
 
 /* Page. */
 #juniper:is([data-palette="nord-dark"], [data-palette="catppuccin-mocha"]) .button:not(.primary) { border-color: var(--spice-text); }
-#juniper:is([data-palette="nord-dark"], [data-palette="catppuccin-mocha"]) .modal { background: var(--spice-card); }
+/* --surface is the card in the dark schemes and the page colour in the light ones (the light card
+   is a yellow that made dialogs a loud patch); with Liquid Glass the dialog keeps its glass. */
+#juniper:is([data-palette="nord-dark"], [data-palette="catppuccin-mocha"])[data-glass="false"] .modal { background: var(--surface); }
 #juniper:is([data-palette="nord-dark"], [data-palette="catppuccin-mocha"]) .card-tile .card-play { background: var(--spice-main); color: var(--spice-text); }
 #juniper:is([data-palette="nord-dark"], [data-palette="catppuccin-mocha"]) .collection-copy .action-row .icon-button:not([disabled]) {
     color: color-mix(in srgb, var(--spice-text) 70%, transparent);

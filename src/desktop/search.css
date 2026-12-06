@@ -21,10 +21,14 @@
     box-shadow: inset 0 1px 0 color-mix(in srgb, var(--text) 22%, transparent),
         inset 0 0 0 1px color-mix(in srgb, var(--text) 5%, transparent);
 }
-.app[data-glass="true"] .search-window { border-color: transparent; box-shadow: var(--glass-shadow); }
+.app[data-glass="true"] .search-window {
+    border-color: transparent; box-shadow: var(--glass-shadow);
+    /* The backdrop belongs to the window, not to .search-glass inside it: a child's backdrop is cut
+       after the window's shadow was painted, so the shadow was blurred into it as a black box. */
+    backdrop-filter: blur(34px) saturate(175%);
+}
 .app[data-glass="true"] .search-glass {
     background: linear-gradient(180deg, color-mix(in srgb, var(--text) 6%, transparent), transparent 140px), var(--glass-strong);
-    backdrop-filter: blur(34px) saturate(175%);
     box-shadow: none;
 }
 .app[data-glass="true"][data-renderer="webview"] .search-window { border-color: var(--glass-edge); }

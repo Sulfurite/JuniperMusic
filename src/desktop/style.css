@@ -157,6 +157,12 @@ body:has(.app[data-stars="true"]) { background: #080808; }
 }
 .mini[data-mini-expanded="true"] .titlebar > :is(.now, .transport-start, .title-end) { z-index: 1; color: white; }
 .mini[data-mini-expanded="true"] .title-end { height: 60px; }
+/* The cover scrim is dark in every appearance: the bar keeps light tokens over it. */
+.mini[data-mini-expanded="true"] .titlebar {
+    --text: #fff; --muted: #ffffffb8; --hover: #ffffff24; --track: #ffffff40; --accent-text: #fff;
+    --play-background: #fff; --play-foreground: #10131b;
+    color: #fff;
+}
 .mini[data-mini-expanded="true"] .now-art { opacity: 0; }
 .transport-start, .title-nav, .history-buttons, .player-controls, .player-tools {
     display: flex; align-items: center; gap: 4px; min-width: 0; width: max-content;

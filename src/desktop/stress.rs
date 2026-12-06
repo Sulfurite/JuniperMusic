@@ -1332,6 +1332,11 @@ mod whole_app {
         include!("now_card_tests.rs");
     }
 
+    /// Visual QA matrix of themes, extensions and pages (qa_matrix_tests.rs).
+    mod qa_matrix {
+        include!("qa_matrix_tests.rs");
+    }
+
     /// The Spicy Lyrics stage: its buttons and wrapped lines (lyrics_stage_tests.rs).
     mod lyrics_stage {
         include!("lyrics_stage_tests.rs");
