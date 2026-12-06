@@ -386,6 +386,8 @@ pub struct Extensions {
     pub lyrics_style: LyricsStyle,
     pub spicy_lyrics: SpicyLyricsSettings,
     pub lyric_stage: bool,
+    /// What the full-screen lyrics (`lyric_stage`) show beside the lines.
+    pub lyric_stage_options: LyricStageSettings,
     pub queue_time: bool,
     pub release_date: bool,
     pub release_date_options: ReleaseDateSettings,
@@ -416,6 +418,7 @@ impl Default for Extensions {
             lyrics_style: LyricsStyle::default(),
             spicy_lyrics: SpicyLyricsSettings::default(),
             lyric_stage: true,
+            lyric_stage_options: LyricStageSettings::default(),
             queue_time: true,
             release_date: true,
             release_date_options: ReleaseDateSettings::default(),
@@ -429,6 +432,47 @@ impl Default for Extensions {
             plugin_theme: None,
         }
     }
+}
+
+/// Options of the full-screen lyrics: what shows beside the lines.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct LyricStageSettings {
+    /// The song's title and artist in the bottom-left corner.
+    pub now_playing: bool,
+    /// The next song of the queue («Далее») under the lyrics.
+    pub up_next: bool,
+    pub artwork: LyricStageArtwork,
+    pub background: LyricStageBackground,
+}
+
+impl Default for LyricStageSettings {
+    fn default() -> Self {
+        Self {
+            now_playing: true,
+            up_next: true,
+            artwork: LyricStageArtwork::default(),
+            background: LyricStageBackground::default(),
+        }
+    }
+}
+
+/// Where the full-screen lyrics show the artwork.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum LyricStageArtwork {
+    #[default]
+    Left,
+    Hidden,
+}
+
+/// What fills the full-screen lyrics behind the artwork and the lines.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum LyricStageBackground {
+    /// The blurred artwork; Spicy Lyrics draws its own background choice.
+    #[default]
+    Artwork,
+    /// The theme's colour, tinted by the artwork.
+    Theme,
 }
 
 /// Options of the Beautiful Release Date extension, as its settings menu offers them.
@@ -832,5 +876,22 @@ mod tests {
         let rewritten: serde_json::Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
         assert!(rewritten.get("local_favorites").is_none());
         assert!(rewritten.get("local_artists").is_none());
+    }
+
+    /// Settings saved before the full-screen lyrics had options load with every option on, and
+    /// a partial set keeps what it has.
+    #[test]
+    fn lyric_stage_options_default_for_older_settings() {
+        let mut saved = serde_json::to_value(Settings::default()).unwrap();
+        saved["extensions"].as_object_mut().unwrap().remove("lyric_stage_options");
+        let restored: Settings = serde_json::from_value(saved.clone()).unwrap();
+        assert_eq!(restored.extensions.lyric_stage_options, LyricStageSettings::default());
+        assert!(restored.extensions.lyric_stage_options.now_playing && restored.extensions.lyric_stage_options.up_next);
+        saved["extensions"]["lyric_stage_options"] = serde_json::json!({ "up_next": false, "artwork": "Hidden" });
+        let restored: Settings = serde_json::from_value(saved).unwrap();
+        let options = restored.extensions.lyric_stage_options;
+        assert!(options.now_playing && !options.up_next);
+        assert_eq!(options.artwork, LyricStageArtwork::Hidden);
+        assert_eq!(options.background, LyricStageBackground::Artwork);
     }
 }

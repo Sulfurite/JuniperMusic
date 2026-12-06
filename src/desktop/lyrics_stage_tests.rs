@@ -167,3 +167,148 @@ fn a_wrapped_line_paints_on_the_lines_its_row_holds() {
     }
     assert!(wrapped > 0, "the long line wraps at some width");
 }
+
+/// The stage in `style` at `size`, playing «Текущая песня» with «Далее 2» next in the queue.
+fn stage_in(style: LyricsStyle, size: [u32; 2]) -> (Headless, Ui) {
+    let (mut doc, ui) = stage(size);
+    doc.update(|| ui.settings(|s| s.extensions.lyrics_style = style));
+    (doc, ui)
+}
+
+fn overlap(a: &crate::desktop::shell::ElementRect, b: &crate::desktop::shell::ElementRect) -> bool {
+    const EPSILON: f64 = 0.5;
+    a.x < b.x + b.width - EPSILON && b.x < a.x + a.width - EPSILON
+        && a.y < b.y + b.height - EPSILON && b.y < a.y + a.height - EPSILON
+}
+
+const STYLES: [LyricsStyle; 3] = [LyricsStyle::Plain, LyricsStyle::Beautiful, LyricsStyle::Spicy];
+const SIZES: [[u32; 2]; 2] = [[1440, 900], [1000, 700]];
+
+/// As in Apple Music's full-screen lyrics: the artwork on the left half, the song's title in
+/// the bottom-left corner, the lines on the right and «Далее» with the next song under them,
+/// none of it over the lines, in every style and window size.
+#[test]
+fn stage_shows_the_title_bottom_left_and_the_next_song_under_the_lines() {
+    let runtime = runtime();
+    let _runtime = runtime.enter();
+    for style in STYLES {
+        for [width, height] in SIZES {
+            let (doc, _ui) = stage_in(style, [width, height]);
+            let (w, h) = (f64::from(width), f64::from(height));
+            let at = format!("{style:?} at {width}×{height}");
+            let lines = doc.rect(".lyrics-stage-lines").unwrap_or_else(|| panic!("{at}: the lines are shown"));
+            let cover = doc.rect(".lyrics-stage-cover .cover").unwrap_or_else(|| panic!("{at}: the artwork is shown"));
+            let title = doc.rect(".lyrics-stage-title").unwrap_or_else(|| panic!("{at}: the title is shown"));
+            let next = doc.rect(".lyrics-stage-next").unwrap_or_else(|| panic!("{at}: the next song is shown"));
+
+            assert!(lines.x >= w * 0.35 && lines.x + lines.width <= w + 0.5, "{at}: the lines take the right half, {lines:?}");
+            assert!(cover.x + cover.width <= lines.x + 0.5 && cover.width >= 200.0, "{at}: the artwork is big and on the left, {cover:?}");
+            assert!(title.x <= w * 0.07, "{at}: the title starts at the left edge, {title:?}");
+            assert!(title.y > h * 0.7 && title.y + title.height <= h + 0.5 && title.y + title.height >= h - 70.0,
+                "{at}: the title sits at the bottom, {title:?}");
+            assert_eq!(doc.text(".lyrics-stage-title h1").as_deref(), Some("Текущая песня"), "{at}");
+            let name = doc.rect(".lyrics-stage-title h1").expect("title");
+            let artist = doc.rect(".lyrics-stage-title .subtle").expect("artist");
+            assert!(artist.y >= name.y + name.height - 0.5 && (artist.x - name.x).abs() < 0.5,
+                "{at}: the artist {artist:?} is under the title {name:?}");
+            // The release date may follow the artist (Beautiful Release Date).
+            let artist_text = doc.text(".lyrics-stage-title .subtle").unwrap_or_default();
+            assert!(artist_text.trim().starts_with("Исполнитель 1"), "{at}: {artist_text}");
+
+            assert!(next.x >= lines.x - 0.5 && next.y >= lines.y + lines.height - 0.5 && next.y + next.height <= h + 0.5,
+                "{at}: «Далее» is under the lines, {next:?} under {lines:?}");
+            let copy = doc.texts(".lyrics-stage-next-copy > *");
+            assert_eq!(copy.first().map(String::as_str), Some("Далее"), "{at}: {copy:?}");
+            assert_eq!(copy.get(1).map(String::as_str), Some("Далее 2"), "{at}: {copy:?}");
+            let art = doc.rect(".lyrics-stage-next .lyrics-stage-next-art").expect("the next song's artwork");
+            assert!(art.width <= 60.0 && art.width >= 30.0, "{at}: a small artwork, {art:?}");
+
+            for (name, rect) in [("artwork", &cover), ("title", &title), ("next song", &next)] {
+                assert!(!overlap(rect, &lines), "{at}: the {name} {rect:?} covers the lines {lines:?}");
+            }
+            assert!(!overlap(&title, &next), "{at}: the title and the next song overlap");
+            assert!(!overlap(&cover, &title), "{at}: the artwork and the title overlap");
+            let controls = doc.rect(".lyrics-stage-cover .player-controls").expect("the controls stay under the artwork");
+            assert!(controls.y >= cover.y + cover.height - 0.5 && !overlap(&controls, &title), "{at}: {controls:?}");
+        }
+    }
+}
+
+/// «Далее» goes when the queue ends or its setting is off, the title with its setting, and
+/// without the artwork the lines take the whole width while the controls move under the title.
+#[test]
+fn stage_options_show_and_hide_their_parts() {
+    use crate::model::{LyricStageArtwork, LyricStageBackground};
+    let runtime = runtime();
+    let _runtime = runtime.enter();
+    for style in STYLES {
+        let (mut doc, ui) = stage_in(style, [1000, 700]);
+        assert!(doc.rect(".lyrics-stage[data-background=\"artwork\"]").is_some(), "{style:?}: the artwork background by default");
+
+        doc.update(|| ui.settings(|s| s.extensions.lyric_stage_options.up_next = false));
+        assert!(doc.rect(".lyrics-stage-next").is_none(), "{style:?}: «Далее» is off");
+        doc.update(|| ui.settings(|s| s.extensions.lyric_stage_options.up_next = true));
+        assert!(doc.rect(".lyrics-stage-next").is_some(), "{style:?}: «Далее» is back");
+        let upcoming = ui.player.peek().settings.queue.upcoming.clone();
+        doc.update(|| ui.update(|p| p.settings.queue.upcoming.clear()));
+        assert!(doc.rect(".lyrics-stage-next").is_none(), "{style:?}: the queue has ended");
+        doc.update(|| ui.update(|p| p.settings.queue.upcoming = upcoming));
+        assert!(doc.rect(".lyrics-stage-next").is_some(), "{style:?}: the queue goes on");
+
+        doc.update(|| ui.settings(|s| s.extensions.lyric_stage_options.now_playing = false));
+        assert!(doc.rect(".lyrics-stage-title").is_none(), "{style:?}: the title is off");
+        assert!(doc.rect(".lyrics-stage-now").is_none(), "{style:?}: nothing is left in the corner");
+        doc.update(|| ui.settings(|s| s.extensions.lyric_stage_options.now_playing = true));
+
+        doc.update(|| ui.settings(|s| s.extensions.lyric_stage_options.artwork = LyricStageArtwork::Hidden));
+        assert!(doc.rect(".lyrics-stage-cover").is_none(), "{style:?}: the artwork is hidden");
+        let lines = doc.rect(".lyrics-stage-lines").expect("lines");
+        assert!(lines.x <= 0.5 && lines.width >= 999.0, "{style:?}: the lines take the width, {lines:?}");
+        let controls = doc.rect(".lyrics-stage-now .player-controls").expect("the controls move under the title");
+        let title = doc.rect(".lyrics-stage-title").expect("title");
+        let next = doc.rect(".lyrics-stage-next").expect("next");
+        assert!(title.x <= 70.0 && controls.y >= title.y + title.height - 0.5, "{style:?}: {title:?} {controls:?}");
+        assert!(next.x > 500.0, "{style:?}: «Далее» on the right, {next:?}");
+        for rect in [&controls, &title, &next] {
+            assert!(!overlap(rect, &lines), "{style:?}: {rect:?} covers the lines {lines:?}");
+        }
+        doc.update(|| ui.settings(|s| s.extensions.lyric_stage_options.artwork = LyricStageArtwork::Left));
+
+        doc.update(|| ui.settings(|s| s.extensions.lyric_stage_options.background = LyricStageBackground::Theme));
+        assert!(doc.rect(".lyrics-stage[data-background=\"theme\"]").is_some(), "{style:?}: the theme background");
+        doc.assert_tree_consistent();
+    }
+}
+
+/// Every style has the stage's settings menu, which holds the stage's options.
+#[test]
+fn every_style_has_the_stage_settings() {
+    let runtime = runtime();
+    let _runtime = runtime.enter();
+    for style in STYLES {
+        let (mut doc, _ui) = stage_in(style, [1280, 800]);
+        assert_eq!(doc.rects(".lyrics-stage-actions .icon-button").len(), 3, "{style:?}: settings, side panel and close");
+        let rect = doc.rect(".lyrics-stage-actions .lyrics-options > .icon-button").expect("the settings button");
+        doc.click(rect.x + rect.width / 2.0, rect.y + rect.height / 2.0);
+        let labels = doc.texts(".popover-body .setting-row");
+        assert!(labels.iter().any(|label| label.contains("Следующий трек")), "{style:?}: {labels:?}");
+        assert!(labels.iter().any(|label| label.contains("Название песни слева внизу")), "{style:?}: {labels:?}");
+    }
+}
+
+/// Screenshots of the stage for visual review: `JUNIPER_SNAPSHOTS=<folder> cargo test
+/// --locked --no-default-features --features blitz-ui stage_snapshots -- --ignored`.
+#[test]
+#[ignore = "writes PNG screenshots for visual review"]
+fn stage_snapshots() {
+    let runtime = runtime();
+    let _runtime = runtime.enter();
+    for style in STYLES {
+        for [width, height] in SIZES {
+            let (mut doc, ui) = stage_in(style, [width, height]);
+            doc.screenshot(&format!("stage-{style:?}-{width}x{height}"));
+            doc.update(|| ui.settings(|s| s.extensions.lyric_stage_options.artwork = crate::model::LyricStageArtwork::Hidden));
+            doc.screenshot(&format!("stage-{style:?}-{width}x{height}-no-artwork"));
+        }
+    }
+}

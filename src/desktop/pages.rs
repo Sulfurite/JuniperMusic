@@ -1864,23 +1864,101 @@ pub(super) fn LyricsStage() -> Element {
     let _ = ui.queue.read();
     let player = ui.player.peek();
     let track = player.settings.queue.current.as_ref();
+    let options = &player.settings.extensions.lyric_stage_options;
+    let artwork = options.artwork == crate::model::LyricStageArtwork::Left;
+    let backdrop = StageBackdrop::of(&player);
+    let has_backdrop = backdrop.is_some();
+    // The song that plays after this one: radio picks its own, so it has none to show.
+    let next = (options.up_next && player.radio.is_none())
+        .then(|| player.settings.queue.upcoming.first())
+        .flatten();
+    let now = options.now_playing.then_some(track).flatten();
     rsx! {
         main { class: "lyrics-stage", "aria-label": "Текст на весь экран",
+            "data-artwork": if artwork { "left" } else { "hidden" },
+            "data-background": if has_backdrop { "artwork" } else { "theme" },
+            if let Some(backdrop) = backdrop {
+                super::lyric_sync::LyricsBackdrop { mode: backdrop.mode, art: track.and_then(|track| track.art.clone()),
+                    artist: backdrop.artist, animated: backdrop.animated, blur: backdrop.blur, fps: backdrop.fps }
+            }
             super::controls::WindowDrag { class: "lyrics-window-drag" }
-            div { class: "lyrics-stage-cover",
-                div { class: "lyrics-stage-stack",
-                    Cover { art: track.and_then(|track| track.art.clone()), pixels: 720, eager: true }
-                    if let Some(track) = track {
-                        h1 { title: "{track.title}", "{track.title}" }
-                        p { class: "subtle", title: "{track.artist}", "{track.artist}"
-                            super::release_date::ReleaseDate { placement: super::release_date::Placement::Lyrics }
-                        }
+            if artwork {
+                div { class: "lyrics-stage-cover",
+                    div { class: "lyrics-stage-stack",
+                        Cover { art: track.and_then(|track| track.art.clone()), pixels: 720, eager: true }
+                        super::controls::PlayerControls {}
                     }
-                    super::controls::PlayerControls {}
                 }
             }
             section { class: "lyrics-stage-lines", LyricsPanel { stage: true } }
+            if now.is_some() || !artwork {
+                div { class: "lyrics-stage-now",
+                    if let Some(track) = now {
+                        div { class: "lyrics-stage-title",
+                            h1 { title: "{track.title}", "{track.title}" }
+                            p { class: "subtle", title: "{track.artist}", "{track.artist}"
+                                super::release_date::ReleaseDate { placement: super::release_date::Placement::Lyrics }
+                            }
+                        }
+                    }
+                    // Without the artwork column, the controls sit under the title.
+                    if !artwork { super::controls::PlayerControls {} }
+                }
+            }
+            if let Some(next) = next {
+                div { class: "lyrics-stage-next", role: "note", "aria-label": "Далее — {next.title}",
+                    Cover { art: next.art.clone(), pixels: 96, class: "lyrics-stage-next-art" }
+                    div { class: "lyrics-stage-next-copy",
+                        span { class: "lyrics-stage-next-label", "Далее" }
+                        strong { title: "{next.title}", "{next.title}" }
+                        span { class: "lyrics-stage-next-artist", title: "{next.artist}", "{next.artist}" }
+                    }
+                }
+            }
         }
+    }
+}
+
+/// The blurred artwork behind the whole full-screen lyrics, when it has one.
+struct StageBackdrop {
+    mode: crate::model::LyricsBackground,
+    artist: Option<String>,
+    animated: bool,
+    blur: f64,
+    fps: u8,
+}
+
+impl StageBackdrop {
+    fn of(player: &Player) -> Option<Self> {
+        use crate::model::{LyricStageBackground, LyricsBackground};
+        let settings = &player.settings;
+        if settings.extensions.lyric_stage_options.background != LyricStageBackground::Artwork {
+            return None;
+        }
+        let animate = settings.animations && super::shell::system_animations_enabled();
+        if settings.extensions.lyrics_style != LyricsStyle::Spicy {
+            return Some(Self { mode: LyricsBackground::Dynamic, artist: None, animated: animate, blur: 0.0, fps: 30 });
+        }
+        // Spicy Lyrics keeps its own choice of background, now under the whole stage.
+        let spicy = &settings.extensions.spicy_lyrics;
+        if !spicy.artwork_background || spicy.background == LyricsBackground::None {
+            return None;
+        }
+        let track = settings.queue.current.as_ref();
+        let artist = track.and_then(|track| {
+            player
+                .collection
+                .as_ref()
+                .filter(|item| item.kind == "artists" && item.name.eq_ignore_ascii_case(&track.artist))
+                .and_then(|item| item.art.clone())
+        });
+        Some(Self {
+            mode: spicy.background,
+            artist,
+            animated: animate && spicy.animate_background,
+            blur: spicy.background_blur.clamp(0.0, 67.0),
+            fps: spicy.frame_rate,
+        })
     }
 }
 
@@ -1910,6 +1988,11 @@ fn LyricsPanel(#[props(default)] stage: bool) -> Element {
     };
     let size = player.settings.lyrics_size;
     let spicy = player.settings.extensions.lyrics_style == LyricsStyle::Spicy;
+    let options_label = if spicy {
+        "Настройки Spicy Lyrics"
+    } else {
+        "Настройки текста на весь экран"
+    };
     let options = &player.settings.extensions.spicy_lyrics;
     let seekable = player.playable() && track.as_ref().is_some_and(Track::playable);
     let timed = player.lyrics.as_ref().is_some_and(|result| {
@@ -1986,7 +2069,8 @@ fn LyricsPanel(#[props(default)] stage: bool) -> Element {
         },
     };
     rsx! {
-        if spicy {
+        // The stage draws its background under the whole window (`LyricsStage`).
+        if spicy && !stage {
             LyricsBackdrop { mode: background, art, artist, animated: animate && options.animate_background,
                 blur: options.background_blur.clamp(0.0, 67.0), fps: options.frame_rate }
         }
@@ -2009,10 +2093,15 @@ fn LyricsPanel(#[props(default)] stage: bool) -> Element {
             }
           }
             div { class: "lyrics-actions",
-                if spicy {
-                    super::controls::Popover { icon: "settings", label: "Настройки Spicy Lyrics", class: "lyrics-options", body: "lyrics-options-body",
-                        super::preferences::SpicyOptions { has_romanization, has_translation }
-                        if let Some(track) = track_key { TrackOffset { track, offset: track_offset } }
+                if spicy || stage {
+                    super::controls::Popover { icon: "settings",
+                        label: options_label,
+                        class: "lyrics-options", body: "lyrics-options-body",
+                        if stage { super::preferences::LyricStageOptions {} }
+                        if spicy {
+                            super::preferences::SpicyOptions { has_romanization, has_translation }
+                            if let Some(track) = track_key { TrackOffset { track, offset: track_offset } }
+                        }
                     }
                 }
                 if player.settings.extensions.lyric_stage {

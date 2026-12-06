@@ -340,10 +340,56 @@ fn LyricsSettings() -> Element {
                 }
             }
         }
+        if player.settings.extensions.lyric_stage {
+            Group { title: "Текст на весь экран", LyricStageOptions {} }
+        }
         if style == LyricsStyle::Spicy {
             Group { title: "Spicy Lyrics", SpicyOptions {} }
         }
         SpicyConnection {}
+    }
+}
+
+/// What the full-screen lyrics show beside the lines: in the settings and in the stage's menu.
+#[component]
+pub(super) fn LyricStageOptions() -> Element {
+    use crate::model::{LyricStageArtwork, LyricStageBackground};
+    let ui = use_context::<Ui>();
+    let _ = ui.structure.read();
+    let player = ui.player.peek();
+    let options = &player.settings.extensions.lyric_stage_options;
+    let spicy = player.settings.extensions.lyrics_style == LyricsStyle::Spicy;
+    rsx! {
+        Switch { label: "Название песни слева внизу", hint: "Название и исполнитель в углу экрана.",
+            checked: options.now_playing,
+            change: move |checked| ui.settings(|s| s.extensions.lyric_stage_options.now_playing = checked) }
+        Switch { label: "Следующий трек", hint: "Блок «Далее» под текстом, пока в очереди есть песни.",
+            checked: options.up_next,
+            change: move |checked| ui.settings(|s| s.extensions.lyric_stage_options.up_next = checked) }
+        SettingRow { label: "Обложка", dropdown: true,
+            Dropdown { label: "Обложка на весь экран",
+                value: match options.artwork { LyricStageArtwork::Left => "left", LyricStageArtwork::Hidden => "hidden" },
+                change: move |value: String| ui.settings(|s| s.extensions.lyric_stage_options.artwork =
+                    if value == "hidden" { LyricStageArtwork::Hidden } else { LyricStageArtwork::Left }),
+                options: [
+                    DropdownOption::new("left", "Слева"),
+                    DropdownOption::new("hidden", "Скрыта"),
+                ].into(),
+            }
+        }
+        SettingRow { label: "Фон",
+            hint: if spicy { Some("Вид размытого фона Spicy Lyrics задаётся в его настройках.".to_owned()) } else { None },
+            dropdown: true,
+            Dropdown { label: "Фон на весь экран",
+                value: match options.background { LyricStageBackground::Artwork => "artwork", LyricStageBackground::Theme => "theme" },
+                change: move |value: String| ui.settings(|s| s.extensions.lyric_stage_options.background =
+                    if value == "theme" { LyricStageBackground::Theme } else { LyricStageBackground::Artwork }),
+                options: [
+                    DropdownOption::new("artwork", "Размытая обложка"),
+                    DropdownOption::new("theme", "Цвет темы"),
+                ].into(),
+            }
+        }
     }
 }
 

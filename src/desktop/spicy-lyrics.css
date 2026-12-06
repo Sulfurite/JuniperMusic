@@ -55,7 +55,6 @@
     color: #f5f6fb;
 }
 [data-lyrics-style="spicy"] .lyrics-stage {
-    grid-template-columns: minmax(195px, 42%) minmax(0, 1fr);
     background-color: #05060a;
     color: #f5f6fb;
 }
