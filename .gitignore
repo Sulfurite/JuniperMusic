@@ -2,3 +2,6 @@
 /native-core/
 /juniper-settings.json
 /dist/
+/.claude/
+/scripts/
+/docs/
