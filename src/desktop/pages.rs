@@ -827,7 +827,13 @@ fn ArtistHero(item: Collection, tracks: Vec<Track>) -> Element {
                 }
             }
             div { class: "artist-hero-copy",
-                h1 { title: "{item.name}", "{item.name}" }
+                if let Some(logo) = item.name_logo.clone().filter(|url| crate::catalog::artwork_url(url, 1200).is_some()) {
+                    // The artist's own lettering stands in for the name; the h1 stays for readers
+                    // and shows itself again when the picture does not load.
+                    NameLogo { key: "{logo}", logo, name: item.name.clone() }
+                } else {
+                    h1 { title: "{item.name}", "{item.name}" }
+                }
                 ArtistListeners {}
                 div { class: "artist-hero-controls",
                     IconButton { icon: "about", class: "artist-info", disabled: !info, label: info_label,
@@ -1129,6 +1135,7 @@ mod artist_layout {
 
     thread_local! {
         static WIDTH: Cell<u32> = const { Cell::new(1280) };
+        static LOGO: Cell<bool> = const { Cell::new(false) };
     }
 
     fn collection(id: &str, kind: &str, name: &str) -> Collection {
@@ -1175,7 +1182,10 @@ mod artist_layout {
         });
         controls::use_overlay();
         let width = WIDTH.get();
-        let artist = collection("1", "artists", "Земфира");
+        let mut artist = collection("1", "artists", "Земфира");
+        if LOGO.get() {
+            artist.name_logo = Some("https://is1-ssl.mzstatic.com/l/1200x480bb.png".into());
+        }
         rsx! {
             div { class: "app", "data-renderer": "native",
                 style: "display:block;--window-width:{width}px;--window-height:800px;--cq:{f64::from(width) / 100.0}px;",
@@ -1210,6 +1220,20 @@ mod artist_layout {
 
     fn middle(rect: &ElementRect) -> f64 {
         rect.y + rect.height / 2.0
+    }
+
+    #[test]
+    fn artist_name_lettering_replaces_the_text_name_only_when_present() {
+        WIDTH.set(1280);
+        LOGO.set(true);
+        let doc = Headless::new(app, 1280, 800);
+        LOGO.set(false);
+        assert!(doc.rect("h1.artist-name-logo > img").is_some(), "wordmark image");
+        assert!(doc.text(".artist-hero h1").is_none_or(|text| text.trim().is_empty()), "no text name beside the wordmark");
+        assert!((centre(&rect(&doc, ".artist-hero h1")) - 640.0).abs() < 1.5, "wordmark centred");
+        let doc = Headless::new(app, 1280, 800);
+        assert!(doc.rect(".artist-name-logo").is_none());
+        assert_eq!(doc.text(".artist-hero h1").as_deref(), Some("Земфира"));
     }
 
     #[test]
@@ -1484,6 +1508,7 @@ fn credited_artist(album: &Collection, id: &str, name: &str) -> Collection {
         motion_square: None,
         motion_tall: None,
         motion_wide: None,
+        name_logo: None,
         artist_credits: Vec::new(),
         ..album.clone()
     }
@@ -1494,6 +1519,21 @@ fn has_info(item: &Collection) -> bool {
         || item.origin.is_some()
         || item.born_or_formed.is_some()
         || !item.genre.is_empty()
+}
+
+#[component]
+fn NameLogo(logo: String, name: String) -> Element {
+    let mut failed = use_signal(|| false);
+    if failed() {
+        return rsx! { h1 { title: "{name}", "{name}" } };
+    }
+    rsx! {
+        h1 { class: "artist-name-logo", title: "{name}",
+            img { src: super::media::source("art", &logo, 1200), alt: "{name}", decoding: "async", draggable: "false",
+                onerror: move |_| failed.set(true),
+            }
+        }
+    }
 }
 
 #[component]

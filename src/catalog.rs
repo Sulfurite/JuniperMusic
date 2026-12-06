@@ -95,6 +95,9 @@ pub struct Collection {
     pub motion_tall: Option<String>,
     #[serde(default)]
     pub motion_wide: Option<String>,
+    /// The artist's own lettering of their name (a transparent PNG wordmark), when Apple has one.
+    #[serde(default)]
+    pub name_logo: Option<String>,
     #[serde(default)]
     pub preview_url: Option<String>,
     pub url: Option<String>,
@@ -340,6 +343,7 @@ struct Attributes {
     origin: Option<String>,
     born_or_formed: Option<String>,
     editorial_video: Option<EditorialVideo>,
+    editorial_artwork: HashMap<String, serde_json::Value>,
     album_name: String,
     duration_in_millis: u64,
     artwork: Option<Artwork>,
@@ -351,6 +355,12 @@ struct Attributes {
     previews: Vec<VideoPreview>,
     is_live: bool,
     station_provider_name: String,
+}
+
+impl Attributes {
+    fn name_logo(&self) -> Option<String> {
+        NAME_LOGO_KEYS.iter().find_map(|key| serde_json::from_value::<Artwork>(self.editorial_artwork.get(*key)?.clone()).ok()?.logo())
+    }
 }
 
 #[derive(Default, Deserialize)]
@@ -429,7 +439,21 @@ struct Artwork {
     height: Option<u32>,
 }
 
+/// `editorialArtwork` keys that may hold an artist's name lettering, most specific first. The
+/// public docs name none of them; these are guesses to be confirmed against a live response.
+const NAME_LOGO_KEYS: [&str; 5] = ["artistLogo", "brandLogo", "artistWordmark", "wordmark", "logo"];
+
 impl Artwork {
+    /// A transparent PNG at most 1200 px wide, with the template filled in.
+    fn logo(&self) -> Option<String> {
+        let (width, height) = self.width.zip(self.height).filter(|(w, h)| *w > 0 && *h > 0)?;
+        let wide = width.min(1200);
+        let high = (f64::from(height) * f64::from(wide) / f64::from(width)).round().max(1.0) as u32;
+        let raw = self.url.replace("{w}", &wide.to_string()).replace("{h}", &high.to_string())
+            .replace("{f}", "png").replace("{c}", "bb");
+        artwork_template(&raw)
+    }
+
     fn aspect_ratio(&self) -> Option<f32> {
         let (width, height) = self.width.zip(self.height)?;
         (width > 0 && height > 0).then(|| width as f32 / height as f32)
@@ -596,6 +620,7 @@ impl Resource {
                 .as_ref()
                 .and_then(|video| video.motion_tall_video.as_ref())
                 .and_then(MotionAsset::manifest),
+            name_logo: is_artist.then(|| attributes.name_logo()).flatten(),
             motion_wide: attributes.editorial_video.as_ref()
                 .and_then(|video| video.motion_artist_fullscreen.as_ref())
                 .and_then(MotionAsset::manifest),
@@ -1334,7 +1359,7 @@ impl Catalog {
                     .request(
                         Method::GET,
                         url,
-                    &[views, ("extend", "artistBio,origin,bornOrFormed,editorialVideo")],
+                    &[views, ("extend", "artistBio,origin,bornOrFormed,editorialVideo,editorialArtwork")],
                     )
                     .await
                 {
@@ -2028,6 +2053,29 @@ pub(crate) fn parse_any(json: &str) {
 mod tests {
     use super::*;
 
+    fn artist(extra: &str) -> Option<Collection> {
+        let json = format!(r#"{{"id":"1","type":"artists","attributes":{{"name":"MORGENSHTERN"{extra}}}}}"#);
+        serde_json::from_str::<Resource>(&json).unwrap().collection("us")
+    }
+
+    #[test]
+    fn artist_name_lettering_is_a_transparent_png_from_editorial_artwork() {
+        let logo = r#","editorialArtwork":{"bannerUber":{"url":"https://is1-ssl.mzstatic.com/b/{w}x{h}bb.{f}","width":3000,"height":1000},
+            "artistLogo":{"url":"https://is1-ssl.mzstatic.com/l/{w}x{h}{c}.{f}","width":3000,"height":1200}}"#;
+        let logo = artist(logo).unwrap().name_logo.unwrap();
+        assert_eq!(logo, "https://is1-ssl.mzstatic.com/l/1200x480bb.png");
+        assert!(artwork_url(&logo, 1200).is_some());
+        for extra in [
+            "",
+            r#","editorialArtwork":{"bannerUber":{"url":"https://is1-ssl.mzstatic.com/b/{w}x{h}bb.{f}","width":3000,"height":1000}}"#,
+            r#","editorialArtwork":{"artistLogo":{"url":"https://evil.test/l.png","width":3000,"height":1200}}"#,
+            r#","editorialArtwork":{"artistLogo":"oops"}"#,
+        ] {
+            let item = artist(extra).expect("the artist still parses");
+            assert_eq!(item.name_logo, None, "{extra}");
+        }
+    }
+
     #[test]
     fn apple_pagination_cannot_change_the_token_destination() {
         assert_eq!(
@@ -2296,7 +2344,7 @@ mod tests {
                 year: String::new(), explicit: false, artist_id: None, artist_credits: Vec::new(), release_date: String::new(),
                 copyright: String::new(), track_count: None, editorial_summary: None, wide_art: false,
                 portrait_art: None, biography: None, origin: None, born_or_formed: None, url: None,
-                motion_square: None, motion_tall: None, motion_wide: None, preview_url: None, live: false,
+                motion_square: None, motion_tall: None, motion_wide: None, name_logo: None, preview_url: None, live: false,
             };
             let artist_from_song = catalog.page(ViewQuery::Collection(Box::new(from_song))).await?;
             assert!(artist_from_song.collection.as_ref().is_some_and(|entry|

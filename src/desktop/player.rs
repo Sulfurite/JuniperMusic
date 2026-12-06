@@ -640,6 +640,7 @@ impl Player {
             motion_square: None,
             motion_tall: None,
             motion_wide: None,
+            name_logo: None,
             preview_url: None,
             url: None,
             live: false,

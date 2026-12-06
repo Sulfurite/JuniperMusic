@@ -109,6 +109,7 @@ impl Station {
             motion_square: None,
             motion_tall: None,
             motion_wide: None,
+            name_logo: None,
             preview_url: None,
             url: self.url.clone(),
             live: self.live,
