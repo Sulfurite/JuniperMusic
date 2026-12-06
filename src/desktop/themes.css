@@ -1,0 +1,531 @@
+/* Spicetify themes adapted to Juniper, after spicetify-themes 176fdc7b (MIT):
+   Dribbblish (nord-dark, catppuccin-mocha), Sleek (sleek-cherry, sleek-deep) and SharkBlue.
+   themes.rs writes every colour of the scheme on #juniper as --spice-<key>, Spotify's own colours
+   filling the keys a scheme leaves out, as Spicetify does, and the light sibling of a Dribbblish
+   scheme (nord-light, catppuccin-latte) as --spice-light-<key>. Spotify's elements map to Juniper's:
+   the bottom player bar is the title bar (.titlebar, .now, .now-progress), the left sidebar is
+   .sidebar, the right sidebar is .listen-panel and the main view is .content.
+   Every palette sets the same tokens as style.css (--bg, --surface, --raised, --text, --muted,
+   --accent...), so components only ever read those; the rules below the tokens restyle colour,
+   corners and shadows the way the themes do, never the size or place of a component.
+   Contrast: body text and muted text keep WCAG AA (4.5:1) on --bg, --surface and --rail; where a
+   scheme falls short (Nord's sidebar, Sleek Deep's white subtext) the token is mixed toward it.
+   Generic rules use `#juniper:not([data-palette="default"])` and theme rules
+   `#juniper:is([data-palette=...])`: the same specificity, so a theme's rule below always wins.
+   Blitz: an absolute box is placed in its parent (so controls::Transport renders the edge progress
+   bar in the title bar itself), there is no mask-image (the sidebar fade is drawn with gradients)
+   and the overlay scrollbar takes the colour of the text of its box. */
+
+.app .progress-tooltip { display: none; }
+
+/* ---------- Every Spicetify scheme ---------- */
+#juniper:not([data-palette="default"]) {
+    color-scheme: dark;
+    --accent: var(--spice-button);
+    --accent-text: color-mix(in srgb, var(--accent) 64%, var(--text));
+    --accent-tint: color-mix(in srgb, var(--accent) 18%, transparent);
+    --on-accent: var(--spice-main);
+    --bg: var(--spice-main); --rail: var(--spice-sidebar); --bar: var(--spice-player);
+    --surface: var(--spice-card); --raised: var(--spice-tab-active);
+    --artist-page: var(--bg);
+    --text: var(--spice-text); --muted: var(--spice-subtext);
+    --border: color-mix(in srgb, var(--text) 13%, transparent);
+    /* Spotify tints hovered and pressed rows with selected-row. */
+    --hover: color-mix(in srgb, var(--spice-selected-row) 10%, transparent);
+    --pressed: color-mix(in srgb, var(--spice-selected-row) 18%, transparent);
+    /* button-disabled: "seekbar bg, volume bar bg" (Sleek's notes on the colour keys). */
+    --track: var(--spice-button-disabled);
+    --play-background: var(--spice-play-button, var(--spice-button));
+    --play-foreground: var(--spice-main);
+    --rail-text: var(--spice-sidebar-text, var(--text));
+    --glass: color-mix(in srgb, var(--raised) 46%, transparent);
+    --glass-strong: color-mix(in srgb, var(--surface) 62%, transparent);
+    --glass-bar: color-mix(in srgb, var(--bar) 62%, transparent);
+    --glass-edge: color-mix(in srgb, var(--text) 14%, transparent);
+    --glass-shine: inset 0 1px 0 #ffffff2b, inset 0 -1px 0 #ffffff0d;
+    --glass-shadow: 0 1px 2px color-mix(in srgb, var(--spice-shadow) 25%, transparent),
+        0 18px 46px color-mix(in srgb, var(--spice-shadow) 45%, transparent);
+    --glass-filter: blur(22px) saturate(170%);
+    --modal-shade: color-mix(in srgb, var(--spice-shadow) 62%, transparent);
+    accent-color: var(--accent);
+}
+#juniper:not([data-palette="default"])[data-glass="false"] :is(.context-menu, .popover-body, .modal) {
+    box-shadow: 0 10px 28px color-mix(in srgb, var(--spice-shadow) 60%, transparent);
+}
+#juniper:not([data-palette="default"]) .modal-shade { background: var(--modal-shade); }
+#juniper:not([data-palette="default"]) .toast {
+    background: color-mix(in srgb, var(--spice-notification) 94%, transparent);
+    color: var(--toast-text, var(--spice-text));
+    box-shadow: 0 6px 20px color-mix(in srgb, var(--spice-shadow) 40%, transparent);
+}
+#juniper:not([data-palette="default"]) [aria-invalid="true"] { border-color: var(--spice-notification-error); }
+#juniper:not([data-palette="default"]) .sidebar {
+    --rail-hover: color-mix(in srgb, var(--rail-text) 14%, transparent);
+}
+#juniper:not([data-palette="default"]) .sidebar :is(.nav-item, .rail-library .context-anchor > .icon-button):not(.context-menu *) {
+    color: var(--rail-text);
+}
+#juniper:not([data-palette="default"]) .sidebar :is(.nav-item:hover, .rail-library .context-anchor > .icon-button:hover):not(.context-menu *) {
+    background: var(--rail-hover);
+}
+#juniper:not([data-palette="default"]) .sidebar :is(.nav-item[aria-current="page"], .rail-library[data-current="true"] .context-anchor > .icon-button):not(.context-menu *) {
+    color: var(--rail-text);
+    background: color-mix(in srgb, var(--rail-text) 16%, transparent);
+}
+/* ---------- The tokens of each palette ---------- */
+/* Nord: subtext is nearly the text colour, so muted text is mixed toward the page; the sidebar
+   text and the toast's text on the green notification need more weight for AA. */
+#juniper[data-palette="nord-dark"] {
+    --muted: color-mix(in srgb, var(--spice-subtext) 72%, var(--spice-main));
+    --rail-text: color-mix(in srgb, var(--spice-sidebar-text) 60%, var(--spice-main));
+    --toast-text: var(--spice-main);
+}
+/* Sleek Deep: white subtext; the deep-blue button carries white text. */
+#juniper[data-palette="sleek-deep"] {
+    --muted: color-mix(in srgb, var(--spice-subtext) 70%, var(--spice-main));
+    --on-accent: #fff;
+}
+/* SharkBlue sets five keys; the surfaces Spotify would fill with its neutral greys take the blue
+   greys of the theme instead: the top bar's #3a3d42 for raised surfaces, between it and main
+   for buttons and panels. The blue button is darkened a little to carry white text. */
+#juniper[data-palette="sharkblue"] {
+    --surface: color-mix(in srgb, var(--spice-main) 60%, #3a3d42);
+    --raised: #3a3d42;
+    --on-accent: #fff;
+    --play-background: color-mix(in srgb, var(--spice-button-active) 86%, #000);
+    --play-foreground: #fff;
+    --glass-shadow: 0 1px 2px #00000040, 0 18px 46px #00000073;
+}
+
+/* Dribbblish's light schemes under the light appearance (themes.rs adds them as
+   --spice-light-<key>; !important beats the inline dark ones). */
+#juniper:is([data-palette="nord-dark"], [data-palette="catppuccin-mocha"])[data-theme="light"] {
+    --spice-text: var(--spice-light-text) !important;
+    --spice-subtext: var(--spice-light-subtext) !important;
+    --spice-sidebar-text: var(--spice-light-sidebar-text) !important;
+    --spice-main: var(--spice-light-main) !important;
+    --spice-sidebar: var(--spice-light-sidebar) !important;
+    --spice-player: var(--spice-light-player) !important;
+    --spice-card: var(--spice-light-card) !important;
+    --spice-shadow: var(--spice-light-shadow) !important;
+    --spice-selected-row: var(--spice-light-selected-row) !important;
+    --spice-button: var(--spice-light-button) !important;
+    --spice-button-active: var(--spice-light-button-active) !important;
+    --spice-button-disabled: var(--spice-light-button-disabled) !important;
+    --spice-tab-active: var(--spice-light-tab-active) !important;
+    --spice-notification: var(--spice-light-notification) !important;
+    --spice-notification-error: var(--spice-light-notification-error) !important;
+    --spice-misc: var(--spice-light-misc) !important;
+    color-scheme: light;
+    /* nord-light's card is the yellow of its active tab: panels stay on the page colour, menus
+       a step lighter. */
+    --surface: var(--spice-main);
+    --raised: color-mix(in srgb, var(--spice-main) 35%, #fff);
+    --muted: var(--spice-subtext);
+    --rail-text: var(--spice-sidebar-text);
+    --accent-text: color-mix(in srgb, var(--accent) 40%, var(--text));
+    --on-accent: var(--spice-text);
+    --play-background: var(--accent-text);
+    --play-foreground: var(--spice-main);
+    --toast-text: var(--spice-text);
+    /* The bare play icon in the button colour is 2.3:1 on nord-light; a darker shade reads. */
+    --dribbblish-play: var(--accent-text);
+    --cover-placeholder: color-mix(in srgb, var(--spice-main) 90%, var(--spice-text));
+    --modal-shade: color-mix(in srgb, var(--spice-text) 28%, transparent);
+    --glass: color-mix(in srgb, #fff 58%, transparent);
+    --glass-strong: color-mix(in srgb, #fff 70%, transparent);
+    --glass-shine: inset 0 1px 0 #ffffffcc, inset 0 -1px 0 #ffffff66;
+    --glass-shadow: 0 1px 2px #1528391f, 0 18px 46px #15283938;
+    --glass-filter: blur(22px) saturate(180%);
+}
+/* Artwork placeholders a step darker than the light page, as on the dark schemes. */
+#juniper:not([data-palette="default"]) :is(.music-card .cover, .track-row .cover, .album-art) { background: var(--cover-placeholder, var(--raised)); }
+/* nord-light's #5E81AC sidebar carries its #ECEFF4 text at AA a shade darker. */
+#juniper[data-palette="nord-dark"][data-theme="light"] { --rail: color-mix(in srgb, var(--spice-sidebar) 75%, var(--spice-text)); }
+@media (prefers-color-scheme: light) {
+    #juniper:is([data-palette="nord-dark"], [data-palette="catppuccin-mocha"])[data-theme="system"] {
+        --spice-text: var(--spice-light-text) !important;
+        --spice-subtext: var(--spice-light-subtext) !important;
+        --spice-sidebar-text: var(--spice-light-sidebar-text) !important;
+        --spice-main: var(--spice-light-main) !important;
+        --spice-sidebar: var(--spice-light-sidebar) !important;
+        --spice-player: var(--spice-light-player) !important;
+        --spice-card: var(--spice-light-card) !important;
+        --spice-shadow: var(--spice-light-shadow) !important;
+        --spice-selected-row: var(--spice-light-selected-row) !important;
+        --spice-button: var(--spice-light-button) !important;
+        --spice-button-active: var(--spice-light-button-active) !important;
+        --spice-button-disabled: var(--spice-light-button-disabled) !important;
+        --spice-tab-active: var(--spice-light-tab-active) !important;
+        --spice-notification: var(--spice-light-notification) !important;
+        --spice-notification-error: var(--spice-light-notification-error) !important;
+        --spice-misc: var(--spice-light-misc) !important;
+        color-scheme: light;
+        --surface: var(--spice-main);
+        --raised: color-mix(in srgb, var(--spice-main) 35%, #fff);
+        --muted: var(--spice-subtext);
+        --rail-text: var(--spice-sidebar-text);
+        --accent-text: color-mix(in srgb, var(--accent) 40%, var(--text));
+        --on-accent: var(--spice-text);
+        --play-background: var(--accent-text);
+        --play-foreground: var(--spice-main);
+        --toast-text: var(--spice-text);
+        --dribbblish-play: var(--accent-text);
+        --cover-placeholder: color-mix(in srgb, var(--spice-main) 90%, var(--spice-text));
+        --modal-shade: color-mix(in srgb, var(--spice-text) 28%, transparent);
+        --glass: color-mix(in srgb, #fff 58%, transparent);
+        --glass-strong: color-mix(in srgb, #fff 70%, transparent);
+        --glass-shine: inset 0 1px 0 #ffffffcc, inset 0 -1px 0 #ffffff66;
+        --glass-shadow: 0 1px 2px #1528391f, 0 18px 46px #15283938;
+        --glass-filter: blur(22px) saturate(180%);
+    }
+    #juniper[data-palette="nord-dark"][data-theme="system"] { --rail: color-mix(in srgb, var(--spice-sidebar) 75%, var(--spice-text)); }
+}
+
+/* The progress bar along the bottom edge of the title bar (Dribbblish, Sleek). */
+#juniper .titlebar > .now-progress { inset: auto 0 -4px 0; height: 11px; z-index: 2; }
+#juniper .titlebar > .now-progress .native-slider-track { border-radius: 0; }
+
+/* ---------- Dribbblish: Nord Dark, Catppuccin Mocha ---------- */
+#juniper:is([data-palette="nord-dark"], [data-palette="catppuccin-mocha"]) {
+    --corner-radius: 10px;
+    --main-gap: 10px;
+    --bar-cover-art-size: 40px;
+    letter-spacing: normal;
+}
+#juniper:is([data-palette="nord-dark"], [data-palette="catppuccin-mocha"]) :is(h1, h2) { letter-spacing: normal; }
+
+/* The window is the sidebar colour; the title bar and the page float on it as one rounded card,
+   10 px from the edges, with the title bar starting where the sidebar ends
+   (.Root__globalNav's margin-left, kept in step with the sidebar width by theme.js). */
+#juniper:is([data-palette="nord-dark"], [data-palette="catppuccin-mocha"]):not(.mini, [data-lyrics-stage="true"]) {
+    --header-height: calc(var(--player-height) + 9px + var(--main-gap));
+}
+#juniper:is([data-palette="nord-dark"], [data-palette="catppuccin-mocha"]):not(.mini, [data-lyrics-stage="true"], [data-stars="true"]) {
+    background: var(--rail);
+}
+#juniper:is([data-palette="nord-dark"], [data-palette="catppuccin-mocha"]):not(.mini, [data-lyrics-stage="true"]) > .titlebar {
+    grid-area: 1 / 1;
+    margin: var(--main-gap) var(--main-gap) 0 var(--rail-width);
+    border-bottom: 0;
+    border-radius: var(--corner-radius) var(--corner-radius) 0 0;
+    background: radial-gradient(ellipse at right 50% bottom -80px,
+        color-mix(in srgb, var(--rail) 55%, transparent), var(--spice-main) 60%);
+    backdrop-filter: none;
+}
+#juniper:is([data-palette="nord-dark"], [data-palette="catppuccin-mocha"]):not(.mini, [data-lyrics-stage="true"]) > .workspace {
+    grid-area: 1 / 1 / 3 / 2;
+    position: relative;
+}
+/* #dribbblish-back-shadow */
+#juniper:is([data-palette="nord-dark"], [data-palette="catppuccin-mocha"]):not(.mini, [data-lyrics-stage="true"]) > .workspace::after {
+    content: ""; position: absolute; z-index: 5; pointer-events: none;
+    inset: var(--main-gap) var(--main-gap) var(--main-gap) var(--rail-width);
+    border-radius: var(--corner-radius);
+    box-shadow: 0 0 10px 3px #0000003b;
+}
+#juniper:is([data-palette="nord-dark"], [data-palette="catppuccin-mocha"]):not(.mini, [data-lyrics-stage="true"]) .sidebar {
+    padding-top: var(--main-gap);
+    border-inline-end: 0;
+}
+#juniper:is([data-palette="nord-dark"], [data-palette="catppuccin-mocha"]):not(.mini, [data-lyrics-stage="true"], [data-stars="true"]) .sidebar {
+    background: transparent;
+}
+#juniper:is([data-palette="nord-dark"], [data-palette="catppuccin-mocha"]):not(.mini, [data-lyrics-stage="true"]) .workspace > .content {
+    margin: var(--header-height) var(--main-gap) var(--main-gap) 0;
+    padding-top: 25px;
+    border-radius: 0 0 var(--corner-radius) var(--corner-radius);
+    background: var(--spice-main);
+}
+#juniper:is([data-palette="nord-dark"], [data-palette="catppuccin-mocha"]):not(.mini, [data-lyrics-stage="true"]) .workspace > :is(.library-content, .artist-content) {
+    padding-top: 0;
+}
+/* The right sidebar: sidebar colours beside the page, under the title bar. */
+#juniper:is([data-palette="nord-dark"], [data-palette="catppuccin-mocha"]):not(.mini, [data-lyrics-stage="true"]) .workspace > .listen-panel {
+    --text: var(--rail-text);
+    --muted: color-mix(in srgb, var(--rail-text) 80%, var(--rail));
+    --border: color-mix(in srgb, var(--rail-text) 14%, transparent);
+    --hover: color-mix(in srgb, var(--spice-tab-active) 50%, transparent);
+    --pressed: var(--spice-tab-active);
+    --surface: var(--rail);
+    --raised: color-mix(in srgb, var(--rail-text) 10%, var(--rail));
+    --accent-text: var(--rail-text);
+    --accent-tint: color-mix(in srgb, var(--rail-text) 12%, transparent);
+    margin: var(--header-height) var(--main-gap) var(--main-gap) 0;
+    border: 0;
+    border-radius: 0 0 var(--corner-radius) 0;
+    background: var(--rail);
+    color: var(--text);
+    backdrop-filter: none;
+    box-shadow: none;
+}
+@media (min-width: 806px) {
+    #juniper:is([data-palette="nord-dark"], [data-palette="catppuccin-mocha"]):not(.mini, [data-lyrics-stage="true"]) .workspace > .content:not(:last-child) {
+        margin-right: 0;
+        border-bottom-right-radius: 0;
+    }
+}
+@media (max-width: 805px) {
+    #juniper:is([data-palette="nord-dark"], [data-palette="catppuccin-mocha"]):not(.mini, [data-lyrics-stage="true"]) .workspace > .listen-panel {
+        inset: var(--header-height) var(--main-gap) var(--main-gap) auto;
+        margin: 0;
+        box-shadow: -8px 0 20px #0003;
+    }
+}
+
+/* Sidebar: sidebar-text on the sidebar, tab-active behind the current page, no dividers. */
+#juniper:is([data-palette="nord-dark"], [data-palette="catppuccin-mocha"]) .sidebar .nav-group + .nav-group { border-top-color: transparent; }
+#juniper:is([data-palette="nord-dark"], [data-palette="catppuccin-mocha"]) .sidebar :is(.nav-item, .rail-library .context-anchor > .icon-button):not(.context-menu *) {
+    height: 48px;
+    border-radius: 4px;
+}
+#juniper:is([data-palette="nord-dark"], [data-palette="catppuccin-mocha"])[data-collapsed="false"] .sidebar .nav-item:not(.context-menu *) { padding-inline: 16px; }
+#juniper:is([data-palette="nord-dark"], [data-palette="catppuccin-mocha"]) .sidebar :is(.nav-item:hover, .rail-library .context-anchor > .icon-button:hover):not(.context-menu *) {
+    background: color-mix(in srgb, var(--spice-tab-active) 45%, transparent);
+}
+#juniper:is([data-palette="nord-dark"], [data-palette="catppuccin-mocha"]) .sidebar :is(.nav-item[aria-current="page"], .rail-library[data-current="true"] .context-anchor > .icon-button):not(.context-menu *) {
+    background: var(--spice-tab-active);
+    color: var(--spice-text);
+}
+#juniper:is([data-palette="nord-dark"], [data-palette="catppuccin-mocha"]) .sidebar :is(.nav-item[aria-current="page"], .rail-library[data-current="true"] .context-anchor)::before {
+    display: none;
+}
+/* theme.js fades the list where it hides items: data-fade comes from themes::use_sidebar_fade.
+   Each fade is 10% of the list, which spans the sidebar less its 10 px paddings and the 58 px
+   settings row. */
+#juniper:is([data-palette="nord-dark"], [data-palette="catppuccin-mocha"]):not(.mini) .sidebar::before,
+#juniper:is([data-palette="nord-dark"], [data-palette="catppuccin-mocha"]):not(.mini) .sidebar::after {
+    content: ""; position: absolute; z-index: 1; left: 0; right: 0; display: none; pointer-events: none;
+    height: calc((100% - 78px) / 10);
+}
+#juniper:is([data-palette="nord-dark"], [data-palette="catppuccin-mocha"]):not(.mini) .sidebar::before {
+    top: 10px;
+    background: linear-gradient(var(--rail), transparent);
+}
+#juniper:is([data-palette="nord-dark"], [data-palette="catppuccin-mocha"]):not(.mini) .sidebar::after {
+    bottom: 68px;
+    background: linear-gradient(transparent, var(--rail));
+}
+#juniper:is([data-palette="nord-dark"], [data-palette="catppuccin-mocha"]):not(.mini) .sidebar:is([data-fade="top"], [data-fade="full"])::before,
+#juniper:is([data-palette="nord-dark"], [data-palette="catppuccin-mocha"]):not(.mini) .sidebar:is([data-fade="bottom"], [data-fade="full"])::after {
+    display: block;
+}
+
+/* Player: text-coloured controls with 14 px icons, a bare 32 px play icon in the button colour,
+   a 40 px cover with 4 px corners and no pill behind the track. */
+#juniper:is([data-palette="nord-dark"], [data-palette="catppuccin-mocha"]):not(.mini) .titlebar :is(.title-nav, .player-controls, .player-tools) .icon-button:not(.play-button, [disabled], [data-active="true"]) {
+    color: var(--spice-text);
+}
+#juniper:is([data-palette="nord-dark"], [data-palette="catppuccin-mocha"]):not(.mini) .player-controls .icon-button:not(.play-button) .glyph { width: 14px; height: 14px; }
+#juniper:is([data-palette="nord-dark"], [data-palette="catppuccin-mocha"]):not(.mini) .player-controls .play-button { background: transparent; color: var(--dribbblish-play, var(--spice-button)); }
+#juniper:is([data-palette="nord-dark"], [data-palette="catppuccin-mocha"]):not(.mini) .player-controls .play-button .glyph { width: 32px; height: 32px; }
+/* The song card keeps its shape (style.css .now); Dribbblish only recolours it. */
+#juniper:is([data-palette="nord-dark"], [data-palette="catppuccin-mocha"]):not(.mini) .now {
+    background: color-mix(in srgb, var(--spice-main-secondary, var(--raised)) 70%, var(--bar));
+    --now-tab: color-mix(in srgb, var(--spice-main-secondary, var(--raised)) 70%, var(--bar));
+}
+/* A 2 px bar without corners, and the "elapsed / duration" tooltip in place of the times. */
+#juniper:is([data-palette="nord-dark"], [data-palette="catppuccin-mocha"]) .titlebar > .now-progress .native-slider-track {
+    background: color-mix(in srgb, var(--spice-text) 20%, transparent);
+}
+#juniper:is([data-palette="nord-dark"], [data-palette="catppuccin-mocha"]) .titlebar > .now-progress .native-slider-fill { background: var(--spice-button); }
+#juniper:is([data-palette="nord-dark"], [data-palette="catppuccin-mocha"]) .titlebar > .now-progress .now-times { display: none; }
+/* theme.js centres the tooltip on the playback position and keeps it 12 px inside the bar. */
+#juniper:is([data-palette="nord-dark"], [data-palette="catppuccin-mocha"]) .titlebar > .now-progress .progress-tooltip {
+    display: block; position: absolute; z-index: 3;
+    top: -30px;
+    left: clamp(12px, calc(var(--progress, 0%) - 50px), calc(100% - 112px));
+    width: 100px; height: 25px; padding: 0 5px;
+    border-radius: 4px;
+    background: var(--spice-button);
+    color: var(--spice-text);
+    font-size: 12px; line-height: 25px; text-align: center; white-space: nowrap;
+    opacity: 0; pointer-events: none;
+    transition: opacity .2s linear, left .2s linear;
+}
+#juniper:is([data-palette="nord-dark"], [data-palette="catppuccin-mocha"]) .titlebar > .now-progress:is(:hover, :focus-within) .progress-tooltip { opacity: 1; }
+
+/* Page. */
+#juniper:is([data-palette="nord-dark"], [data-palette="catppuccin-mocha"]) .button:not(.primary) { border-color: var(--spice-text); }
+#juniper:is([data-palette="nord-dark"], [data-palette="catppuccin-mocha"]) .modal { background: var(--spice-card); }
+#juniper:is([data-palette="nord-dark"], [data-palette="catppuccin-mocha"]) .card-tile .card-play { background: var(--spice-main); color: var(--spice-text); }
+#juniper:is([data-palette="nord-dark"], [data-palette="catppuccin-mocha"]) .collection-copy .action-row .icon-button:not([disabled]) {
+    color: color-mix(in srgb, var(--spice-text) 70%, transparent);
+}
+#juniper:is([data-palette="nord-dark"], [data-palette="catppuccin-mocha"]) .collection-copy .action-row .icon-button:not([disabled]):hover { color: var(--spice-text); }
+#juniper:is([data-palette="nord-dark"], [data-palette="catppuccin-mocha"]) .explicit-badge { background: var(--spice-subtext); color: var(--spice-main); }
+/* Fields are a single underline. */
+#juniper:is([data-palette="nord-dark"], [data-palette="catppuccin-mocha"]) :is(.search-field, .native-field) {
+    background: transparent;
+    border: 0;
+    border-bottom: 1px solid var(--spice-text);
+    border-radius: 0;
+}
+#juniper:is([data-palette="nord-dark"], [data-palette="catppuccin-mocha"]) .search-field:focus-within { border-bottom-color: var(--spice-button); }
+#juniper:is([data-palette="nord-dark"], [data-palette="catppuccin-mocha"]) :is(select, input:not([type="range"], [type="checkbox"], [type="search"])):not(.search-field *, .native-field *) {
+    background: transparent;
+    border: 0;
+    border-bottom: 1px solid var(--spice-text);
+    border-radius: 0;
+}
+/* Lyrics: inactive lines at 30% of the text colour, no cover-tinted background. */
+#juniper:is([data-palette="nord-dark"], [data-palette="catppuccin-mocha"]):not([data-lyrics-style="spicy"]) .lyric-line:not(.active, :hover, :focus-visible) {
+    color: color-mix(in srgb, var(--text) 30%, transparent);
+}
+#juniper:is([data-palette="nord-dark"], [data-palette="catppuccin-mocha"]):not([data-stars="true"]) .lyrics-stage { background-color: var(--spice-main); }
+
+/* ---------- Sleek: Cherry, Deep ---------- */
+/* Sidebar: a gradient from sidebar to player, nav-active behind the current page. */
+#juniper:is([data-palette="sleek-cherry"], [data-palette="sleek-deep"]):not([data-stars="true"]) .sidebar {
+    background: linear-gradient(to bottom left, var(--spice-sidebar), var(--spice-player));
+}
+#juniper:is([data-palette="sleek-cherry"], [data-palette="sleek-deep"]) .sidebar .nav-group + .nav-group { border-top-color: transparent; }
+#juniper:is([data-palette="sleek-cherry"], [data-palette="sleek-deep"]) .sidebar :is(.nav-group, .library-links) { gap: 6px; }
+#juniper:is([data-palette="sleek-cherry"], [data-palette="sleek-deep"]) .sidebar :is(.nav-item, .rail-library .context-anchor > .icon-button):not(.context-menu *) {
+    border-radius: 8px;
+    color: var(--spice-subtext);
+}
+#juniper:is([data-palette="sleek-cherry"], [data-palette="sleek-deep"]) .sidebar :is(.nav-item:hover, .rail-library .context-anchor > .icon-button:hover):not(.context-menu *) {
+    background: transparent;
+    color: var(--spice-text);
+}
+#juniper:is([data-palette="sleek-cherry"], [data-palette="sleek-deep"]) .sidebar :is(.nav-item[aria-current="page"], .rail-library[data-current="true"] .context-anchor > .icon-button):not(.context-menu *) {
+    background: var(--spice-nav-active);
+    color: var(--spice-nav-active-text);
+}
+#juniper:is([data-palette="sleek-cherry"], [data-palette="sleek-deep"]) .sidebar :is(.nav-item[aria-current="page"], .rail-library[data-current="true"] .context-anchor)::before {
+    display: none;
+}
+/* Deep's white nav-active-text is 2.6:1 on its green; the page colour reads at 7.8:1. */
+#juniper[data-palette="sleek-deep"] .sidebar :is(.nav-item[aria-current="page"], .rail-library[data-current="true"] .context-anchor > .icon-button):not(.context-menu *) {
+    color: var(--spice-main);
+}
+
+/* Title bar: the top bar's fade from main to transparent, no pill behind the track. */
+#juniper:is([data-palette="sleek-cherry"], [data-palette="sleek-deep"]):not(.mini) .titlebar {
+    border-bottom: 0;
+    background: linear-gradient(var(--spice-main) 5%, 75%, transparent);
+    backdrop-filter: none;
+}
+/* The song card keeps its shape (style.css .now) on the bar's fade, in the sidebar colour. */
+#juniper:is([data-palette="sleek-cherry"], [data-palette="sleek-deep"]):not(.mini) .now {
+    background: color-mix(in srgb, var(--spice-sidebar, var(--raised)) 82%, transparent);
+    --now-tab: color-mix(in srgb, var(--spice-sidebar, var(--raised)) 82%, var(--spice-main, var(--bar)));
+}
+#juniper:is([data-palette="sleek-cherry"], [data-palette="sleek-deep"]):not(.mini) .player-controls .play-button:not([disabled]) { background: transparent; color: var(--spice-play-button); }
+#juniper:is([data-palette="sleek-cherry"], [data-palette="sleek-deep"]):not(.mini) .player-controls .play-button .glyph { width: 19px; height: 19px; }
+#juniper:is([data-palette="sleek-cherry"], [data-palette="sleek-deep"]):not(.mini) .player-tools .icon-button:not([disabled], [data-active="true"]) {
+    color: color-mix(in srgb, var(--spice-selected-row) 70%, transparent);
+}
+#juniper:is([data-palette="sleek-cherry"], [data-palette="sleek-deep"]) .now-favorite[data-active="true"] { color: var(--spice-button-active); }
+/* Progress: playback-bar on button-disabled, square, along the bar's edge; the times sit at its
+   ends behind a sidebar-coloured glow while the controls or the track are hovered. */
+#juniper:is([data-palette="sleek-cherry"], [data-palette="sleek-deep"]) .native-slider-fill { background: var(--spice-playback-bar); }
+#juniper:is([data-palette="sleek-cherry"], [data-palette="sleek-deep"]) .titlebar > .now-progress .native-slider-track {
+    top: 3px; height: 4px;
+    background: var(--spice-button-disabled);
+}
+#juniper:is([data-palette="sleek-cherry"], [data-palette="sleek-deep"]) .titlebar > .now-progress .native-slider-thumb { top: .5px; background: var(--spice-subtext); }
+#juniper:is([data-palette="sleek-cherry"], [data-palette="sleek-deep"]) .titlebar > .now-progress .now-times {
+    inset: auto 0 13px;
+    transition: opacity .3s;
+}
+#juniper:is([data-palette="sleek-cherry"], [data-palette="sleek-deep"]) .titlebar > .now-progress .now-times time {
+    padding: 0 4px;
+    border-radius: 8px;
+    background: color-mix(in srgb, var(--spice-sidebar) 50%, transparent);
+    box-shadow: 0 0 20px 20px color-mix(in srgb, var(--spice-sidebar) 50%, transparent);
+    color: var(--spice-text);
+    font-size: 11px;
+}
+#juniper:is([data-palette="sleek-cherry"], [data-palette="sleek-deep"]) .titlebar > :is(.transport-start, .now):hover ~ .now-progress .now-times { opacity: 1; }
+
+/* Page. */
+#juniper:is([data-palette="sleek-cherry"], [data-palette="sleek-deep"]) .album-art {
+    --media-radius: 8px;
+    border-radius: 8px;
+    box-shadow: 0 5px 10px color-mix(in srgb, var(--spice-shadow) 50%, transparent);
+}
+#juniper:is([data-palette="sleek-cherry"], [data-palette="sleek-deep"]) :is(.track-menu, .now-menu) > .icon-button:not([disabled]),
+#juniper:is([data-palette="sleek-cherry"], [data-palette="sleek-deep"]) :is(.collection-links, .album-actions) .icon-button:not([disabled]) {
+    color: var(--spice-button-secondary);
+}
+#juniper:is([data-palette="sleek-cherry"], [data-palette="sleek-deep"]) .native-select { background: var(--spice-main-secondary); border-radius: 8px; }
+#juniper:is([data-palette="sleek-cherry"], [data-palette="sleek-deep"]) .native-placeholder { color: var(--spice-subtext); }
+/* The top bar's links (Juniper's tab chips). */
+#juniper:is([data-palette="sleek-cherry"], [data-palette="sleek-deep"]) .tabs button {
+    border-radius: 8px;
+    background: var(--spice-main-secondary);
+    color: var(--spice-text);
+}
+#juniper:is([data-palette="sleek-cherry"], [data-palette="sleek-deep"]) .tabs button:hover { background: var(--spice-main-secondary); color: var(--spice-button-active); }
+#juniper:is([data-palette="sleek-cherry"], [data-palette="sleek-deep"]) .tabs button[aria-pressed="true"] { background: var(--spice-button-active); color: var(--spice-main); }
+/* Sleek sets its cards on main-secondary; Juniper's cards are bare artwork that lines up with
+   the shelf titles and the one-row strips, so only the artwork takes the card colour. */
+#juniper:is([data-palette="sleek-cherry"], [data-palette="sleek-deep"]) .music-card .cover { background: var(--spice-main-secondary); }
+/* Track rows: subtext titles that turn to text on hover, the playing row in the button colour. */
+#juniper:is([data-palette="sleek-cherry"], [data-palette="sleek-deep"]) .track-row .track-title { color: var(--spice-subtext); }
+#juniper:is([data-palette="sleek-cherry"], [data-palette="sleek-deep"]) .track-row:is(:hover, :focus-within) {
+    background: color-mix(in srgb, var(--spice-main-secondary) 50%, transparent);
+}
+#juniper:is([data-palette="sleek-cherry"], [data-palette="sleek-deep"]) .song-table .track-row:nth-child(even):not(:hover, :focus-within, [data-active="true"]) { background: transparent; }
+#juniper:is([data-palette="sleek-cherry"], [data-palette="sleek-deep"]) .track-row:is(:hover, :focus-within):not([data-active="true"]) :is(.track-title, .track-artist, .track-album) {
+    color: var(--spice-text);
+}
+#juniper:is([data-palette="sleek-cherry"], [data-palette="sleek-deep"]) .track-row[data-active="true"] { background: var(--spice-main-secondary); }
+#juniper:is([data-palette="sleek-cherry"], [data-palette="sleek-deep"]) .track-row[data-active="true"] :is(.track-name, .track-title, .track-artist, .track-album, .track-genre, .track-index, time) {
+    color: var(--accent-text);
+}
+#juniper:is([data-palette="sleek-cherry"], [data-palette="sleek-deep"]) .explicit-badge { background: var(--spice-subtext); color: var(--spice-main); }
+#juniper:is([data-palette="sleek-cherry"], [data-palette="sleek-deep"]) .track-row[data-active="true"] .explicit-badge { background: var(--accent-text); }
+#juniper:is([data-palette="sleek-cherry"], [data-palette="sleek-deep"]) .track-row:is(:hover, :focus-within):not([data-active="true"]) .explicit-badge { background: var(--spice-text); }
+/* Context menu. */
+#juniper:is([data-palette="sleek-cherry"], [data-palette="sleek-deep"]) .context-menu hr { border-top-color: var(--spice-button-disabled); }
+/* Toggles: an outlined track with a small knob, filled with the button colour when on; the
+   switch keeps its size (settings.css), the knob is 4 px inside the outline. */
+#juniper:is([data-palette="sleek-cherry"], [data-palette="sleek-deep"]) .toggle-switch {
+    background: transparent;
+    box-shadow: 0 0 0 1px var(--spice-subtext);
+}
+#juniper:is([data-palette="sleek-cherry"], [data-palette="sleek-deep"]) .toggle-switch:hover:not([disabled]) { background: var(--spice-main-secondary); }
+#juniper:is([data-palette="sleek-cherry"], [data-palette="sleek-deep"]) .toggle-switch[aria-checked="true"],
+#juniper:is([data-palette="sleek-cherry"], [data-palette="sleek-deep"]) .toggle-switch[aria-checked="true"]:hover:not([disabled]) { background: var(--spice-button); box-shadow: none; }
+#juniper:is([data-palette="sleek-cherry"], [data-palette="sleek-deep"]) .toggle-switch .switch-knob {
+    top: 4px; left: 4px;
+    width: 14px; height: 14px;
+    background: var(--spice-subtext);
+    box-shadow: none;
+}
+#juniper:is([data-palette="sleek-cherry"], [data-palette="sleek-deep"]) .toggle-switch[aria-checked="true"] .switch-knob { left: 20px; background: var(--on-accent); }
+#juniper:is([data-palette="sleek-cherry"], [data-palette="sleek-deep"]) .toggle-switch:active:not([disabled]) .switch-knob { width: 17px; }
+#juniper:is([data-palette="sleek-cherry"], [data-palette="sleek-deep"]) .toggle-switch[aria-checked="true"]:active:not([disabled]) .switch-knob { left: 17px; }
+
+/* ---------- SharkBlue ---------- */
+#juniper[data-palette="sharkblue"] h1 { font-weight: 700; }
+/* Title bar: the top bar's #3a3d42, a brightened window-control corner and the song card in
+   the main colour. */
+#juniper[data-palette="sharkblue"]:not(.mini) .titlebar { background: #3a3d42; }
+#juniper[data-palette="sharkblue"][data-glass="true"]:not(.mini) .titlebar { background: color-mix(in srgb, #3a3d42 72%, transparent); }
+#juniper[data-palette="sharkblue"]:not(.mini) .window-actions { backdrop-filter: brightness(2.12); }
+#juniper[data-palette="sharkblue"]:not(.mini) .now { background: var(--spice-main); --now-tab: var(--spice-main); }
+#juniper[data-palette="sharkblue"]:not(.mini) .player-controls .play-button:not([disabled]) { background: transparent; color: var(--spice-subtext); }
+#juniper[data-palette="sharkblue"]:not(.mini) .player-controls .play-button .glyph { width: 28px; height: 28px; }
+#juniper[data-palette="sharkblue"]:not(.mini) .player-tools .icon-button .glyph { width: 20px; height: 20px; }
+/* Sidebar dividers in the button colour; the right sidebar rounded. */
+#juniper[data-palette="sharkblue"] .sidebar .nav-group + .nav-group { border-top-color: var(--spice-button); }
+#juniper[data-palette="sharkblue"] .listen-panel { border-radius: 8px; }
+#juniper[data-palette="sharkblue"][data-glass="false"]:not(.mini) .listen-panel { margin: 8px; border: 0; }
+/* Rounded images: 6 px covers and headers, 3 px row covers, round artists. */
+#juniper[data-palette="sharkblue"] .card-tile:not(.featured, .artist-card) .music-card .cover { border-radius: 6px; }
+#juniper[data-palette="sharkblue"] .track-row .cover { border-radius: 3px; }
+#juniper[data-palette="sharkblue"] .album-art {
+    --media-radius: 6px;
+    border-radius: 6px;
+    box-shadow: 0 4px 20px color-mix(in srgb, var(--spice-shadow) 50%, transparent);
+}
+/* Type: SharkBlue sets song names 2 px and artists 2 px above Spotify's (18 and 16 px) and an
+   18 px search box; on Juniper's smaller scale that is 2 px and 1 px, within the row height. */
+#juniper[data-palette="sharkblue"] .track-list:not(.song-table) .track-row:not(.listen-panel *) .track-title { font-size: calc(var(--type-body, 13px) + 2px); }
+#juniper[data-palette="sharkblue"] .track-list:not(.song-table) .track-row:not(.listen-panel *) .track-artist { font-size: calc(var(--type-secondary, 12px) + 1px); }
+#juniper[data-palette="sharkblue"] .search-field input { font-size: var(--type-headline, 15px); }
+#juniper[data-palette="sharkblue"] .native-select { background: var(--spice-button-disabled); }

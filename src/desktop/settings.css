@@ -1,0 +1,167 @@
+/* Settings, after macOS System Settings: a list of sections with coloured tiles on the left,
+   and on the right a titled page of grouped cards. A row is a label with a one-line hint and
+   its control on the right. Flex everywhere: Blitz and the WebView lay it out the same. */
+.settings-layout {
+    display: grid;
+    grid-template-columns: clamp(176px, calc(26 * var(--cq, 1cqw)), 224px) minmax(0, 680px);
+    gap: clamp(18px, calc(3 * var(--cq, 1cqw)), 36px);
+    align-items: start;
+}
+.settings-nav { display: flex; flex-direction: column; gap: 12px; min-width: 0; }
+.settings-nav > * { flex-shrink: 0; }
+.settings-tabs { display: flex; flex-direction: column; gap: 2px; }
+.settings-tab {
+    display: flex; align-items: center; gap: 10px; flex-shrink: 0;
+    min-height: 36px; padding: 5px 10px 5px 6px; border-radius: 8px;
+    color: var(--text); font-weight: var(--weight-medium); line-height: var(--line-body);
+}
+.settings-tab > span:last-child { flex: 1 1 auto; min-width: 0; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+.settings-tab:hover { background: var(--hover); }
+.settings-tab[aria-current="page"] { background: var(--accent-tint); font-weight: var(--weight-semibold); }
+
+/* The section's symbol on a coloured tile. */
+.settings-icon {
+    display: flex; align-items: center; justify-content: center; flex: none;
+    width: 24px; height: 24px; border-radius: 6px; color: #fff; background: #8e8e93;
+}
+.settings-icon .glyph { width: 15px; height: 15px; }
+.settings-icon[data-section="general"] { background: linear-gradient(#a1a1a8, #7c7c83); }
+.settings-icon[data-section="playback"] { background: linear-gradient(#ff5c7c, #fa233b); }
+.settings-icon[data-section="appearance"] { background: linear-gradient(#4aa3ff, #0a72e8); }
+.settings-icon[data-section="lyrics"] { background: linear-gradient(#cf7cf5, #a845e0); }
+.settings-icon[data-section="extensions"] { background: linear-gradient(#ffb340, #f58a07); }
+.settings-icon[data-section="discord"] { background: linear-gradient(#7984f5, #5865f2); }
+.settings-icon[data-section="account"] { background: linear-gradient(#4fd1c5, #1aa3a3); }
+
+/* The page. */
+.settings-detail { display: flex; flex-direction: column; gap: 24px; min-width: 0; overflow-wrap: anywhere; }
+.settings-detail > * { flex-shrink: 0; }
+.settings-header { display: flex; align-items: center; gap: 14px; }
+.settings-header .settings-icon { width: 44px; height: 44px; border-radius: 11px; }
+.settings-header .settings-icon .glyph { width: 26px; height: 26px; }
+.settings-heading { display: flex; flex-direction: column; gap: 2px; min-width: 0; }
+.settings-heading h2 { font-size: var(--type-title); line-height: var(--line-title); letter-spacing: var(--track-title); font-weight: var(--weight-bold); }
+.settings-heading p { color: var(--muted); line-height: var(--line-body); }
+.settings-empty { padding: 30px 4px; color: var(--muted); }
+
+/* A titled card of rows divided by inset rules, with a note under it. */
+.setting-group { display: flex; flex-direction: column; gap: 8px; min-width: 0; }
+.setting-group > * { flex-shrink: 0; }
+.group-title { margin: 0 0 0 4px; font-size: var(--type-headline); line-height: var(--line-headline); letter-spacing: var(--track-headline); font-weight: var(--weight-semibold); color: var(--text); }
+.group-card {
+    display: flex; flex-direction: column;
+    background: var(--surface); border: 1px solid var(--border); border-radius: 12px; overflow: hidden;
+}
+.group-card > * { flex-shrink: 0; }
+.group-card > .setting-row { min-height: 52px; margin: 0 0 0 16px; padding: 10px 16px 10px 0; }
+.group-card > :first-child { border-top: 0; }
+.group-note { margin: 0 4px; font-size: var(--type-secondary); line-height: var(--line-secondary); color: var(--muted); }
+
+.setting-row {
+    display: flex; align-items: center; justify-content: space-between; gap: 14px;
+    min-height: 43px; padding-block: 7px; border-top: 1px solid var(--border);
+}
+.setting-text { display: flex; flex-direction: column; gap: 2px; flex: 1 1 auto; min-width: 0; }
+.setting-label { line-height: var(--line-body); }
+.setting-hint { font-size: var(--type-secondary); line-height: var(--line-secondary); color: var(--muted); }
+.setting-control { flex: 0 1 auto; display: flex; align-items: center; justify-content: flex-end; gap: 10px; min-width: 0; }
+.setting-control[data-dropdown="true"] { flex-shrink: 0; }
+.setting-row :is(input:not(.switch), select) { min-width: 0; max-width: 48%; }
+.setting-row .setting-control :is(select, input) { max-width: none; }
+.setting-control :is(select, input[type="text"], input[type="password"]) { width: clamp(150px, calc(24 * var(--cq, 1cqw)), 230px); }
+.setting-control input[type="number"] { width: 110px; }
+.setting-control input[type="range"] { width: clamp(120px, calc(20 * var(--cq, 1cqw)), 200px); }
+.setting-control .native-slider { flex: none; width: clamp(110px, 17vw, 190px); }
+.settings-detail .native-dropdown { width: clamp(176px, 21vw, 224px); max-width: 100%; }
+.setting-value {
+    flex-shrink: 0; min-width: 4ch; white-space: nowrap; text-align: right;
+    font-variant-numeric: tabular-nums; color: var(--muted);
+}
+.setting-row kbd {
+    display: inline-flex; align-items: center; flex-shrink: 0; height: 24px; padding: 0 8px; border-radius: 6px;
+    font-family: inherit; font-size: var(--type-secondary); line-height: var(--line-secondary); font-weight: var(--weight-medium);
+    white-space: nowrap; background: var(--control-fill); border: 1px solid var(--control-border); color: var(--text);
+}
+.group-card > .setting-row .loading.inline { flex: none; }
+.group-actions { display: flex; flex-wrap: wrap; gap: 8px; padding: 12px 16px; border-top: 1px solid var(--border); }
+.connection-status { padding: 0 16px 12px; color: var(--muted); font-size: var(--type-secondary); line-height: var(--line-secondary); }
+.secret-input { display: flex; flex-direction: column; align-items: flex-end; gap: 6px; }
+.secret-input small { color: var(--muted); font-size: var(--type-secondary); line-height: var(--line-secondary); }
+
+/* Switches. */
+.toggle-switch {
+    display: block; flex: none; position: relative;
+    width: 38px; height: 22px; border-radius: 11px; background: var(--track);
+}
+.switch-knob {
+    position: absolute; top: 2px; left: 2px;
+    width: 18px; height: 18px; border-radius: 50%; background: #fff;
+    box-shadow: 0 1px 2px #0000004d;
+}
+.toggle-switch[aria-checked="true"] { background: var(--accent); }
+.toggle-switch[aria-checked="true"] .switch-knob { left: 18px; }
+.toggle-switch:hover:not([disabled]) { background: color-mix(in srgb, var(--track) 80%, var(--text)); }
+.toggle-switch[aria-checked="true"]:hover:not([disabled]) { background: color-mix(in srgb, var(--accent) 88%, var(--text)); }
+.toggle-switch:active:not([disabled]) .switch-knob { width: 21px; }
+.toggle-switch[aria-checked="true"]:active:not([disabled]) .switch-knob { left: 15px; }
+.toggle-switch[disabled] { opacity: .45; }
+@media (prefers-reduced-motion: no-preference) {
+    .app[data-motion="true"] .switch-knob { transition: left 160ms cubic-bezier(.2, 0, 0, 1), width 120ms ease-out; }
+}
+
+/* Text fields drawn with their placeholder (controls::Placeholder). */
+.setting-control .native-field { flex: none; width: clamp(160px, 22vw, 210px); }
+.setting-control .native-field input { flex: 1 1 auto; width: 100%; min-width: 0; border: 0; }
+
+.accent-editor { display: flex; flex-wrap: wrap; align-items: center; justify-content: flex-end; gap: 6px; }
+.accent-preview { width: 24px; height: 24px; border: 1px solid var(--border); border-radius: 50%; }
+.setting-control .accent-editor .native-field { width: 96px; }
+.setting-row .setting-control .accent-editor input { width: 92px; }
+.accent-editor input[aria-invalid="true"] { color: #ff6b78; }
+
+/* Connection state: a dot and a word. */
+.status-badge {
+    display: flex; align-items: center; gap: 7px; flex: none;
+    height: 24px; padding: 0 10px; border-radius: 999px; background: var(--control-fill);
+    font-size: var(--type-secondary); line-height: var(--line-secondary); font-weight: var(--weight-semibold); white-space: nowrap;
+}
+.status-badge i { display: block; width: 8px; height: 8px; border-radius: 50%; background: var(--muted); }
+.status-badge[data-tone="ok"] i { background: #30d158; }
+.status-badge[data-tone="waiting"] i { background: #ff9f0a; }
+.status-badge[data-tone="error"] i { background: #ff453a; }
+
+/* A card folded under its title row. */
+.disclosure-toggle { cursor: pointer; color: var(--text); text-align: left; }
+.disclosure-toggle > .glyph { flex: none; width: 16px; height: 16px; color: var(--muted); }
+.disclosure-toggle[aria-expanded="true"] > .glyph { transform: rotate(180deg); }
+.disclosure-toggle:hover .setting-label { color: var(--accent-text); }
+
+/* Themes. */
+.theme-choices { display: grid; grid-template-columns: repeat(auto-fill, minmax(104px, 1fr)); gap: 10px; }
+.group-card > .theme-choices { margin: 0; padding: 14px; }
+.theme-choice {
+    display: flex; flex-direction: column; gap: 8px; padding: 6px; border-radius: 10px;
+    background: var(--bg); border: 1px solid var(--border);
+}
+.theme-choice > * { flex-shrink: 0; }
+.theme-choice:hover { border-color: var(--track); }
+.theme-choice[aria-pressed="true"] { border-color: var(--accent); background: var(--accent-tint); }
+.theme-choice strong { padding: 0 3px 3px; font-size: 12px; font-weight: 600; }
+
+/* Narrow windows: the sections become a two-column grid above the page. */
+@container (max-width: 640px) {
+    .settings-layout { grid-template-columns: minmax(0, 1fr); }
+    .settings-tabs { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 4px; }
+}
+.app[data-content-width~="640"] .settings-layout { grid-template-columns: minmax(0, 1fr); }
+.app[data-content-width~="640"] .settings-tabs { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 4px; }
+@container (max-width: 430px) {
+    .settings-detail .setting-row[data-layout="dropdown"] { flex-direction: column; align-items: stretch; gap: 8px; }
+    .settings-detail .setting-row[data-layout="dropdown"] .setting-control { justify-content: flex-start; }
+}
+.app[data-content-width~="430"] .settings-detail .setting-row[data-layout="dropdown"] {
+    flex-direction: column; align-items: stretch; gap: 8px;
+}
+.app[data-content-width~="430"] .settings-detail .setting-row[data-layout="dropdown"] .setting-control {
+    justify-content: flex-start;
+}

@@ -2,21 +2,27 @@
 mod artwork;
 mod controls;
 mod lyric_sync;
+mod marketplace;
 mod media;
 mod pages;
 mod player;
+mod plugins;
 mod preferences;
+pub(crate) mod release_date;
 #[cfg(all(test, feature = "blitz-ui", windows))]
 mod qa;
+mod search;
 mod shell;
+mod system_media;
 #[cfg(feature = "blitz-ui")]
 mod starfield;
+#[cfg(all(test, feature = "blitz-ui", not(feature = "dioxus-ui")))] mod stress;
 mod themes;
 mod video;
 
 use crate::{
     engine::{Engine, Event as CoreEvent},
-    model::{Settings, Theme, settings_path},
+    model::{Settings, settings_path},
 };
 use controls::{ContextMenu, Glyph, IconButton, Transport};
 use dioxus::prelude::*;
@@ -35,6 +41,7 @@ pub fn launch() {
     // Enter the runtime for timers and I/O without running that loop inside a
     // single Tokio task with a finite cooperative polling budget.
     let _runtime = runtime.enter();
+    system_media::set_app_id();
     shell::launch(App, &settings);
 }
 
@@ -90,6 +97,7 @@ struct Ui {
     rail: Signal<Option<RailDrag>>,
     /// The open context menu or popover, by `controls::MenuScope` id.
     menu: Signal<Option<u64>>,
+    search: Signal<search::Search>,
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -166,11 +174,23 @@ impl Ui {
 fn App() -> Element {
     let wake = use_hook(|| Arc::new(Notify::new()));
     let worker_wake = wake.clone();
+    let plugin_wake = wake.clone();
     let player = use_hook(|| {
+        #[cfg(all(test, feature = "blitz-ui", not(feature = "dioxus-ui")))]
+        if let Some(player) = stress::fixture_player() {
+            return CopyValue::new(player);
+        }
+        #[cfg(all(test, feature = "blitz-ui", not(feature = "dioxus-ui")))]
+        if let Some(player) = plugins::tests::fixture_player() {
+            return CopyValue::new(player);
+        }
         let file = settings_path();
         let settings = Settings::load(&file);
         let engine = Engine::start(move || worker_wake.notify_one()).ok();
         let mut player = Player::from_settings(settings, file, engine);
+        // A package's thread wakes the loop below when it has answered.
+        player.plugins.set_waker(Arc::new(move || plugin_wake.notify_one()));
+        player.plugins.load_installed();
         if player.engine.is_some() {
             player.reconnect();
             player.refresh_cover_tone();
@@ -184,8 +204,10 @@ fn App() -> Element {
         queue: Signal::new(0),
         rail: Signal::new(None),
         menu: Signal::new(None),
+        search: Signal::new(search::Search::default()),
     });
     controls::use_overlay();
+    system_media::use_system_media(ui);
     use_future(move || {
         let wake = wake.clone();
         async move {
@@ -205,6 +227,20 @@ fn App() -> Element {
                     .as_ref()
                     .and_then(|engine| engine.events.try_recv().ok())
                 {
+                    let event = match event {
+                        CoreEvent::Search(request, result) => {
+                            let mut search = ui.search;
+                            search.write().receive(request, result);
+                            continue;
+                        }
+                        CoreEvent::ReleaseInfo(id, info) => {
+                            release_date::receive(id, info);
+                            structural = true;
+                            playback = true;
+                            continue;
+                        }
+                        event => event,
+                    };
                     let previous = (player.generation, player.logged_playback);
                     match &event {
                         CoreEvent::Playback(..) | CoreEvent::Lyrics(..) => {}
@@ -215,6 +251,10 @@ fn App() -> Element {
                     player.receive(event);
                     queue |= previous != (player.generation, player.logged_playback);
                 }
+                let plugins = plugins::Host::sync(&mut player);
+                structural |= plugins.structural;
+                playback |= plugins.playback;
+                queue |= plugins.playback;
                 structural |= player.poll_settings_write();
                 let youtube_changed = player.poll_youtube_player();
                 structural |= youtube_changed;
@@ -235,6 +275,7 @@ fn App() -> Element {
                 if playback {
                     player.update_presence();
                 }
+                system_media::update(&player);
                 drop(player);
                 if queue {
                     let mut revision = ui.queue;
@@ -278,10 +319,12 @@ fn App() -> Element {
     let _ = ui.structure.read();
     let player = ui.player.peek();
     let settings = &player.settings;
-    let theme = match settings.appearance {
-        Theme::Dark => "dark",
-        Theme::Light => "light",
-        Theme::System => "system",
+    let plugin_theme = player.plugins.active_theme(settings);
+    let theme = match plugin_theme.and_then(|plugin| plugin.manifest.theme.as_ref()) {
+        Some(_) if settings.extensions.cosmic_sky => "dark",
+        Some(theme) if theme.appearance == plugins::manifest::Appearance::Light => "light",
+        Some(_) => "dark",
+        None => themes::appearance(settings.palette, settings.appearance, settings.extensions.cosmic_sky),
     };
     let [r, g, b] = settings.accent;
     let rail = (ui.rail)();
@@ -296,7 +339,7 @@ fn App() -> Element {
     let mini = settings.mini;
     let lyric_stage = !mini && player.lyrics_stage && settings.extensions.lyric_stage;
     let animations = settings.animations && shell::system_animations_enabled();
-    let theme_tokens = themes::tokens(settings.palette);
+    let theme_tokens = plugin_theme.map_or_else(|| themes::tokens(settings.palette), |plugin| plugin.tokens());
     let cover_tone = player
         .cover_tone
         .as_ref()
@@ -329,8 +372,9 @@ fn App() -> Element {
     let breakpoints = "";
     rsx! {
         if cfg!(feature = "blitz-ui") {
-            NativeBackground { enabled: settings.extensions.cosmic_sky, animated: animations, fast: settings.extensions.cosmic_motion, resizing: rail.is_some() }
+            NativeBackground { enabled: settings.extensions.cosmic_sky, animated: animations, motion: settings.extensions.cosmic_motion, resizing: rail.is_some() }
         }
+        plugins::ui::Styles {}
         div {
             id: "juniper",
             class: if mini { "app mini" } else { "app" },
@@ -338,6 +382,7 @@ fn App() -> Element {
             "data-renderer": if cfg!(feature = "blitz-ui") { "native" } else { "webview" },
             "data-content-width": breakpoints,
             "data-palette": settings.palette.key(),
+            "data-plugin-theme": plugin_theme.map(|plugin| plugin.manifest.id.as_str()),
             "data-stars": settings.extensions.cosmic_sky.to_string(),
             "data-stars-motion": (settings.extensions.cosmic_motion && settings.animations).to_string(),
             "data-mini-expanded": player.mini_expanded.to_string(),
@@ -376,8 +421,11 @@ fn App() -> Element {
                 }
             }
             if rail.is_some() { RailResize {} }
+            if !mini { search::SearchWindow {} }
             PlaybackFeedback {}
             if player.artist_info { pages::ArtistInfo {} }
+            release_date::Dialog {}
+            marketplace::Detail {}
             if player.login.visible { preferences::SignIn {} }
             controls::Overlay {}
         }
@@ -409,12 +457,12 @@ fn root_key(event: KeyboardEvent, ui: Ui) {
 }
 
 #[component]
-fn NativeBackground(enabled: bool, animated: bool, fast: bool, resizing: bool) -> Element {
+fn NativeBackground(enabled: bool, animated: bool, motion: bool, resizing: bool) -> Element {
     #[cfg(feature = "blitz-ui")]
-    return rsx! { starfield::CosmicSky { enabled, animated, fast, resizing } };
+    return rsx! { starfield::CosmicSky { enabled, animated, motion, resizing } };
     #[cfg(not(feature = "blitz-ui"))]
     {
-        let _ = (enabled, animated, fast, resizing);
+        let _ = (enabled, animated, motion, resizing);
         rsx! {}
     }
 }
@@ -428,6 +476,8 @@ fn PlaybackFeedback() -> Element {
     rsx! {
         if let Some((notice, _)) = player.notice {
             div { class: "toast", role: "status", "{notice}" }
+        } else if let Some((notice, _)) = &player.plugins.notice {
+            div { class: "toast plugin-toast", role: "status", "{notice}" }
         } else if player.pending_collection.is_some() {
             div { class: "toast", controls::Loading { label: "Загружаем треки подборки…", inline: true } }
         } else if player.wave_pending {
@@ -446,11 +496,16 @@ fn Sidebar() -> Element {
     let collapsed = player.settings.collapsed;
     let mut library_open = use_signal(|| true);
     let active_tab = player.active_library_tab();
+    let fade = themes::use_sidebar_fade(player.settings.palette);
     rsx! {
-        aside { class: "sidebar", "aria-label": "Навигация",
-            nav {
+        aside { class: "sidebar", "aria-label": "Навигация", "data-fade": fade,
+            nav { id: themes::SIDEBAR_LIST,
                 div { class: "nav-group",
-                    NavButton { view: View::Search, icon: "search", selected: player.view == View::Search }
+                    button { class: "nav-item", title: "Поиск (Ctrl+K)", "aria-label": "Поиск", "aria-haspopup": "dialog",
+                        onclick: move |_| search::open(ui, ""),
+                        Glyph { name: "search" }
+                        span { "Поиск" }
+                    }
                     NavButton { view: View::ForYou, icon: "home", selected: player.view == View::ForYou }
                     NavButton { view: View::Browse, icon: "browse", selected: player.view == View::Browse }
                 }
@@ -476,6 +531,7 @@ fn Sidebar() -> Element {
                     NavButton { view: View::Recent, icon: "history", selected: player.view == View::Recent }
                     NavButton { view: View::Queue, icon: "queue", selected: player.view == View::Queue }
                 }
+                plugins::ui::NavItems {}
             }
             div { class: "sidebar-foot",
                 NavButton { view: View::Settings, icon: "settings", selected: matches!(player.view, View::Settings | View::Connections) }

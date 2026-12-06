@@ -1,0 +1,529 @@
+//! `plugin.json`: what a package is, what it may do and what it adds to the app. The format is
+//! the public contract of API version 1 (docs/plugins.md); unknown fields are refused, so a typo
+//! in a permission or an entry point fails loudly instead of being ignored.
+
+use serde::Deserialize;
+use std::collections::BTreeMap;
+
+use super::view::ViewNode;
+
+/// The API version this build of Juniper implements. A package names the version it was written
+/// for in `api`; a newer one is refused until Juniper implements it.
+pub const API_VERSION: u32 = 1;
+
+/// The file that makes a folder a package.
+pub const MANIFEST_FILE: &str = "plugin.json";
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum Kind {
+    Extension,
+    Theme,
+}
+
+/// What a package may see or do beyond its own settings, page and styles. Nothing else is ever
+/// reachable: Apple Music tokens, credentials, the file system and the network are not part of
+/// the API at all.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum Permission {
+    /// The current song's title, artist, album, duration and the playback state.
+    NowPlaying,
+    /// The lines of the current song's lyrics, as they are sung.
+    Lyrics,
+    /// Which page is open, and opening the app's pages.
+    Navigation,
+    /// Play, pause, next and previous.
+    PlaybackControl,
+    /// Short messages at the bottom of the window.
+    Notifications,
+    /// Up to 64 KiB of the package's own data, kept between launches.
+    Storage,
+}
+
+impl Permission {
+    pub fn key(self) -> &'static str {
+        match self {
+            Self::NowPlaying => "now-playing",
+            Self::Lyrics => "lyrics",
+            Self::Navigation => "navigation",
+            Self::PlaybackControl => "playback-control",
+            Self::Notifications => "notifications",
+            Self::Storage => "storage",
+        }
+    }
+
+    /// What the settings dialog tells the user the package can do.
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::NowPlaying => "Видит, какая песня играет",
+            Self::Lyrics => "Видит текст текущей песни",
+            Self::Navigation => "Видит и открывает разделы приложения",
+            Self::PlaybackControl => "Управляет воспроизведением",
+            Self::Notifications => "Показывает уведомления",
+            Self::Storage => "Хранит свои данные (до 64 КБ)",
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum Appearance {
+    #[default]
+    Dark,
+    Light,
+}
+
+#[derive(Clone, Debug, Default, Deserialize)]
+#[serde(deny_unknown_fields, rename_all = "kebab-case")]
+pub struct ThemeSection {
+    #[serde(default)]
+    pub appearance: Appearance,
+    /// Public colour tokens (`accent`, `bg`, `text`...) without the leading `--`.
+    #[serde(default)]
+    pub tokens: BTreeMap<String, String>,
+    /// A stylesheet in the package, applied while the theme is.
+    #[serde(default)]
+    pub css: Option<String>,
+}
+
+#[derive(Clone, Debug, Deserialize)]
+#[serde(deny_unknown_fields, rename_all = "kebab-case")]
+pub struct ChoiceOption {
+    pub value: String,
+    pub label: String,
+}
+
+#[derive(Clone, Debug, Deserialize)]
+#[serde(tag = "type", rename_all = "kebab-case", deny_unknown_fields)]
+pub enum SettingKind {
+    Toggle {
+        #[serde(default)]
+        default: bool,
+    },
+    Choice {
+        options: Vec<ChoiceOption>,
+        default: String,
+    },
+    Text {
+        #[serde(default)]
+        default: String,
+        #[serde(default = "default_max_length", rename = "max-length")]
+        max_length: usize,
+    },
+    Number {
+        min: f64,
+        max: f64,
+        #[serde(default = "default_step")]
+        step: f64,
+        default: f64,
+    },
+}
+
+fn default_max_length() -> usize {
+    200
+}
+
+fn default_step() -> f64 {
+    1.0
+}
+
+/// One option in the package's settings dialog.
+#[derive(Clone, Debug, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub struct Setting {
+    pub key: String,
+    pub label: String,
+    #[serde(default)]
+    pub hint: String,
+    #[serde(flatten)]
+    pub kind: SettingKind,
+}
+
+impl Setting {
+    pub fn default_value(&self) -> serde_json::Value {
+        match &self.kind {
+            SettingKind::Toggle { default } => (*default).into(),
+            SettingKind::Choice { default, .. } => default.clone().into(),
+            SettingKind::Text { default, .. } => default.clone().into(),
+            SettingKind::Number { default, .. } => (*default).into(),
+        }
+    }
+
+    /// The value the setting takes from what was saved or sent: the default for anything of the
+    /// wrong type, numbers clamped and stepped, text cut to its length, unknown choices refused.
+    pub fn normalize(&self, value: Option<&serde_json::Value>) -> serde_json::Value {
+        let Some(value) = value else {
+            return self.default_value();
+        };
+        match &self.kind {
+            SettingKind::Toggle { .. } => value.as_bool().map_or_else(|| self.default_value(), Into::into),
+            SettingKind::Choice { options, .. } => value
+                .as_str()
+                .filter(|value| options.iter().any(|option| option.value == *value))
+                .map_or_else(|| self.default_value(), Into::into),
+            SettingKind::Text { max_length, .. } => value
+                .as_str()
+                .map_or_else(|| self.default_value(), |text| text.chars().take(*max_length).collect::<String>().into()),
+            SettingKind::Number { min, max, step, .. } => value.as_f64().filter(|number| number.is_finite()).map_or_else(
+                || self.default_value(),
+                |number| {
+                    let stepped = if *step > 0.0 { min + ((number - min) / step).round() * step } else { number };
+                    stepped.clamp(*min, *max).into()
+                },
+            ),
+        }
+    }
+}
+
+/// A page of the package, reached from the sidebar.
+#[derive(Clone, Debug, Deserialize)]
+#[serde(deny_unknown_fields, rename_all = "kebab-case")]
+pub struct PageContribution {
+    pub title: String,
+    #[serde(default = "default_icon")]
+    pub icon: String,
+    /// What the page shows until the package's logic sets a view of its own.
+    pub view: ViewNode,
+}
+
+fn default_icon() -> String {
+    "note".into()
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum MenuPlace {
+    /// The "…" menu of a song, wherever songs are listed.
+    Track,
+}
+
+/// An item the package adds to a menu; choosing it sends the package a `menu` event.
+#[derive(Clone, Debug, Deserialize)]
+#[serde(deny_unknown_fields, rename_all = "kebab-case")]
+pub struct MenuContribution {
+    pub id: String,
+    pub label: String,
+    #[serde(rename = "where")]
+    pub place: MenuPlace,
+}
+
+#[derive(Clone, Debug, Default, Deserialize)]
+#[serde(deny_unknown_fields, rename_all = "kebab-case")]
+pub struct Contributes {
+    #[serde(default)]
+    pub page: Option<PageContribution>,
+    #[serde(default)]
+    pub menu: Vec<MenuContribution>,
+}
+
+/// `plugin.json` as written. [`Manifest::parse`] checks it.
+#[derive(Clone, Debug, Deserialize)]
+#[serde(deny_unknown_fields, rename_all = "kebab-case")]
+pub struct Manifest {
+    pub api: u32,
+    pub id: String,
+    pub kind: Kind,
+    pub name: String,
+    pub version: String,
+    pub author: String,
+    #[serde(default)]
+    pub description: String,
+    #[serde(default)]
+    pub tags: Vec<String>,
+    #[serde(default)]
+    pub homepage: Option<String>,
+    /// `YYYY-MM-DD`: when the package last changed, for sorting the catalogue.
+    #[serde(default)]
+    pub updated: Option<String>,
+    #[serde(default)]
+    pub permissions: Vec<Permission>,
+    /// A PNG in the package shown on its card.
+    #[serde(default)]
+    pub preview: Option<String>,
+    /// A WebAssembly module in the package: the extension's logic.
+    #[serde(default)]
+    pub main: Option<String>,
+    /// Stylesheets in the package, applied while the extension is on.
+    #[serde(default)]
+    pub styles: Vec<String>,
+    #[serde(default)]
+    pub theme: Option<ThemeSection>,
+    #[serde(default)]
+    pub settings: Vec<Setting>,
+    #[serde(default)]
+    pub contributes: Contributes,
+}
+
+/// Built-in catalogue keys and prefixes a package may not take.
+const RESERVED: [&str; 3] = ["juniper", "theme-", "builtin"];
+
+/// The glyphs a page may use as its sidebar icon (`controls::Glyph`).
+pub const PAGE_ICONS: [&str; 12] = [
+    "note", "star", "home", "browse", "library", "album", "artist", "playlist", "history", "lyrics", "queue", "info",
+];
+
+pub(super) fn valid_id(id: &str) -> bool {
+    (3..=64).contains(&id.len())
+        && id.split(['.', '-']).all(|part| !part.is_empty() && part.bytes().all(|byte| byte.is_ascii_lowercase() || byte.is_ascii_digit()))
+        && !RESERVED.iter().any(|reserved| id.starts_with(reserved))
+}
+
+fn valid_version(version: &str) -> bool {
+    let (core, pre) = version.split_once('-').unwrap_or((version, ""));
+    let parts = core.split('.').collect::<Vec<_>>();
+    parts.len() == 3
+        && parts.iter().all(|part| !part.is_empty() && part.len() <= 9 && part.bytes().all(|byte| byte.is_ascii_digit()))
+        && pre.len() <= 32
+        && pre.bytes().all(|byte| byte.is_ascii_alphanumeric() || byte == b'.')
+}
+
+/// `YYYY-MM-DD` as the catalogue's (year, month, day).
+pub(in crate::desktop) fn parse_date(date: &str) -> Option<(u16, u8, u8)> {
+    let mut parts = date.split('-');
+    let year = parts.next()?.parse::<u16>().ok().filter(|year| (2000..=2999).contains(year))?;
+    let month = parts.next()?.parse::<u8>().ok().filter(|month| (1..=12).contains(month))?;
+    let day = parts.next()?.parse::<u8>().ok().filter(|day| (1..=31).contains(day))?;
+    parts.next().is_none().then_some((year, month, day))
+}
+
+/// A path inside the package: relative, without `..`, drive letters or backslashes.
+pub(super) fn valid_path(path: &str) -> bool {
+    !path.is_empty()
+        && path.len() <= 128
+        && !path.contains('\\')
+        && !path.contains(':')
+        && !path.starts_with('/')
+        && path.split('/').all(|part| !part.is_empty() && part != "." && part != "..")
+}
+
+fn short(text: &str, max: usize) -> bool {
+    !text.trim().is_empty() && text.chars().count() <= max && !text.chars().any(char::is_control)
+}
+
+impl Manifest {
+    /// Reads and checks a manifest: a package that fails is listed with the reason and never runs.
+    pub fn parse(json: &str) -> Result<Self, String> {
+        let manifest: Self = serde_json::from_str(json).map_err(|error| format!("plugin.json: {error}"))?;
+        manifest.check()?;
+        Ok(manifest)
+    }
+
+    fn check(&self) -> Result<(), String> {
+        if self.api == 0 || self.api > API_VERSION {
+            return Err(format!("нужна версия API {}, Juniper поддерживает {API_VERSION}", self.api));
+        }
+        if !valid_id(&self.id) {
+            return Err(format!("недопустимый id «{}»: латиница в нижнем регистре, цифры, точки и дефисы, 3–64 символа", self.id));
+        }
+        if !valid_version(&self.version) {
+            return Err(format!("версия «{}» не в формате 1.2.3", self.version));
+        }
+        if !short(&self.name, 48) || !short(&self.author, 48) {
+            return Err("имя и автор — от 1 до 48 символов".into());
+        }
+        if self.description.chars().count() > 240 || self.description.chars().any(char::is_control) {
+            return Err("описание длиннее 240 символов".into());
+        }
+        if self.tags.len() > 5 || !self.tags.iter().all(|tag| short(tag, 20)) {
+            return Err("не больше 5 тегов по 20 символов".into());
+        }
+        if let Some(homepage) = &self.homepage
+            && (!homepage.starts_with("https://") || homepage.len() > 200 || homepage.chars().any(|c| c.is_whitespace() || c.is_control()))
+        {
+            return Err("homepage должен быть адресом https://".into());
+        }
+        if let Some(updated) = &self.updated
+            && parse_date(updated).is_none()
+        {
+            return Err(format!("дата «{updated}» не в формате ГГГГ-ММ-ДД"));
+        }
+        let files = self.preview.iter().chain(&self.main).chain(&self.styles).chain(self.theme.iter().flat_map(|theme| &theme.css));
+        for file in files {
+            if !valid_path(file) {
+                return Err(format!("путь «{file}» должен вести внутрь пакета"));
+            }
+        }
+        if self.styles.len() > 8 {
+            return Err("не больше 8 таблиц стилей".into());
+        }
+        match self.kind {
+            Kind::Theme => {
+                let Some(theme) = &self.theme else {
+                    return Err("у темы нет раздела theme".into());
+                };
+                if self.main.is_some() || !self.styles.is_empty() || !self.permissions.is_empty() || !self.settings.is_empty() {
+                    return Err("тема состоит только из раздела theme: без main, styles, permissions и settings".into());
+                }
+                if self.contributes.page.is_some() || !self.contributes.menu.is_empty() {
+                    return Err("тема ничего не добавляет в интерфейс".into());
+                }
+                for (token, value) in &theme.tokens {
+                    super::sandbox::check_token(token, value)?;
+                }
+            }
+            Kind::Extension => {
+                if self.theme.is_some() {
+                    return Err("раздел theme есть только у тем".into());
+                }
+            }
+        }
+        self.check_settings()?;
+        if let Some(page) = &self.contributes.page {
+            if !short(&page.title, 32) {
+                return Err("название страницы — от 1 до 32 символов".into());
+            }
+            if !PAGE_ICONS.contains(&page.icon.as_str()) {
+                return Err(format!("значок «{}» не из списка: {}", page.icon, PAGE_ICONS.join(", ")));
+            }
+            page.view.check()?;
+        }
+        if self.contributes.menu.len() > 4 {
+            return Err("не больше 4 пунктов меню".into());
+        }
+        for (index, item) in self.contributes.menu.iter().enumerate() {
+            if !valid_key(&item.id) || !short(&item.label, 40) {
+                return Err(format!("пункт меню «{}»: id из латиницы, подпись до 40 символов", item.id));
+            }
+            if self.contributes.menu[..index].iter().any(|other| other.id == item.id) {
+                return Err(format!("пункт меню «{}» повторяется", item.id));
+            }
+        }
+        Ok(())
+    }
+
+    fn check_settings(&self) -> Result<(), String> {
+        if self.settings.len() > 24 {
+            return Err("не больше 24 настроек".into());
+        }
+        for (index, setting) in self.settings.iter().enumerate() {
+            let name = &setting.key;
+            if !valid_key(name) || !short(&setting.label, 60) || setting.hint.chars().count() > 160 {
+                return Err(format!("настройка «{name}»: ключ из латиницы, подпись до 60 символов"));
+            }
+            if self.settings[..index].iter().any(|other| other.key == *name) {
+                return Err(format!("настройка «{name}» повторяется"));
+            }
+            match &setting.kind {
+                SettingKind::Choice { options, default } => {
+                    if options.is_empty() || options.len() > 12 || !options.iter().any(|option| option.value == *default) {
+                        return Err(format!("настройка «{name}»: от 1 до 12 вариантов, значение по умолчанию среди них"));
+                    }
+                    if !options.iter().all(|option| short(&option.label, 40) && short(&option.value, 40)) {
+                        return Err(format!("настройка «{name}»: подписи вариантов до 40 символов"));
+                    }
+                }
+                SettingKind::Number { min, max, step, default } => {
+                    if !(min.is_finite() && max.is_finite() && step.is_finite() && min < max && *step >= 0.0 && (min..=max).contains(&default)) {
+                        return Err(format!("настройка «{name}»: min < max, default между ними"));
+                    }
+                }
+                SettingKind::Text { default, max_length } => {
+                    if *max_length == 0 || *max_length > 2000 || default.chars().count() > *max_length {
+                        return Err(format!("настройка «{name}»: max-length от 1 до 2000"));
+                    }
+                }
+                SettingKind::Toggle { .. } => {}
+            }
+        }
+        Ok(())
+    }
+
+    pub fn allows(&self, permission: Permission) -> bool {
+        self.permissions.contains(&permission)
+    }
+}
+
+/// Keys of settings, menu items and actions: `[a-z0-9_-]`, up to 40 characters.
+pub(super) fn valid_key(key: &str) -> bool {
+    (1..=40).contains(&key.len()) && key.bytes().all(|byte| byte.is_ascii_lowercase() || byte.is_ascii_digit() || byte == b'-' || byte == b'_')
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const MINIMAL: &str = r#"{"api":1,"id":"dev.example.hello","kind":"extension","name":"Hello","version":"1.0.0","author":"Dev"}"#;
+
+    #[test]
+    fn a_minimal_extension_parses() {
+        let manifest = Manifest::parse(MINIMAL).unwrap();
+        assert_eq!(manifest.id, "dev.example.hello");
+        assert_eq!(manifest.kind, Kind::Extension);
+        assert!(manifest.permissions.is_empty() && manifest.main.is_none());
+    }
+
+    fn with(field: &str) -> String {
+        MINIMAL.replacen('}', &format!(",{field}}}"), 1)
+    }
+
+    #[test]
+    fn mistakes_are_refused_with_a_reason() {
+        let cases = [
+            MINIMAL.replace("\"api\":1", "\"api\":2"),
+            MINIMAL.replace("dev.example.hello", "Dev Example"),
+            MINIMAL.replace("dev.example.hello", "juniper.core"),
+            MINIMAL.replace("dev.example.hello", "theme-nord-dark"),
+            MINIMAL.replace("1.0.0", "1.0"),
+            with(r#""permissions":["tokens"]"#),
+            with(r#""permision":["lyrics"]"#),
+            with(r#""main":"../evil.wasm""#),
+            with(r#""main":"C:/evil.wasm""#),
+            with(r#""styles":["/etc/passwd"]"#),
+            with(r#""homepage":"http://example.com""#),
+            with(r#""updated":"2026-13-01""#),
+            with(r#""theme":{"tokens":{}}"#),
+            MINIMAL.replace("extension", "theme"),
+            with(r#""settings":[{"key":"a","label":"A","type":"choice","options":[{"value":"x","label":"X"}],"default":"y"}]"#),
+            with(r#""settings":[{"key":"a","label":"A","type":"toggle"},{"key":"a","label":"B","type":"toggle"}]"#),
+            with(r#""contributes":{"page":{"title":"P","icon":"rocket","view":{"type":"text","text":"x"}}}"#),
+        ];
+        for case in cases {
+            assert!(Manifest::parse(&case).is_err(), "accepted {case}");
+        }
+    }
+
+    #[test]
+    fn a_theme_only_carries_its_theme() {
+        let theme = r##"{"api":1,"id":"dev.example.rose","kind":"theme","name":"Rose","version":"0.1.0","author":"Dev",
+            "theme":{"appearance":"light","tokens":{"accent":"#e0457b","bg":"rgb(255 240 244)"},"css":"theme.css"}}"##;
+        let manifest = Manifest::parse(theme).unwrap();
+        assert_eq!(manifest.theme.as_ref().unwrap().appearance, Appearance::Light);
+        for extra in [r#""main":"a.wasm""#, r#""permissions":["lyrics"]"#, r#""styles":["a.css"]"#] {
+            let bad = theme.replacen("\"theme\":", &format!("{extra},\"theme\":"), 1);
+            assert!(Manifest::parse(&bad).is_err(), "{extra}");
+        }
+        let token = theme.replace("rgb(255 240 244)", "red;} body{display:none");
+        assert!(Manifest::parse(&token).is_err());
+        let unknown = theme.replace("\"bg\"", "\"user-accent\"");
+        assert!(Manifest::parse(&unknown).is_err());
+    }
+
+    #[test]
+    fn settings_values_are_normalized() {
+        let manifest = Manifest::parse(&with(
+            r#""settings":[
+                {"key":"on","label":"On","type":"toggle","default":true},
+                {"key":"mode","label":"Mode","type":"choice","options":[{"value":"a","label":"A"},{"value":"b","label":"B"}],"default":"a"},
+                {"key":"name","label":"Name","type":"text","max-length":3},
+                {"key":"size","label":"Size","type":"number","min":10,"max":20,"step":2,"default":12}]"#,
+        ))
+        .unwrap();
+        let [on, mode, name, size] = &manifest.settings[..] else { panic!() };
+        use serde_json::json;
+        assert_eq!(on.normalize(None), json!(true));
+        assert_eq!(on.normalize(Some(&json!("yes"))), json!(true));
+        assert_eq!(mode.normalize(Some(&json!("b"))), json!("b"));
+        assert_eq!(mode.normalize(Some(&json!("c"))), json!("a"));
+        assert_eq!(name.normalize(Some(&json!("abcdef"))), json!("abc"));
+        assert_eq!(size.normalize(Some(&json!(15.2))), json!(16.0));
+        assert_eq!(size.normalize(Some(&json!(99))), json!(20.0));
+    }
+
+    #[test]
+    fn dates_and_paths() {
+        assert_eq!(parse_date("2026-12-06"), Some((2026, 12, 6)));
+        assert_eq!(parse_date("2026-12-06-1"), None);
+        assert!(valid_path("css/theme.css") && !valid_path("css/../x") && !valid_path("a\\b") && !valid_path(""));
+    }
+}

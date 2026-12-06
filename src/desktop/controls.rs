@@ -2,10 +2,11 @@ use super::{
     Ui,
     media::Cover,
     player::{CollectionAction, Player, TrackAction, View, supports_collection_play},
-    request_close, shell, time_text,
+    release_date::{Placement, ReleaseDate},
+    request_close, search, shell, time_text,
 };
 use crate::{
-    catalog::Collection,
+    catalog::{Collection, FavoriteTarget},
     engine::Command,
     model::{Playback, Repeat},
 };
@@ -116,6 +117,7 @@ pub(super) fn Glyph(name: &'static str) -> Element {
             "M4 6h13M4 10h13M4 14h6m5 4v-6l5-1v5.5M15 18a1.8 1.8 0 1 1-3.6 0 1.8 1.8 0 0 1 3.6 0Zm5-1.5a1.8 1.8 0 1 1-3.6 0 1.8 1.8 0 0 1 3.6 0Z"
         }
         "down" => "m6 9 6 6 6-6",
+        "check" => "m5 12.5 4.5 4.5L19 7.5",
         "star" => "m12 3 2.7 5.5 6.1.9-4.4 4.3 1 6.1-5.4-2.9-5.4 2.9 1-6.1-4.4-4.3 6.1-.9z",
         "history" => "M3 10a9 9 0 1 1 1.4 7M3 5v5h5m4-3v5l3 2",
         "settings" => "M4 6h16M4 12h16M4 18h16M9 4v4m6 2v4m-5 2v4",
@@ -136,12 +138,15 @@ pub(super) fn Glyph(name: &'static str) -> Element {
         "window-restore" => "M9 6h9v9M6 9h9v9H6z",
         "share" => "M12 15V3m-4 4 4-4 4 4M8 10H5v10h14V10h-3",
         "info" => "M12 11v5M21 12a9 9 0 1 1-18 0 9 9 0 0 1 18 0Z",
+        // The "i" alone, for a round button that is its own circle.
+        "about" => "M10.5 10.5H12v7m-2 0h4",
         _ => "",
     };
     // Dots are filled circles: Vello draws no round caps on a zero-length stroke.
     let filled = match name {
         "more" => "M7.1 12a2.1 2.1 0 1 1-4.2 0 2.1 2.1 0 0 1 4.2 0Zm7 0a2.1 2.1 0 1 1-4.2 0 2.1 2.1 0 0 1 4.2 0Zm7 0a2.1 2.1 0 1 1-4.2 0 2.1 2.1 0 0 1 4.2 0Z",
         "info" => "M13 8a1 1 0 1 1-2 0 1 1 0 0 1 2 0Z",
+        "about" => "M13.2 6.6a1.2 1.2 0 1 1-2.4 0 1.2 1.2 0 0 1 2.4 0Z",
         "star-filled" => "m12 3 2.7 5.5 6.1.9-4.4 4.3 1 6.1-5.4-2.9-5.4 2.9 1-6.1-4.4-4.3 6.1-.9z",
         "play" => "M8 4.7a1 1 0 0 1 1.55-.83l11 7.33a1 1 0 0 1 0 1.66l-11 7.33A1 1 0 0 1 8 19.36z",
         "pause" => "M7 5h3.5v14H7zm6.5 0H17v14h-3.5z",
@@ -185,7 +190,7 @@ pub(super) fn IconButton(
 }
 
 #[component]
-fn Spinner() -> Element {
+pub(super) fn Spinner() -> Element {
     rsx! { span { class: "spinner", "aria-hidden": "true" } }
 }
 
@@ -315,7 +320,6 @@ pub(super) fn ContextMenu(
     #[cfg(feature = "blitz-ui")]
     {
         use_native_overlay(scope.id, panel);
-        let window = shell::use_window();
         return rsx! {
             div { class: "context-anchor {class}",
                 button {
@@ -326,7 +330,7 @@ pub(super) fn ContextMenu(
                     onclick: move |event| {
                         event.stop_propagation();
                         if open { close_menu(ui); } else {
-                            scope.open_from_trigger(ui, window.clone(), event, flyout);
+                            scope.open_from_trigger(ui, shell::window(), event, flyout);
                         }
                     },
                     Glyph { name: icon }
@@ -587,14 +591,21 @@ fn DropdownList(
     label: &'static str,
     anchor: shell::ElementRect,
     count: usize,
+    /// The chosen option, scrolled into the middle of a long list.
+    selected: Option<usize>,
     close: EventHandler<()>,
     children: Element,
 ) -> Element {
     const EDGE: f64 = 8.0;
     const GAP: f64 = 4.0;
-    let [width, height] = shell::use_window().viewport();
-    // `.dropdown-item` is 34 px tall with a 1 px gap; 5 px padding and a 1 px border per side.
-    let wanted = count as f64 * 35.0 + 12.0;
+    /// A `.dropdown-item` row and the gap under it (native.css).
+    const ROW: f64 = 34.0;
+    /// Long lists scroll instead of covering the window.
+    const TALLEST: f64 = 360.0;
+    let window = shell::use_window();
+    let [width, height] = window.viewport();
+    // Rows, less the last gap, inside 6 px of padding and a 1 px border per side.
+    let wanted = count as f64 * ROW - 2.0 + 14.0;
     let below = height - (anchor.y + anchor.height) - GAP - EDGE;
     let above = anchor.y - GAP - EDGE;
     let (vertical, room) = if below >= wanted.min(240.0) || below >= above {
@@ -602,8 +613,18 @@ fn DropdownList(
     } else {
         (format!("bottom:{:.0}px;", height - anchor.y + GAP), above)
     };
+    let room = room.min(TALLEST).max(1.0);
     let list_width = anchor.width.max(120.0);
     let left = anchor.x.clamp(EDGE, (width - list_width - EDGE).max(EDGE));
+    let id = use_hook(|| format!("dropdown-list-{}", next_control_id()));
+    let scroll_id = id.clone();
+    // Once, after the list is in the document.
+    use_effect(move || {
+        let offset = selected.map_or(0.0, |index| index as f64 * ROW + ROW / 2.0 - room / 2.0);
+        if wanted > room && offset > 0.0 {
+            window.scroll_by(&scroll_id, 0.0, offset.min(wanted - room));
+        }
+    });
     rsx! {
         div { class: "menu-shade",
             onmousedown: move |event| {
@@ -612,8 +633,8 @@ fn DropdownList(
             },
             onclick: move |event| { event.stop_propagation(); close.call(()); },
         }
-        div { class: "context-menu dropdown-list", role: "menu", "aria-label": label,
-            style: "left:{left:.0}px;{vertical}min-width:{list_width:.0}px;max-height:{room.max(1.0):.0}px",
+        div { id, class: "context-menu dropdown-list", role: "listbox", "aria-label": label,
+            style: "left:{left:.0}px;{vertical}min-width:{list_width:.0}px;max-height:{room:.0}px",
             onclick: move |event| { event.stop_propagation(); close.call(()); },
             {children}
         }
@@ -657,12 +678,11 @@ pub(super) fn Dropdown(
         let inline_menu = try_consume_context::<InPopover>().map(|popover| popover.0);
         let inline = inline_menu.is_some();
         let active = inline_menu.unwrap_or(ui.menu)() == Some(scope.id);
-        let window = shell::use_window();
+        // Absent only in headless tests, which render settings pages without a window.
+        let window = use_hook(try_consume_context::<shell::Window>);
         let options_len = options.len();
-        let selected = options
-            .iter()
-            .find(|item| item.value == value)
-            .map_or_else(|| "—".to_owned(), |item| item.label.clone());
+        let chosen_index = options.iter().position(|item| item.value == value);
+        let selected = chosen_index.map_or_else(|| "—".to_owned(), |index| options[index].label.clone());
         let keyboard_options = options.clone();
         let keyboard_value = value.clone();
         // The list opens from the measured select, like a WebView `select`: inside a popover it is
@@ -679,7 +699,8 @@ pub(super) fn Dropdown(
             menu.set(Some(scope.id));
             let window = window.clone();
             spawn(async move {
-                if let Some(rect) = window.measure(scope.anchor_id()).await
+                if let Some(window) = window
+                    && let Some(rect) = window.measure(scope.anchor_id()).await
                     && *menu.peek() == Some(scope.id)
                 {
                     anchor.set(Some(rect));
@@ -703,7 +724,7 @@ pub(super) fn Dropdown(
                     rsx! {
                         button {
                             key: "{item.value}",
-                            class: "dropdown-item", role: "menuitemradio", "aria-checked": chosen.to_string(),
+                            class: "dropdown-item", role: "option", "aria-selected": chosen.to_string(),
                             "data-selected": chosen.to_string(), disabled: item.disabled,
                             onclick: move |event| {
                                 event.stop_propagation();
@@ -716,7 +737,8 @@ pub(super) fn Dropdown(
                                 change.call(keyboard_value.clone());
                                 close(());
                             },
-                            "{item.label}"
+                            span { class: "dropdown-check", if chosen { Glyph { name: "check" } } }
+                            span { class: "dropdown-label", "{item.label}" }
                         }
                     }
                 }
@@ -724,7 +746,7 @@ pub(super) fn Dropdown(
         };
         let list = anchor().filter(|_| active).map(|rect| {
             rsx! {
-                DropdownList { label, anchor: rect, count: options_len, close, {panel} }
+                DropdownList { label, anchor: rect, count: options_len, selected: chosen_index, close, {panel} }
             }
         });
         if inline {
@@ -736,7 +758,7 @@ pub(super) fn Dropdown(
             div { class: if inline { "inline-dropdown" } else { "native-dropdown" },
                 button {
                     id: scope.anchor_id(), class: "native-select", "aria-label": label, title: label, disabled,
-                    "aria-haspopup": "menu", "aria-expanded": active.to_string(),
+                    "aria-haspopup": "listbox", "aria-expanded": active.to_string(),
                     onmousedown: stop_window_drag,
                     onclick: move |event| {
                         event.stop_propagation();
@@ -748,11 +770,16 @@ pub(super) fn Dropdown(
                             key_toggle();
                             return;
                         }
-                        if matches!(event.key(), Key::ArrowUp | Key::ArrowDown) {
+                        // Like a Windows combo box: the arrows step through the options (the open
+                        // list follows), Home and End jump to the ends.
+                        if matches!(event.key(), Key::ArrowUp | Key::ArrowDown | Key::Home | Key::End) {
                             let mut available = keyboard_options.iter().filter(|item| !item.disabled).collect::<Vec<_>>();
-                            if event.key() == Key::ArrowUp { available.reverse(); }
+                            if matches!(event.key(), Key::ArrowUp | Key::End) { available.reverse(); }
                             let current = available.iter().position(|item| item.value == keyboard_value);
-                            let item = current.and_then(|index| available.get(index + 1)).or_else(|| available.first());
+                            let item = match event.key() {
+                                Key::Home | Key::End => available.first(),
+                                _ => current.and_then(|index| available.get(index + 1)).or_else(|| available.first()),
+                            };
                             if let Some(item) = item {
                                 event.prevent_default();
                                 event.stop_propagation();
@@ -760,7 +787,7 @@ pub(super) fn Dropdown(
                             }
                         }
                     },
-                    span { "{selected}" }
+                    span { class: "native-select-value", "{selected}" }
                     Glyph { name: "down" }
                 }
             }
@@ -803,15 +830,40 @@ pub(super) fn CollectionMenu(item: Collection) -> Element {
     let playback = supports_collection_play(&item) && player.playable();
     let open = item.clone();
     let search = item.name.clone();
+    let target = FavoriteTarget::Collection(Box::new(item.clone()));
+    let favorite = target.key().is_some().then(|| player.favorite_control(&target));
     rsx! {
         button { onclick: move |_| ui.update(|p| p.open_collection(open.clone())), "{opens}" }
         if playback {
             hr {}
             CollectionPlaybackMenu { item }
         }
+        if let Some(favorite) = favorite {
+            hr {}
+            button { disabled: !favorite.enabled, title: favorite.tooltip,
+                onclick: move |_| ui.update(|p| p.toggle_favorite(target.clone())),
+                "{favorite.label}"
+            }
+        }
         if player.has_catalog() {
             hr {}
-            button { onclick: move |_| ui.update(|p| p.search_for(search.clone())), "Найти в Apple Music" }
+            button { onclick: move |_| super::search::open(ui, &search), "Найти в Apple Music" }
+        }
+    }
+}
+
+/// The heart of an Apple Music favorite: shows the account's state and toggles it.
+/// Disabled, with a tooltip saying why, while no Apple Music account is connected.
+#[component]
+pub(super) fn FavoriteButton(target: FavoriteTarget, #[props(default = "")] class: &'static str) -> Element {
+    let ui = use_context::<Ui>();
+    let _ = ui.structure.read();
+    let favorite = ui.player.peek().favorite_control(&target);
+    let icon = if favorite.active { "star-filled" } else { "star" };
+    rsx! {
+        IconButton { class, icon, label: favorite.tooltip,
+            active: favorite.active, disabled: !favorite.enabled, busy: favorite.busy,
+            action: move |_| ui.update(|p| p.toggle_favorite(target.clone())),
         }
     }
 }
@@ -891,6 +943,7 @@ pub(super) fn Transport() -> Element {
                 PlayerControls {}
             }
             if !mini { NowPlaying {} }
+            if !mini && super::themes::edge_progress(player.settings.palette) { NowProgress {} }
             div { class: "title-end",
               div { class: "player-tools",
                 Volume {}
@@ -1082,7 +1135,8 @@ pub(super) fn Slider(
         let slider_id = use_hook(next_control_id);
         let id = format!("native-slider-{slider_id}");
         let anchor = id.clone();
-        let window = shell::use_window();
+        // Absent only in headless tests, which render settings pages without a window.
+        let window = use_hook(try_consume_context::<shell::Window>);
         let NativeControls { mut drag, .. } = use_context();
         use_drop(move || {
             if drag
@@ -1109,7 +1163,7 @@ pub(super) fn Slider(
                     let anchor = anchor.clone();
                     let window = window.clone();
                     spawn(async move {
-                        let bounds = window.measure(anchor).await
+                        let bounds = match window { Some(window) => window.measure(anchor).await, None => None }
                             .filter(|rect| rect.width > 0.0)
                             .map(|rect| (rect.x, rect.width));
                         if let Some(active) = drag.write().as_mut().filter(|active| active.sequence == sequence) {
@@ -1265,12 +1319,9 @@ fn NowPlaying() -> Element {
         .map_or("Выберите трек", |track| track.title.as_str());
     let artist = track.as_ref().map_or("", |track| track.artist.as_str());
     let album = track.as_ref().map_or("", |track| track.album.as_str());
-    let available = player.playable();
     let catalog = player.has_catalog();
-    let duration = player.duration();
-    let position = player
-        .seek
-        .map_or_else(|| player.position(), |value| value as u64);
+    // Dribbblish and Sleek draw the progress along the title bar instead (see Transport).
+    let edge_progress = !mini && super::themes::edge_progress(player.settings.palette);
     let quality = player.state.format.as_ref().and_then(|format| {
         let quality = format.quality()?;
         Some(format!(
@@ -1280,14 +1331,6 @@ fn NowPlaying() -> Element {
         ))
     });
     let art = track.as_ref().and_then(|track| track.art.clone());
-    let release_date = track
-        .as_ref()
-        .filter(|_| player.settings.extensions.release_date)
-        .and_then(|track| {
-            let date = super::pages::localized_release_date(&track.release_date)?;
-            let age = release_age(&track.release_date);
-            Some(age.map_or(date.clone(), |age| format!("{date} · {age}")))
-        });
     let title_action = track
         .as_ref()
         .is_some_and(|track| track.playable() && !album.is_empty())
@@ -1296,11 +1339,15 @@ fn NowPlaying() -> Element {
         .clone()
         .filter(|_| catalog && !artist.trim().is_empty());
     let album_window = window.clone();
+    let actions = track.clone().filter(|_| !mini);
+    // One card in every palette: the artwork flush left, the favourite and the menu in
+    // equal columns either side of the centred text, the progress along the bottom edge
+    // and the release-date pill hanging below.
     rsx! {
         div { class: "now",
             Cover { art, pixels: 128, class: "now-art" }
-            if !mini && let Some(date) = release_date.as_deref() {
-                span { class: "release-date-pill", title: "Дата релиза", "{date}" }
+            if let Some(track) = actions.clone() {
+                FavoriteButton { class: "now-favorite", target: FavoriteTarget::Song(track) }
             }
             div { class: "now-meta",
                 div { class: "now-heading",
@@ -1310,12 +1357,7 @@ fn NowPlaying() -> Element {
                             ui.update(Player::open_current_album);
                         }, "{title}" }
                     } else { strong { class: "now-title", "{title}" } }
-                    if let Some(track) = track.as_ref().filter(|_| !mini) {
-                        ContextMenu { label: "Действия с треком", class: "now-menu",
-                            if let Some(quality) = quality { div { class: "menu-note", "{quality}" } }
-                            TrackMenu { track: track.clone() }
-                        }
-                    }
+                    ReleaseDate { placement: Placement::SongName }
                 }
                 div { class: "now-subtitle",
                     if let Some(artist_track) = artist_action {
@@ -1332,68 +1374,64 @@ fn NowPlaying() -> Element {
                         if !artist.is_empty() { span { class: "now-separator", "—" } }
                         span { class: "now-album", title: "{album}", "{album}" }
                     }
+                    ReleaseDate { placement: Placement::Artist }
                 }
             }
-            if duration > 0 {
-                div { class: "now-progress",
-                    div { class: "now-times", "aria-hidden": "true",
-                        time { "{time_text(position)}" }
-                        time { "{time_text(duration)}" }
-                    }
-                    Slider {
-                        min: 0.0, max: duration as f64, step: 100.0, value: position as f64,
-                        disabled: !available || !matches!(player.state.status, Playback::Playing | Playback::Paused),
-                        label: "Позиция воспроизведения",
-                        value_text: format!("{} из {}", time_text(position), time_text(duration)),
-                        change: move |position| {
-                            let mut state = ui.player;
-                            state.write().seek = Some(position);
-                            ui.changed(false);
-                        },
-                        commit: move |position| ui.transport(|player| {
-                            player.seek = None;
-                            player.seek_to(position as u64);
-                        }),
-                    }
+            if let Some(track) = actions {
+                ContextMenu { label: "Действия с треком", class: "now-menu",
+                    if let Some(quality) = quality { div { class: "menu-note", "{quality}" } }
+                    TrackMenu { track }
                 }
             }
-            if let Some(track) = track.filter(|_| !mini) {
-                {
-                    let is_favorite = player.remote_favorite(&track);
-                    let can_favorite = catalog && track.playable() && !player.favorite_pending && !is_favorite;
-                    let favorite_label = if is_favorite { "В избранном Apple Music" } else { "В избранное Apple Music" };
-                    rsx! {
-                        div { class: "now-actions",
-                            IconButton { class: "now-favorite", icon: "star-filled", label: favorite_label,
-                                active: is_favorite, disabled: !can_favorite, busy: player.favorite_pending,
-                                action: move |_| ui.update(|p| p.track_action(&track, TrackAction::Favorite)) }
-                        }
-                    }
-                }
+            if !edge_progress { NowProgress {} }
+            ReleaseDate { placement: Placement::Pill }
+        }
+    }
+}
+
+/// The playback position slider. `--progress` and `.progress-tooltip` carry Dribbblish's
+/// "elapsed / duration" tooltip (theme.js), which themes.css shows and places.
+#[component]
+pub(super) fn NowProgress() -> Element {
+    let ui = use_context::<Ui>();
+    let _ = ui.playback.read();
+    let player = ui.player.peek();
+    let available = player.playable();
+    let duration = player.duration();
+    let position = player
+        .seek
+        .map_or_else(|| player.position(), |value| value as u64);
+    if duration == 0 {
+        return rsx! {};
+    }
+    let progress = (position as f64 / duration as f64).clamp(0.0, 1.0) * 100.0;
+    rsx! {
+        div { class: "now-progress", style: "--progress:{progress:.4}%",
+            div { class: "now-times", "aria-hidden": "true",
+                time { "{time_text(position)}" }
+                time { "{time_text(duration)}" }
             }
+            Slider {
+                min: 0.0, max: duration as f64, step: 100.0, value: position as f64,
+                disabled: !available || !matches!(player.state.status, Playback::Playing | Playback::Paused),
+                label: "Позиция воспроизведения",
+                value_text: format!("{} из {}", time_text(position), time_text(duration)),
+                change: move |position| {
+                    let mut state = ui.player;
+                    state.write().seek = Some(position);
+                    ui.changed(false);
+                },
+                commit: move |position| ui.transport(|player| {
+                    player.seek = None;
+                    player.seek_to(position as u64);
+                }),
+            }
+            span { class: "progress-tooltip", "aria-hidden": "true", "{time_text(position)} / {time_text(duration)}" }
         }
     }
 }
 
 // Month-based age adapted from Beautiful Release Date (MIT).
-fn release_age(raw: &str) -> Option<String> {
-    let date =
-        time::Date::parse(raw, &time::format_description::well_known::Iso8601::DEFAULT).ok()?;
-    let now = time::OffsetDateTime::now_utc().date();
-    if date > now {
-        return None;
-    }
-    let year_delta = now.year() - date.year();
-    let month_delta = i32::from(u8::from(now.month())) - i32::from(u8::from(date.month()));
-    let months = (year_delta * 12 + month_delta - i32::from(now.day() < date.day())).max(0);
-    match (months / 12, months % 12) {
-        (0, 0) => None,
-        (0, months) => Some(format!("{months} мес.")),
-        (years, 0) => Some(format!("{years} г.")),
-        (years, months) => Some(format!("{years} г. {months} мес.")),
-    }
-}
-
 #[component]
 fn Volume() -> Element {
     let ui = use_context::<Ui>();
@@ -1444,29 +1482,13 @@ pub(super) fn TrackMenu(
     let playable = track.playable();
     let catalog = player.has_catalog();
     let available = playable && player.playable();
-    let remote_favorite =
-        playable && catalog && !player.favorite_pending && !player.remote_favorite(&track);
-    let local_label = if player
-        .settings
-        .local_favorites
-        .iter()
-        .any(|item| item.same_song(&track))
-    {
-        "Убрать из локального избранного"
-    } else {
-        "Сохранить локально"
-    };
+    let favorite = player.favorite_control(&FavoriteTarget::Song(track.clone()));
     let play = queue_index.map_or(TrackAction::Play, TrackAction::Jump);
     let mut options = vec![
         (play, "Воспроизвести", available),
         (TrackAction::Next, "Воспроизвести следующим", available),
         (TrackAction::Queue, "Добавить в очередь", available),
-        (
-            TrackAction::Favorite,
-            "В избранное Apple Music",
-            remote_favorite,
-        ),
-        (TrackAction::Local, local_label, true),
+        (TrackAction::Favorite, favorite.label, favorite.enabled),
     ];
     if catalog {
         if !track.artist.trim().is_empty() {
@@ -1490,6 +1512,7 @@ pub(super) fn TrackMenu(
                     div { key: "{label}", class: "menu-row",
                         if matches!(action, TrackAction::Favorite | TrackAction::Remove(_)) { hr {} }
                         button { disabled: !enabled,
+                            title: matches!(action, TrackAction::Favorite).then_some(favorite.tooltip),
                             onclick: {
                                 let window = shell::window();
                                 move |_| {
@@ -1521,6 +1544,7 @@ pub(super) fn TrackMenu(
                 }
             }
         }
+        super::plugins::ui::TrackMenuItems { track: track.clone() }
     }
 }
 
@@ -1544,9 +1568,28 @@ fn toggle_mini(ui: Ui, window: &shell::Window) {
 
 #[cfg(not(feature = "blitz-ui"))]
 pub(super) fn shortcut(event: KeyboardEvent, ui: Ui) {
-    if run_shortcut(ui, event.key(), event.modifiers()) {
+    if run_shortcut(ui, latin_key(&event), event.modifiers()) {
         event.prevent_default();
     }
+}
+
+/// A letter shortcut names its physical key on layouts without Latin letters.
+#[cfg(not(feature = "blitz-ui"))]
+fn latin_key(event: &KeyboardEvent) -> Key {
+    let key = event.key();
+    if !matches!(&key, Key::Character(text) if !text.is_ascii()) {
+        return key;
+    }
+    let letter = match event.code() {
+        Code::KeyF => "f",
+        Code::KeyK => "k",
+        Code::KeyL => "l",
+        Code::KeyM => "m",
+        Code::Comma => ",",
+        Code::Period => ".",
+        _ => return key,
+    };
+    Key::Character(letter.into())
 }
 
 #[cfg(test)]
@@ -1594,6 +1637,21 @@ fn run_shortcut(ui: Ui, key: Key, modifiers: Modifiers) -> bool {
         close_menu(ui);
         return true;
     }
+    if key == Key::Escape && search::is_open(ui) {
+        search::close(ui);
+        return true;
+    }
+    if control && !alt && !shift && matches!(&key, Key::Character(key) if matches!(key.as_str(), "f" | "k")) {
+        if search::is_open(ui) {
+            search::close(ui);
+        } else {
+            if ui.player.peek().settings.mini {
+                shell::later(shell::window(), move |window| toggle_mini(ui, window));
+            }
+            search::open(ui, "");
+        }
+        return true;
+    }
     let action: fn(&mut Player) = match (control, alt, shift, &key) {
         (false, true, false, Key::ArrowLeft) | (_, _, _, Key::BrowserBack) => Player::go_back,
         (false, true, false, Key::ArrowRight) | (_, _, _, Key::BrowserForward) => {
@@ -1628,7 +1686,6 @@ fn run_shortcut(ui: Ui, key: Key, modifiers: Modifiers) -> bool {
         (true, false, false, Key::Character(key)) => match key.as_str() {
             "." => |p| p.send(Command::Stop(p.generation)),
             "," => |p| p.navigate(View::Settings),
-            "f" => |p| p.navigate(View::Search),
             "l" => Player::open_current_album,
             _ => return false,
         },

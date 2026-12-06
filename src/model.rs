@@ -360,11 +360,24 @@ pub struct Extensions {
     pub lyric_stage: bool,
     pub queue_time: bool,
     pub release_date: bool,
+    pub release_date_options: ReleaseDateSettings,
     pub cosmic_sky: bool,
     pub cosmic_motion: bool,
     pub wave_mini: bool,
     pub wave_mode: WaveMode,
     pub yandex_artist: bool,
+    /// Third-party packages (desktop::plugins) by id: on or off, and their settings.
+    pub plugins: std::collections::BTreeMap<String, PluginState>,
+    /// The id of the third-party theme in use, which replaces `Settings::palette`.
+    pub plugin_theme: Option<String>,
+}
+
+/// What Juniper keeps for one third-party package.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct PluginState {
+    pub enabled: bool,
+    pub settings: serde_json::Map<String, serde_json::Value>,
 }
 
 impl Default for Extensions {
@@ -375,13 +388,111 @@ impl Default for Extensions {
             lyric_stage: true,
             queue_time: true,
             release_date: true,
+            release_date_options: ReleaseDateSettings::default(),
             cosmic_sky: false,
             cosmic_motion: false,
             wave_mini: true,
             wave_mode: WaveMode::Off,
             yandex_artist: true,
+            plugins: std::collections::BTreeMap::new(),
+            plugin_theme: None,
         }
     }
+}
+
+/// Options of the Beautiful Release Date extension, as its settings menu offers them.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct ReleaseDateSettings {
+    /// Saved as `placement`: the old `position` key, which defaulted to the song name, is dropped.
+    #[serde(rename = "placement")]
+    pub position: ReleaseDatePosition,
+    pub format: ReleaseDateFormat,
+    pub separator: ReleaseDateSeparator,
+    pub refresh_button: bool,
+    pub lyrics_fullscreen: bool,
+    pub color: ReleaseDateColor,
+    pub size: ReleaseDateSize,
+    pub weight: ReleaseDateWeight,
+    pub explicit_badge: bool,
+    pub age: bool,
+    pub label: bool,
+    pub album_badge: bool,
+    pub anniversary: bool,
+}
+
+impl Default for ReleaseDateSettings {
+    fn default() -> Self {
+        Self {
+            position: ReleaseDatePosition::default(),
+            format: ReleaseDateFormat::default(),
+            separator: ReleaseDateSeparator::default(),
+            refresh_button: true,
+            lyrics_fullscreen: true,
+            color: ReleaseDateColor::default(),
+            size: ReleaseDateSize::default(),
+            weight: ReleaseDateWeight::default(),
+            explicit_badge: true,
+            age: true,
+            label: true,
+            album_badge: true,
+            anniversary: true,
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum ReleaseDatePosition {
+    SongName,
+    Artist,
+    #[default]
+    Pill,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum ReleaseDateFormat {
+    #[default]
+    DayMonthYear,
+    MonthDayYear,
+    YearMonthDay,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum ReleaseDateSeparator {
+    #[default]
+    Dot,
+    Dash,
+    Off,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum ReleaseDateColor {
+    #[default]
+    Default,
+    Text,
+    Subtext,
+    Accent,
+    AccentText,
+    White,
+    Green,
+    Blue,
+    Red,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum ReleaseDateSize {
+    Small,
+    #[default]
+    Default,
+    Large,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum ReleaseDateWeight {
+    #[default]
+    Normal,
+    SemiBold,
+    Black,
 }
 
 #[derive(Clone, Serialize, Deserialize)]
@@ -415,7 +526,7 @@ impl Default for SpicyLyricsSettings {
             romanization_display: LyricsRomanization::Under,
             background: LyricsBackground::Dynamic,
             animate_background: true,
-            background_blur: 24.0,
+            background_blur: 0.0,
             highlight_on_hover: true,
             early_scroll: true,
             frame_rate: 60,
@@ -486,9 +597,8 @@ pub struct Settings {
     pub shuffle: bool,
     pub core: CorePaths,
     pub queue: Queue,
-    pub local_favorites: Vec<Track>,
-    pub local_artists: Vec<crate::catalog::Collection>,
     pub favorites_playlist: String,
+    pub recent_searches: Vec<String>,
 }
 
 impl Default for Settings {
@@ -516,7 +626,7 @@ impl Default for Settings {
             lyrics_size: 24.0,
             lyrics_offset_ms: 0,
             spicy_lyrics: crate::lyrics::SpicyMode::Disabled,
-            discord_enabled: false,
+            discord_enabled: true,
             discord_id: String::new(),
             youtube_enabled: true,
             window: [1192.0, 764.0],
@@ -527,9 +637,8 @@ impl Default for Settings {
             shuffle: false,
             core: CorePaths::default(),
             queue: Queue::default(),
-            local_favorites: vec![],
-            local_artists: vec![],
             favorites_playlist: String::new(),
+            recent_searches: vec![],
         }
     }
 }
@@ -692,5 +801,24 @@ mod tests {
         assert_eq!(restored.queue.current.unwrap().id, "42");
         assert_eq!(restored.queue.upcoming[0].id, "73");
         assert_eq!(restored.region, "jp");
+    }
+
+    #[test]
+    fn settings_with_removed_local_favorites_still_load() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("settings.json");
+        let mut saved = serde_json::to_value(Settings::default()).unwrap();
+        saved["region"] = "de".into();
+        saved["favorites_playlist"] = "p.favorites".into();
+        saved["local_favorites"] = serde_json::to_value(vec![track("42")]).unwrap();
+        saved["local_artists"] = serde_json::json!([{ "id": "1", "kind": "artists" }]);
+        std::fs::write(&path, serde_json::to_vec(&saved).unwrap()).unwrap();
+        let restored = Settings::load(&path);
+        assert_eq!(restored.region, "de");
+        assert_eq!(restored.favorites_playlist, "p.favorites");
+        restored.save(&path).unwrap();
+        let rewritten: serde_json::Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+        assert!(rewritten.get("local_favorites").is_none());
+        assert!(rewritten.get("local_artists").is_none());
     }
 }

@@ -1,13 +1,16 @@
 use crate::{
-    catalog::{ApiError, ArtistSection, Collection, Page, Storefront, ViewQuery},
+    catalog::{
+        ApiError, ArtistSection, Collection, FavoriteKey, FavoriteTarget, Page, Storefront,
+        ViewQuery,
+    },
     core::AuthStage,
-    discord::{Presence, valid_application_id},
+    discord,
     engine::{Command, Connection, Engine, Event},
     lyrics::{Lyrics, LyricsError},
     model::{EndGate, Playback, Repeat, Settings, StartPage, State, Track, WaveMode},
 };
 use std::{
-    collections::{HashMap, VecDeque},
+    collections::{HashMap, HashSet, VecDeque},
     path::PathBuf,
     sync::Arc,
     time::{Duration, Instant},
@@ -51,7 +54,6 @@ pub(super) enum Confirmation {
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) enum View {
     Browse,
-    Search,
     ForYou,
     Library,
     Favorites,
@@ -61,13 +63,14 @@ pub(super) enum View {
     Connections,
     Collection,
     ArtistSection(ArtistSection),
+    /// The page of a third-party package (`plugins`).
+    Plugin(&'static super::plugins::Plugin),
 }
 
 impl View {
     pub(super) fn title(self) -> &'static str {
         match self {
             Self::Browse => "Обзор",
-            Self::Search => "Поиск",
             Self::ForYou => "Главная",
             Self::Library => "Медиатека",
             Self::Favorites => "Избранное",
@@ -76,6 +79,7 @@ impl View {
             Self::Settings | Self::Connections => "Настройки",
             Self::Collection => "Подборка",
             Self::ArtistSection(section) => section.title(),
+            Self::Plugin(plugin) => plugin.manifest.contributes.page.as_ref().map_or(plugin.manifest.name.as_str(), |page| page.title.as_str()),
         }
     }
 }
@@ -130,7 +134,6 @@ pub(super) enum TrackAction {
     Next,
     Queue,
     Favorite,
-    Local,
     Artist,
     Album,
     Jump(usize),
@@ -141,9 +144,32 @@ struct Location {
     view: View,
     collection: Option<Collection>,
     library_tab: LibraryTab,
-    query: String,
-    search_library: bool,
-    local_mode: bool,
+}
+
+/// Tooltip of the favorite controls while no Apple Music account is connected.
+pub(super) const FAVORITES_SIGN_IN: &str = "Войдите в Apple Music, чтобы добавлять в избранное";
+/// How long a confirmed change outranks an Apple Music index that has not caught up yet.
+const FAVORITE_GRACE: Duration = Duration::from_secs(120);
+
+/// State of one heart / "В избранное" control.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) struct FavoriteControl {
+    pub active: bool,
+    pub busy: bool,
+    pub enabled: bool,
+    /// What the control does: add or remove.
+    pub label: &'static str,
+    /// The label, or why the control is disabled.
+    pub tooltip: &'static str,
+}
+
+fn favorite_error(error: ApiError) -> &'static str {
+    match error {
+        ApiError::NoSession | ApiError::Authorization | ApiError::NotInCatalog | ApiError::Region => {
+            error.message()
+        }
+        _ => "Apple Music не сохранил изменение избранного. Состояние восстановлено.",
+    }
 }
 
 pub(super) struct Player {
@@ -157,20 +183,18 @@ pub(super) struct Player {
     pub(super) view: View,
     navigation: Vec<Location>,
     forward: Vec<Location>,
-    pub(super) query: String,
-    pub(super) search_library: bool,
     pub(super) collection: Option<Collection>,
     pub(super) request: u64,
     pub(super) page: Option<Result<Arc<Page>, ApiError>>,
     pub(super) stores: Vec<Storefront>,
     pub(super) stores_error: Option<ApiError>,
-    pub(super) local_mode: bool,
     pub(super) library_tab: LibraryTab,
     pub(super) library_artists: Option<Arc<Page>>,
-    pub(super) favorite_pending: bool,
-    favorite_requested: Option<String>,
-    favorite_ids: Option<std::collections::HashSet<String>>,
-    recent_favorites: HashMap<String, Instant>,
+    /// Every Apple Music favorite as last reported by Apple Music.
+    favorite_index: Option<HashSet<FavoriteKey>>,
+    /// Optimistic and recently confirmed changes, newer than `favorite_index`.
+    favorite_overrides: HashMap<FavoriteKey, (bool, Instant)>,
+    favorite_pending: HashSet<FavoriteKey>,
     pub(super) notice: Option<(&'static str, Instant)>,
     pub(super) generation: u64,
     pub(super) end_gate: EndGate,
@@ -203,6 +227,8 @@ pub(super) struct Player {
     page_query: Option<ViewQuery>,
     collection_request: u64,
     pub(super) pending_collection: Option<CollectionAction>,
+    /// Third-party extensions and themes.
+    pub(super) plugins: super::plugins::Host,
 }
 
 impl Player {
@@ -228,20 +254,16 @@ impl Player {
             view,
             navigation: Vec::new(),
             forward: Vec::new(),
-            query: String::new(),
-            search_library: false,
             collection: None,
             request: 0,
             page: None,
             stores: vec![],
             stores_error: None,
-            local_mode: false,
             library_tab: LibraryTab::Songs,
             library_artists: None,
-            favorite_pending: false,
-            favorite_requested: None,
-            favorite_ids: None,
-            recent_favorites: HashMap::new(),
+            favorite_index: None,
+            favorite_overrides: HashMap::new(),
+            favorite_pending: HashSet::new(),
             notice: None,
             generation: 0,
             end_gate: EndGate::default(),
@@ -273,6 +295,7 @@ impl Player {
             pending_collection: None,
             cover_tone: None,
             tone_requested: None,
+            plugins: Default::default(),
         }
     }
 
@@ -299,10 +322,6 @@ impl Player {
 
         let query = match self.view {
             View::Browse => Some(ViewQuery::Browse(self.settings.region.clone())),
-            View::Search if !self.query.trim().is_empty() => Some(ViewQuery::Search(
-                self.query.trim().to_owned(),
-                self.search_library,
-            )),
             View::ForYou => Some(ViewQuery::ForYou),
             View::Recent => Some(ViewQuery::Recent),
             View::Library if self.library_tab == LibraryTab::Songs => Some(ViewQuery::LibrarySongs),
@@ -310,7 +329,7 @@ impl Player {
                 Some(ViewQuery::LibraryArtists)
             }
             View::Library => Some(ViewQuery::Library),
-            View::Favorites if !self.local_mode => Some(ViewQuery::Favorites(
+            View::Favorites => Some(ViewQuery::Favorites(
                 self.settings.favorites_playlist.clone(),
             )),
             View::Collection => self
@@ -357,7 +376,6 @@ impl Player {
                 ) {
                     self.state = State::default();
                     self.seek = None;
-                    self.favorite_pending = false;
                     self.clear_catalog();
                 }
                 if let Connection::Ready {
@@ -367,7 +385,7 @@ impl Player {
                 {
                     self.clear_catalog();
                     self.send(Command::Storefronts);
-                    self.send(Command::FavoriteIds);
+                    self.send(Command::FavoriteIds(self.settings.favorites_playlist.clone()));
                     self.refresh();
                     if let Some(track) = self
                         .settings
@@ -460,28 +478,38 @@ impl Player {
             Event::CoverTone(template, tone) if self.tone_requested.as_ref() == Some(&template) => {
                 self.cover_tone = tone.map(|tone| (template, tone));
             }
-            Event::Favorite(result) => {
-                self.favorite_pending = false;
-                if let Some(id) = self.favorite_requested.take()
-                    && matches!(result, Ok(true))
-                {
-                    self.recent_favorites.insert(id, Instant::now());
+            Event::Favorite(key, wanted, result) => {
+                if !self.favorite_pending.remove(&key) {
+                    return;
                 }
-                self.send(Command::FavoriteIds);
-                self.notice(match result {
-                    Ok(true) => "Apple Music подтвердил добавление в избранное.",
-                    Ok(false) => "Apple Music принял запрос. Добавление пока не подтверждено.",
-                    Err(error) => error.message(),
-                });
-                if self.view == View::Favorites && !self.local_mode {
-                    self.refresh();
+                match result {
+                    Ok(changed) => {
+                        let now = Instant::now();
+                        self.favorite_overrides.insert(key, (wanted, now));
+                        self.favorite_overrides.insert(changed, (wanted, now));
+                        self.notice(if wanted {
+                            "Добавлено в избранное Apple Music."
+                        } else {
+                            "Удалено из избранного Apple Music."
+                        });
+                        self.send(Command::FavoriteIds(self.settings.favorites_playlist.clone()));
+                        if self.view == View::Favorites {
+                            self.refresh();
+                        }
+                    }
+                    Err(error) => {
+                        self.favorite_overrides.remove(&key);
+                        self.notice(favorite_error(error));
+                    }
                 }
             }
             Event::FavoriteIds(ids) => {
-                self.recent_favorites.retain(|id, added| {
-                    added.elapsed() < Duration::from_secs(90) && !ids.contains(id)
+                let pending = &self.favorite_pending;
+                self.favorite_overrides.retain(|key, (wanted, changed)| {
+                    pending.contains(key)
+                        || (changed.elapsed() < FAVORITE_GRACE && ids.contains(key) != *wanted)
                 });
-                self.favorite_ids = Some(ids);
+                self.favorite_index = Some(ids);
             }
             Event::Wave(id, mode, result) if id == self.generation && self.wave_pending => {
                 self.wave_pending = false;
@@ -558,15 +586,6 @@ impl Player {
         }
     }
 
-    pub(super) fn search_for(&mut self, name: String) {
-        self.remember_view();
-        self.view = View::Search;
-        self.search_library = false;
-        self.query = name;
-        self.artist_info = false;
-        self.refresh();
-    }
-
     pub(super) fn open_collection(&mut self, collection: Collection) {
         if self.view == View::Collection && self.collection.as_ref() == Some(&collection) {
             return;
@@ -582,27 +601,6 @@ impl Player {
         if self.has_catalog() && !track.artist.trim().is_empty() {
             self.open_track_collection(track, "artist-of-song", &track.artist);
         }
-    }
-
-    pub(super) fn artist_is_saved(&self, artist: &Collection) -> bool {
-        self.saved_artist_index(artist).is_some()
-    }
-
-    fn saved_artist_index(&self, artist: &Collection) -> Option<usize> {
-        self.settings.local_artists.iter().position(|item| {
-            item.kind == artist.kind && item.store == artist.store && item.id == artist.id
-        })
-    }
-
-    pub(super) fn toggle_saved_artist(&mut self, artist: Collection) {
-        if let Some(index) = self.saved_artist_index(&artist) {
-            self.settings.local_artists.remove(index);
-            self.notice("Артист удалён из локального избранного.");
-        } else {
-            self.settings.local_artists.push(artist);
-            self.notice("Артист сохранён в локальном избранном.");
-        }
-        self.changed();
     }
 
     fn open_track_collection(&mut self, track: &Track, kind: &str, name: &str) {
@@ -641,9 +639,6 @@ impl Player {
             view: self.view,
             collection: self.collection.clone(),
             library_tab: self.library_tab,
-            query: self.query.clone(),
-            search_library: self.search_library,
-            local_mode: self.local_mode,
         }
     }
 
@@ -651,9 +646,6 @@ impl Player {
         self.view = location.view;
         self.collection = location.collection;
         self.library_tab = location.library_tab;
-        self.query = location.query;
-        self.search_library = location.search_library;
-        self.local_mode = location.local_mode;
         self.artist_info = false;
         self.refresh();
     }
@@ -773,7 +765,6 @@ impl Player {
         self.seek = None;
         self.stores.clear();
         self.stores_error = None;
-        self.favorite_pending = false;
         self.clear_catalog();
         self.connection = Connection::Connecting("Проверяем Native Core…");
         self.send(Command::Connect(
@@ -792,9 +783,9 @@ impl Player {
         self.refresh_yandex();
         self.library_artists = None;
         self.pending_collection = None;
-        self.favorite_requested = None;
-        self.favorite_ids = None;
-        self.recent_favorites.clear();
+        self.favorite_index = None;
+        self.favorite_overrides.clear();
+        self.favorite_pending.clear();
     }
 
     pub(super) fn collection_action(&mut self, item: Collection, action: CollectionAction) {
@@ -1036,40 +1027,7 @@ impl Player {
                 self.changed();
                 self.notice("Трек добавлен в очередь.");
             }
-            TrackAction::Favorite => {
-                if self.favorite_pending
-                    || !track.playable()
-                    || !self.has_catalog()
-                    || self.remote_favorite(track)
-                {
-                    return;
-                }
-                self.favorite_pending = true;
-                if matches!(&self.connection, Connection::Ready { store: Some(store), .. }
-                    if store == &track.store || track.store.is_empty())
-                {
-                    self.favorite_requested = Some(track.id.clone());
-                }
-                self.send(Command::Favorite(
-                    track.clone(),
-                    self.settings.favorites_playlist.clone(),
-                ));
-            }
-            TrackAction::Local => {
-                if let Some(index) = self
-                    .settings
-                    .local_favorites
-                    .iter()
-                    .position(|t| t.same_song(track))
-                {
-                    self.settings.local_favorites.remove(index);
-                    self.notice("Трек удалён из локального избранного.");
-                } else {
-                    self.settings.local_favorites.push(track.clone());
-                    self.notice("Трек сохранён в локальном избранном.");
-                }
-                self.changed();
-            }
+            TrackAction::Favorite => self.toggle_favorite(FavoriteTarget::Song(track.clone())),
             TrackAction::Artist => self.open_artist_for(track),
             TrackAction::Album => self.open_track_collection(track, "album-of-song", &track.album),
             TrackAction::Jump(index) => {
@@ -1088,22 +1046,105 @@ impl Player {
         }
     }
 
+    /// Adds the item to the Apple Music favorites, or removes it when it is one. The control
+    /// shows the new state at once and returns to the old one if Apple Music refuses.
+    pub(super) fn toggle_favorite(&mut self, target: FavoriteTarget) {
+        if !self.has_catalog() {
+            self.notice(FAVORITES_SIGN_IN);
+            return;
+        }
+        let Some(key) = target.key() else {
+            self.notice(ApiError::NotInCatalog.message());
+            return;
+        };
+        if self.favorite_pending.contains(&key) {
+            return;
+        }
+        let wanted = !self.is_favorite(&target);
+        self.favorite_pending.insert(key.clone());
+        self.favorite_overrides.insert(key, (wanted, Instant::now()));
+        self.send(Command::Favorite(target, wanted));
+    }
+
+    /// Whether the artist is an Apple Music favorite (the artist page's heart).
+    pub(super) fn artist_is_saved(&self, artist: &Collection) -> bool {
+        self.has_catalog() && self.collection_favorite(artist)
+    }
+
+    /// Adds the artist to, or removes it from, the Apple Music favorites.
+    pub(super) fn toggle_saved_artist(&mut self, artist: Collection) {
+        self.toggle_favorite(FavoriteTarget::Collection(Box::new(artist)));
+    }
+
+    pub(super) fn is_favorite(&self, target: &FavoriteTarget) -> bool {
+        match target {
+            FavoriteTarget::Song(track) => self.remote_favorite(track),
+            FavoriteTarget::Collection(item) => self.collection_favorite(item),
+        }
+    }
+
+    /// Whether the item was taken out of the favorites in this session (the Favorites page
+    /// hides it before Apple Music's list catches up).
+    pub(super) fn unfavorited(&self, key: Option<FavoriteKey>) -> bool {
+        key.is_some_and(|key| self.favorite_override(&key) == Some(false))
+    }
+
+    fn favorite_override(&self, key: &FavoriteKey) -> Option<bool> {
+        let (wanted, changed) = self.favorite_overrides.get(key)?;
+        (self.favorite_pending.contains(key) || changed.elapsed() < FAVORITE_GRACE).then_some(*wanted)
+    }
+
     pub(super) fn remote_favorite(&self, track: &Track) -> bool {
+        let Some(key) = FavoriteKey::song(track) else {
+            return false;
+        };
+        if let Some(state) = self.favorite_override(&key) {
+            return state;
+        }
         if matches!(&self.connection, Connection::Ready { store: Some(store), .. }
             if store == &track.store || track.store.is_empty())
+            && let Some(index) = &self.favorite_index
         {
-            if self
-                .recent_favorites
-                .get(&track.id)
-                .is_some_and(|added| added.elapsed() < Duration::from_secs(90))
-            {
-                return true;
-            }
-            if let Some(ids) = &self.favorite_ids {
-                return ids.contains(&track.id);
-            }
+            return index.contains(&key);
         }
         track.in_favorites == Some(true)
+    }
+
+    pub(super) fn collection_favorite(&self, item: &Collection) -> bool {
+        let Some(key) = FavoriteKey::collection(item) else {
+            return false;
+        };
+        // A library artist also carries its catalog id, the one the favorite is stored under.
+        let catalog = (item.kind == "library-artists")
+            .then(|| item.artist_id.clone())
+            .flatten()
+            .map(|id| FavoriteKey { kind: key.kind, id });
+        let keys = std::iter::once(&key).chain(catalog.as_ref());
+        if let Some(state) = keys.clone().find_map(|key| self.favorite_override(key)) {
+            return state;
+        }
+        self.favorite_index
+            .as_ref()
+            .is_some_and(|index| keys.into_iter().any(|key| index.contains(key)))
+    }
+
+    pub(super) fn favorite_control(&self, target: &FavoriteTarget) -> FavoriteControl {
+        let key = target.key();
+        let active = self.has_catalog() && self.is_favorite(target);
+        let busy = key.as_ref().is_some_and(|key| self.favorite_pending.contains(key));
+        let label = if active {
+            "Убрать из избранного Apple Music"
+        } else {
+            "В избранное Apple Music"
+        };
+        let tooltip = if !self.has_catalog() {
+            FAVORITES_SIGN_IN
+        } else if key.is_none() {
+            "Этого нет в каталоге Apple Music, поэтому его нельзя добавить в избранное"
+        } else {
+            label
+        };
+        FavoriteControl { active, busy, enabled: self.has_catalog() && key.is_some() && !busy, label, tooltip }
     }
 
     pub(super) fn play_collection(&mut self, tracks: Vec<Track>, shuffle: bool) {
@@ -1242,7 +1283,8 @@ impl Player {
         } else {
             0
         };
-        (self.state.position + elapsed).min(self.duration())
+        // The core's numbers are not trusted to leave room for the elapsed time.
+        self.state.position.saturating_add(elapsed).min(self.duration())
     }
 
     pub(super) fn effective_volume(&self) -> f32 {
@@ -1276,10 +1318,7 @@ impl Player {
 
     pub(super) fn update_presence(&self) {
         let Some(engine) = &self.engine else { return };
-        let id = self.settings.discord_id.trim();
-        let song = (self.settings.discord_enabled
-            && valid_application_id(id)
-            && self.state.status == Playback::Playing)
+        let song = (self.state.status == Playback::Playing)
             .then_some(self.settings.queue.current.as_ref())
             .flatten();
         let playback_ms = song.and_then(|_| {
@@ -1290,29 +1329,14 @@ impl Player {
             let start = (now.as_millis() as u64).saturating_sub(self.position());
             (duration > 0).then_some((start, start.saturating_add(duration)))
         });
-        engine
-            .presence
-            .send_if_modified(|previous| match (previous.as_ref(), song) {
-                (None, None) => false,
-                (Some(old), Some(track)) if old.matches_playback(id, track, playback_ms) => false,
-                _ => {
-                    *previous = song.map(|track| Presence {
-                        application_id: id.to_owned(),
-                        title: track.title.clone(),
-                        artist: track.artist.clone(),
-                        album: track.album.clone(),
-                        track_id: track.id.clone(),
-                        artwork: track
-                            .art
-                            .as_deref()
-                            .and_then(|template| crate::catalog::artwork_url(template, 256))
-                            .map(|url| url.to_string()),
-                        url: track.url.clone(),
-                        playback_ms,
-                    });
-                    true
-                }
-            });
+        let next = discord::presence(&self.settings, song, playback_ms);
+        engine.presence.send_if_modified(|previous| {
+            let changed = !discord::same(previous, &next);
+            if changed {
+                *previous = next;
+            }
+            changed
+        });
     }
     pub(super) fn open_section(&mut self, artist: Collection, section: ArtistSection) {
         self.remember_view();
@@ -1363,6 +1387,105 @@ impl Player {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::catalog::FavoriteKind;
+
+    fn signed_in() -> Player {
+        let mut player = Player::from_settings(Settings::default(), PathBuf::new(), None);
+        player.connection = Connection::Ready {
+            store: Some("us".to_owned()),
+            aac: true,
+            embedded_auth: true,
+            catalog_error: None,
+        };
+        player
+    }
+
+    fn song(id: &str) -> Track {
+        Track { id: id.to_owned(), store: "us".to_owned(), ..Track::default() }
+    }
+
+    fn song_key(id: &str) -> FavoriteKey {
+        FavoriteKey { kind: FavoriteKind::Song, id: id.to_owned() }
+    }
+
+    #[test]
+    fn apple_music_favorite_is_optimistic_and_rolls_back_when_refused() {
+        let mut player = signed_in();
+        let track = song("42");
+        player.receive(Event::FavoriteIds(HashSet::new()));
+        player.track_action(&track, TrackAction::Favorite);
+        let control = player.favorite_control(&FavoriteTarget::Song(track.clone()));
+        assert!(control.active && control.busy && !control.enabled);
+        // A second click while Apple Music answers does not send another request.
+        player.track_action(&track, TrackAction::Favorite);
+        assert!(player.remote_favorite(&track));
+
+        player.receive(Event::Favorite(song_key("42"), true, Err(ApiError::Unavailable)));
+        assert!(!player.remote_favorite(&track));
+        assert!(player.favorite_control(&FavoriteTarget::Song(track)).enabled);
+        assert!(player.notice.is_some_and(|(text, _)| text.contains("восстановлено")));
+    }
+
+    #[test]
+    fn confirmed_changes_outrank_an_index_that_has_not_caught_up() {
+        let mut player = signed_in();
+        let track = song("42");
+        player.receive(Event::FavoriteIds(HashSet::new()));
+        player.track_action(&track, TrackAction::Favorite);
+        player.receive(Event::Favorite(song_key("42"), true, Ok(song_key("42"))));
+        player.receive(Event::FavoriteIds(HashSet::new()));
+        assert!(player.remote_favorite(&track));
+
+        // The heart removes the song again.
+        player.receive(Event::FavoriteIds(HashSet::from([song_key("42")])));
+        player.track_action(&track, TrackAction::Favorite);
+        assert!(!player.remote_favorite(&track));
+        player.receive(Event::Favorite(song_key("42"), false, Ok(song_key("42"))));
+        player.receive(Event::FavoriteIds(HashSet::from([song_key("42")])));
+        assert!(!player.remote_favorite(&track));
+        assert!(player.favorite_control(&FavoriteTarget::Song(track)).label.starts_with("В избранное"));
+    }
+
+    #[test]
+    fn favorites_are_disabled_without_an_apple_music_account() {
+        let mut player = Player::from_settings(Settings::default(), PathBuf::new(), None);
+        player.connection = Connection::SignedOut { embedded_auth: true };
+        let track = song("42");
+        let control = player.favorite_control(&FavoriteTarget::Song(track.clone()));
+        assert!(!control.enabled && !control.active);
+        assert_eq!(control.tooltip, FAVORITES_SIGN_IN);
+        player.track_action(&track, TrackAction::Favorite);
+        assert!(!player.remote_favorite(&track));
+        assert_eq!(player.notice.map(|(text, _)| text), Some(FAVORITES_SIGN_IN));
+    }
+
+    #[test]
+    fn library_items_use_their_catalog_favorites() {
+        let mut player = signed_in();
+        let artist = Collection {
+            id: "r.abc".to_owned(),
+            kind: "library-artists".to_owned(),
+            artist_id: Some("909".to_owned()),
+            ..serde_json::from_value(serde_json::json!({
+                "id": "", "kind": "", "name": "", "artist": "", "store": "", "art": null,
+                "genre": "", "year": "", "explicit": false, "artist_id": null,
+                "release_date": "", "copyright": "", "wide_art": false, "biography": null,
+                "origin": null, "born_or_formed": null, "motion_square": null,
+                "motion_tall": null, "url": null
+            }))
+            .unwrap()
+        };
+        assert!(!player.collection_favorite(&artist));
+        player.receive(Event::FavoriteIds(HashSet::from([FavoriteKey {
+            kind: FavoriteKind::Artist,
+            id: "909".to_owned(),
+        }])));
+        assert!(player.collection_favorite(&artist));
+        assert!(player.artist_is_saved(&artist));
+        let mut playlist = artist.clone();
+        playlist.kind = "library-playlists".to_owned();
+        assert!(!player.collection_favorite(&playlist));
+    }
 
     #[test]
     fn history_restores_cached_library_tabs_without_waiting_for_core() {

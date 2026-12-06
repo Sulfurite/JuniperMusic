@@ -1,10 +1,15 @@
 //! Playback-clock driven lyric rows shared by the desktop renderers.
+//!
+//! The Spicy Lyrics style adapts GamerNation12/spicetify-extensions (spicy-lyrics at 8ee3121b),
+//! AGPL-3.0; see assets/third-party/spicy-lyrics/LICENSE.
 
 mod animation;
 #[cfg(feature = "blitz-ui")]
 mod background;
 #[cfg(feature = "blitz-ui")]
 mod gpu;
+#[cfg(all(test, feature = "blitz-ui"))]
+pub(super) use gpu::painted_lines;
 mod preferences;
 
 use super::Ui;
@@ -12,7 +17,10 @@ use crate::{
     lyrics::{Line, Lyrics, LyricsContent, Word},
     model::{LyricsRenderer, LyricsRomanization, Playback},
 };
-use animation::{Cue, Frame, Motion, dot, letters};
+use animation::{
+    Cue, DotMotion, Frame, Kind, Mode, Motion, SIMPLE_MODE_LAG_MS, dot, dot_cues, dot_group_scale,
+    letters,
+};
 use dioxus::prelude::*;
 use std::{
     cell::{Cell, RefCell},
@@ -25,6 +33,11 @@ pub(in crate::desktop) use preferences::LyricsPresentationOptions;
 pub(super) use preferences::{Attribution, LyricsBackdrop, TrackOffset, static_lyrics};
 
 const IDLE: Duration = Duration::from_millis(100);
+/// `USER_SCROLL_COOLDOWN` of Spicy Lyrics: following resumes 750 ms after the last manual
+/// scroll, but only while the active line is still on screen.
+#[cfg(feature = "blitz-ui")]
+const MANUAL_SCROLL_HOLD: Duration = Duration::from_millis(750);
+#[cfg(not(feature = "blitz-ui"))]
 const MANUAL_SCROLL_HOLD: Duration = Duration::from_millis(4500);
 const SETTLE_MILLIS: u64 = 550;
 pub(super) const SCROLL_ID: &str = "juniper-lyric-scroll";
@@ -170,6 +183,20 @@ pub(super) struct LineOptions {
     pub(super) highlight_on_hover: bool,
     pub(super) frame_rate: u8,
     pub(super) font_size: f32,
+    /// Simple Lyrics Mode.
+    pub(super) simple: bool,
+    /// Minimal Lyrics Mode on the full-window stage.
+    pub(super) minimal: bool,
+}
+
+impl LineOptions {
+    fn mode(self) -> Mode {
+        Mode {
+            renderer: self.renderer,
+            animate: self.animate,
+            simple: self.spicy && self.simple && self.renderer == LyricsRenderer::Spring,
+        }
+    }
 }
 
 #[derive(Clone)]
@@ -286,7 +313,23 @@ pub(super) fn TimedLines(
                 };
                 let now = Instant::now();
                 let elapsed = now.duration_since(last_time);
-                let held = manual_until.peek().is_some_and(|until| now < until);
+                #[cfg_attr(not(feature = "blitz-ui"), allow(unused_mut))]
+                let mut held = manual_until.peek().is_some_and(|until| now < until);
+                #[cfg(feature = "blitz-ui")]
+                if !held && *manual_scroll.peek() && following {
+                    let active = Cursor::at(&rows.peek(), position).started;
+                    if let Some(index) = active
+                        && let (Some(view), Some(line)) = (
+                            window.measure(SCROLL_ID.to_owned()).await,
+                            window.measure(line_id(index)).await,
+                        )
+                        && (line.y + line.height).min(view.y + view.height) - line.y.max(view.y)
+                            < 5.0
+                    {
+                        mark_manual(manual_until);
+                        held = true;
+                    }
+                }
                 if *manual_scroll.peek() != held {
                     manual_scroll.set(held);
                 }
@@ -303,8 +346,13 @@ pub(super) fn TimedLines(
                     follow_index.set(next);
                 }
                 if last_position != Some(position) || playing != last_playing {
+                    let lag = if options.mode().simple {
+                        SIMPLE_MODE_LAG_MS
+                    } else {
+                        0
+                    };
                     frame.set(Frame {
-                        position,
+                        position: position.saturating_sub(lag),
                         dt: elapsed.as_secs_f64().min(0.1),
                         reset,
                     });
@@ -349,6 +397,7 @@ pub(super) fn TimedLines(
             "data-manual-scroll": follow_back.to_string(),
             "data-duet": duet.to_string(), "data-renderer": renderer,
             "data-highlight": options.highlight_on_hover.to_string(),
+            "data-gpu": (cfg!(feature = "blitz-ui") && options.spicy).to_string(),
             onwheel: move |_| mark_manual(manual_until),
             for (index, entry) in entries.iter().copied().enumerate() {
                 LyricLine { key: "{index}", lyrics: lyrics.clone(), index, entries: entries.clone(), entry, options, clock: clock.clone() }
@@ -516,6 +565,8 @@ struct VocalData {
     text: String,
     cue: Cue,
     segments: Vec<Segment>,
+    /// Syllables; a segment is either a whole syllable or one of its letters.
+    groups: Vec<Group>,
     line_synced: bool,
     background: bool,
 }
@@ -524,6 +575,48 @@ struct VocalData {
 struct Segment {
     range: std::ops::Range<usize>,
     cue: Cue,
+    group: usize,
+}
+
+impl VocalData {
+    fn kind(&self, segment: &Segment) -> Kind {
+        if self.line_synced {
+            Kind::Line
+        } else if segment.cue.letter.is_some() {
+            Kind::Letter
+        } else {
+            Kind::Word
+        }
+    }
+}
+
+#[derive(Clone, PartialEq)]
+struct Group {
+    /// The syllable's own timing.
+    cue: Cue,
+    origin: Origin,
+    /// Split into letters ("letter group").
+    letters: bool,
+}
+
+/// `transform-origin` of a syllable: parts of one word scale towards each other.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Origin {
+    Left,
+    Center,
+    Right,
+}
+
+impl Origin {
+    fn of(part_of_word: impl Fn(usize) -> bool, index: usize, count: usize) -> Self {
+        // The last syllable of a line is never marked as part of a word.
+        let part = |index: usize| index + 1 < count && part_of_word(index);
+        match (index > 0 && part(index - 1), part(index)) {
+            (false, true) => Self::Right,
+            (true, false) => Self::Left,
+            _ => Self::Center,
+        }
+    }
 }
 
 fn vocal(
@@ -540,9 +633,11 @@ fn vocal(
         text: String::new(),
         cue: row,
         segments: Vec::new(),
+        groups: Vec::new(),
         line_synced: false,
         background,
     };
+    let simple = options.mode().simple;
     let words = if romanized.is_some() && !synced_romanization {
         &[]
     } else {
@@ -553,6 +648,12 @@ fn vocal(
         vocal.segments.push(Segment {
             range: 0..vocal.text.len(),
             cue: row,
+            group: 0,
+        });
+        vocal.groups.push(Group {
+            cue: row,
+            origin: Origin::Left,
+            letters: false,
         });
         vocal.line_synced = true;
     } else {
@@ -582,11 +683,25 @@ fn vocal(
                 vocal.text.push(' ');
             }
             let end = vocal.text.len();
-            if let Some(graphemes) = options
+            let part_of_word = |index: usize| {
+                let word: &Word = &words[index];
+                if synced_romanization {
+                    word.romanized_part_of_word
+                } else {
+                    word.part_of_word
+                }
+            };
+            let group = vocal.groups.len();
+            let graphemes = options
                 .spicy
-                .then(|| letters(text, cue, options.renderer, background))
-                .flatten()
-            {
+                .then(|| letters(text, cue, options.renderer, background, simple))
+                .flatten();
+            vocal.groups.push(Group {
+                cue,
+                origin: Origin::of(part_of_word, index, words.len()),
+                letters: graphemes.is_some(),
+            });
+            if let Some(graphemes) = graphemes {
                 let mut from = start;
                 let count = graphemes.len();
                 for (letter, grapheme) in graphemes.into_iter().enumerate() {
@@ -597,7 +712,8 @@ fn vocal(
                     };
                     vocal.segments.push(Segment {
                         range: from..to,
-                        cue: cue.split(letter, count),
+                        cue: cue.split(letter, count, simple),
+                        group,
                     });
                     from = to;
                 }
@@ -605,6 +721,7 @@ fn vocal(
                 vocal.segments.push(Segment {
                     range: start..end,
                     cue,
+                    group,
                 });
             }
         }
@@ -647,17 +764,17 @@ fn SingingVocal(visual: VocalText, options: LineOptions, clock: Clock) -> Elemen
     let mut motions = motions.borrow_mut();
     motions.resize_with(visual.0.segments.len(), Motion::default);
     let bloom = options.spicy && options.renderer == LyricsRenderer::Bloom;
+    let mode = options.mode();
     let sweep = -50.0 + 150.0 * linear_sweep(&visual.0, frame.position);
     rsx! {
         span { class: "lyric-vocal", style: "--line-sweep:{sweep:.2}%",
             for (index, segment) in visual.0.segments.iter().enumerate() {
                 {
                     let cue = segment.cue;
-                    let sample = motions[index].sample(cue, frame, options.renderer, options.animate, visual.0.line_synced);
+                    let sample = motions[index].sample(visual.0.kind(segment), cue, frame, mode);
                     let state = if frame.position < cue.start { "waiting" } else if frame.position >= cue.end { "sung" } else { "singing" };
                     let sweep = sample.sweep * 100.0;
-                    let glow = sample.glow * if cue.letter.is_some() { 0.8 } else { 0.35 };
-                    let blur = 4.0 + 8.0 * sample.glow;
+                    let (glow, blur) = (sample.glow, sample.glow_blur);
                     let (scale, shift, spread) = (sample.scale, sample.lift, sample.spread);
                     let style = options.spicy.then(|| format!("--word-progress:{sweep:.2}%;--word-shift:{shift:.4}em;--word-scale:{scale:.4};--word-spread:{spread:.4}em;--word-glow:{glow:.4};--word-blur:{blur:.3}px"));
                     let text = &visual.0.text[segment.range.clone()];
@@ -690,13 +807,36 @@ fn linear_sweep(vocal: &VocalData, position: u64) -> f64 {
 #[component]
 fn Interlude(entry: Entry, clock: Clock, options: LineOptions) -> Element {
     let _ = (clock.wake)();
-    let position = clock.frame.get().position;
+    let frame = clock.frame.get();
+    let mode = options.mode();
+    let motions = use_hook(|| Rc::new(RefCell::new(<[DotMotion; 3]>::default())));
+    if mode.renderer == LyricsRenderer::Bloom {
+        let position = frame.position;
+        return rsx! {
+            span { class: "lyric-instrumental", "aria-label": "Инструментальный фрагмент",
+                for index in 0..3 {
+                    {
+                        let (scale, y, opacity) = dot(index, position, entry.start, entry.end, options.animate);
+                        rsx! { span { key: "{index}", "aria-hidden": "true", style: "transform:translateY({y:.4}em) scale({scale:.4});opacity:{opacity:.4}" } }
+                    }
+                }
+            }
+        };
+    }
+    // Spicy Lyrics' musical line: three springy dots in a group that pops away 500 ms
+    // before the next line.
+    let mut motions = motions.borrow_mut();
+    let group = dot_group_scale(frame.position, entry.start, entry.end, mode.animate);
     rsx! {
-        span { class: "lyric-instrumental", "aria-label": "Инструментальный фрагмент",
-            for index in 0..3 {
+        span { class: "lyric-instrumental", "data-renderer": "spring", "aria-label": "Инструментальный фрагмент",
+            style: "transform:scale({group:.4})",
+            for (index, cue) in dot_cues(entry.start, entry.end).into_iter().enumerate() {
                 {
-                    let (scale, y, opacity) = dot(index, position, entry.start, entry.end, options.renderer, options.animate);
-                    rsx! { span { key: "{index}", "aria-hidden": "true", style: "transform:translateY({y:.4}em) scale({scale:.4});opacity:{opacity:.4}" } }
+                    let dot = motions[index].sample(cue, frame, mode.simple, mode.animate);
+                    let (scale, y, opacity, blur, glow) = (dot.scale, dot.lift, dot.opacity, dot.glow_blur, dot.glow);
+                    rsx! { span { key: "{index}", "aria-hidden": "true",
+                        style: "transform:translateY({y:.4}em) scale({scale:.4});opacity:{opacity:.4};box-shadow:0 0 {blur:.2}px rgba(255,255,255,{glow:.3})",
+                    } }
                 }
             }
         }
@@ -793,6 +933,57 @@ mod tests {
             Entry::collect(&[line(4000, None)], 6000, true, true).len(),
             1
         );
+    }
+
+    #[test]
+    fn syllables_of_one_word_scale_towards_each_other_and_long_ones_split_into_letters() {
+        let word = |time, end, text: &str, part_of_word| Word {
+            time,
+            end: Some(end),
+            text: text.into(),
+            part_of_word,
+            ..Default::default()
+        };
+        let options = LineOptions {
+            seekable: true,
+            spicy: true,
+            romanization: LyricsRomanization::Off,
+            translation: false,
+            renderer: LyricsRenderer::Spring,
+            offset: 0,
+            duration: 10_000,
+            animate: true,
+            early_scroll: false,
+            highlight_on_hover: true,
+            frame_rate: 60,
+            font_size: 24.0,
+            simple: false,
+            minimal: false,
+        };
+        let words = [
+            word(0, 300, "Won", true),
+            word(300, 600, "der", true),
+            word(600, 900, "ful ", false),
+            word(900, 2400, "world", false),
+        ];
+        let row = Cue {
+            start: 0,
+            end: 2400,
+            letter: None,
+        };
+        let vocal = vocal("Wonderful world", &words, None, row, options, false);
+        let vocal = &vocal.0;
+        let origins: Vec<_> = vocal.groups.iter().map(|group| group.origin).collect();
+        assert_eq!(
+            origins,
+            [Origin::Right, Origin::Center, Origin::Left, Origin::Center]
+        );
+        assert_eq!(vocal.groups.iter().filter(|group| group.letters).count(), 1);
+        let letters: Vec<_> = vocal.segments.iter().filter(|segment| segment.group == 3).collect();
+        assert_eq!(letters.len(), 5);
+        assert_eq!(vocal.kind(letters[0]), Kind::Letter);
+        assert_eq!(letters[4].cue.end, 2150);
+        assert_eq!(vocal.kind(&vocal.segments[0]), Kind::Word);
     }
 
     #[test]

@@ -12,11 +12,17 @@ mod webview;
 
 #[cfg(all(test, feature = "blitz-ui", windows))]
 pub(super) use native::launch_fixture;
+#[cfg(all(test, feature = "blitz-ui", not(feature = "dioxus-ui")))]
+pub(super) use native::headless::Headless;
 
 #[cfg(all(feature = "blitz-ui", not(feature = "dioxus-ui")))]
-pub(super) use native::{Window, launch, use_window, use_window_events, window};
+pub(super) use native::{
+    Window, focus, launch, return_focus, reveal_selected, take_focus, use_window, use_window_events, window,
+};
 #[cfg(feature = "dioxus-ui")]
-pub(super) use webview::{Window, launch, use_window, use_window_events, window};
+pub(super) use webview::{
+    Window, focus, launch, return_focus, reveal_selected, take_focus, use_window, use_window_events, window,
+};
 
 /// Window events the interface reacts to.
 #[derive(Clone, Debug, PartialEq)]

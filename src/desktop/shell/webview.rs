@@ -44,6 +44,31 @@ pub(in crate::desktop) fn use_window_events(mut handler: impl FnMut(WindowEvent)
     });
 }
 
+/// Focuses `id`.
+pub(in crate::desktop) fn focus(id: &'static str) {
+    document::eval(&format!("document.getElementById('{id}')?.focus()"));
+}
+
+/// Focuses `id` and remembers the element to give the focus back to.
+pub(in crate::desktop) fn take_focus(id: &'static str) {
+    document::eval(&format!(
+        "window.juniperFocus = document.activeElement; document.getElementById('{id}')?.focus()"
+    ));
+}
+
+pub(in crate::desktop) fn return_focus() {
+    document::eval("if (window.juniperFocus?.isConnected) window.juniperFocus.focus(); window.juniperFocus = null");
+}
+
+/// Scrolls the selected option of `list` into view, or the list to its start.
+pub(in crate::desktop) fn reveal_selected(list: &'static str, start: bool) {
+    document::eval(&format!(
+        "const list = document.getElementById('{list}');
+         if ({start}) list?.scrollTo(0, 0);
+         else list?.querySelector('[aria-selected=\"true\"]')?.scrollIntoView({{block: 'nearest'}});"
+    ));
+}
+
 impl Window {
     /// Writes every element box under `#juniper` to `path` (see `super::layout_key`).
     pub(in crate::desktop) fn dump_layout(&self, path: std::path::PathBuf) {
@@ -158,9 +183,15 @@ pub(in crate::desktop) fn launch(app: fn() -> Element, settings: &crate::model::
             r#"<meta name="color-scheme" content="dark light"><meta name="referrer" content="no-referrer"><meta http-equiv="Content-Security-Policy" content="frame-src 'none'"><style>{}
 {}
 {}
+{}
+{}
+{}
+{}
+{}
+{}
 {}</style><script>{}
 {}</script>"#,
-            include_str!("../style.css"), include_str!("../spicy-lyrics.css"), include_str!("../native.css"), include_str!("../glass.css"),
+            include_str!("../style.css"), include_str!("../search.css"), include_str!("../spicy-lyrics.css"), include_str!("../native.css"), include_str!("../glass.css"), include_str!("../settings.css"), include_str!("../marketplace.css"), include_str!("../themes.css"), include_str!("../artist.css"), include_str!("../cosmic.css"),
             include_str!("../events.js"), include_str!("../cosmic-sky.js")
         ));
     native::launch::launch_virtual_dom_blocking(

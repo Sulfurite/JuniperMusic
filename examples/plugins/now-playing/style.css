@@ -1,0 +1,13 @@
+/* Now Playing Card: styles of the example extension's own page. Scope rules to the page's
+   data-plugin attribute so they only reach what the extension adds. */
+.plugin-page[data-plugin="dev.example.now-playing"] .plugin-column {
+    max-width: 420px;
+    padding: 20px 22px;
+    border-radius: 16px;
+    background: var(--surface);
+    border: 1px solid var(--border);
+}
+.plugin-page[data-plugin="dev.example.now-playing"] .plugin-text[data-tone="accent"] {
+    font-size: var(--type-title);
+    line-height: var(--line-title);
+}

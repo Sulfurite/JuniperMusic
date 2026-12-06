@@ -53,8 +53,9 @@ impl Iterator for AncestorTraverser<'_> {
 
     fn next(&mut self) -> Option<Self::Item> {
         let current_node = self.doc.get_node(self.current)?;
-        self.current = current_node.parent?;
-        Some(self.current)
+        let parent = self.doc.get_node(current_node.parent?)?;
+        self.current = parent.id;
+        Some(parent.id)
     }
 }
 
@@ -222,9 +223,9 @@ impl BaseDocument {
     pub fn node_layout_ancestors(&self, node_id: usize) -> Vec<usize> {
         let mut ancestors = Vec::with_capacity(12);
         let mut maybe_id = Some(node_id);
-        while let Some(id) = maybe_id {
-            ancestors.push(id);
-            maybe_id = self.nodes[id].layout_parent.get();
+        while let Some(node) = maybe_id.and_then(|id| self.get_node(id)) {
+            ancestors.push(node.id);
+            maybe_id = node.layout_parent.get();
         }
         ancestors.reverse();
         ancestors

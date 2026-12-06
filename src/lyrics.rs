@@ -601,6 +601,19 @@ fn timestamp(mark: &str) -> Option<u64> {
         .then(|| minutes * 60_000 + (seconds * 1000.0).round() as u64)
 }
 
+/// Runs `source` through every lyrics parser, for the stress tests.
+#[cfg(all(test, feature = "blitz-ui"))]
+pub(crate) fn parse_any(source: &[u8]) -> Vec<Lyrics> {
+    let text = String::from_utf8_lossy(source);
+    let _ = (key(&text), artist_key(&text), album_key(&text), romanize(&text, true), romanize(&text, false));
+    let mut parsed = vec![Lyrics::new(LyricsContent::Timed(timed_lines(&text)), Provider::Lrclib)];
+    parsed.extend(ttml::parse(Some(&text), Some(&text)));
+    parsed.extend(ttml::parse(Some(&text), None));
+    parsed.extend(ttml::parse(None, Some(&text)));
+    parsed.extend(spicy::decode(source).ok());
+    parsed
+}
+
 #[cfg(all(test, feature = "blitz-ui", windows))]
 pub(crate) fn desktop_fixtures() -> [Lyrics; 3] {
     let lrc = "[00:00.00]A line kept in time\n[00:04.00]Another line follows\n[00:12.00]Back to the beginning";

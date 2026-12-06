@@ -324,10 +324,7 @@ impl Juniper {
 
     pub(super) fn update_presence(&self) {
         let Some(engine) = &self.engine else { return };
-        let id = self.settings.discord_id.trim();
-        let song = (self.settings.discord_enabled
-            && valid_application_id(id)
-            && self.state.status == Playback::Playing)
+        let song = (self.state.status == Playback::Playing)
             .then_some(self.settings.queue.current.as_ref())
             .flatten();
         let playback_ms = song.and_then(|_| {
@@ -338,28 +335,13 @@ impl Juniper {
             let start = (now.as_millis() as u64).saturating_sub(self.position());
             (duration > 0).then_some((start, start.saturating_add(duration)))
         });
-        engine
-            .presence
-            .send_if_modified(|previous| match (previous.as_ref(), song) {
-                (None, None) => false,
-                (Some(old), Some(track)) if old.matches_playback(id, track, playback_ms) => false,
-                _ => {
-                    *previous = song.map(|track| Presence {
-                        application_id: id.to_owned(),
-                        title: track.title.clone(),
-                        artist: track.artist.clone(),
-                        album: track.album.clone(),
-                        track_id: track.id.clone(),
-                        artwork: track
-                            .art
-                            .as_deref()
-                            .and_then(|template| crate::catalog::artwork_url(template, 256))
-                            .map(|url| url.to_string()),
-                        url: track.url.clone(),
-                        playback_ms,
-                    });
-                    true
-                }
-            });
+        let next = discord::presence(&self.settings, song, playback_ms);
+        engine.presence.send_if_modified(|previous| {
+            let changed = !discord::same(previous, &next);
+            if changed {
+                *previous = next;
+            }
+            changed
+        });
     }
 }

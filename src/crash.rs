@@ -38,6 +38,11 @@ pub fn record() -> Run {
     Run
 }
 
+/// Records a failure that did not crash but needs diagnosing. Never pass tokens or keys.
+pub fn note(message: &str) {
+    write(&format!("note {message}"));
+}
+
 impl Drop for Run {
     fn drop(&mut self) {
         write(if std::thread::panicking() { "exit after panic" } else { "exit" });

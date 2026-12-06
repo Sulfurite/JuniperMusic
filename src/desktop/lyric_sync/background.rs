@@ -1,5 +1,9 @@
-use super::checked_gpu;
-use crate::{art, catalog, desktop::shell};
+// The dynamic and static backgrounds follow Spicy Lyrics (GamerNation12/spicetify-extensions,
+// spicy-lyrics at 8ee3121b: components/DynamicBG/dynamicBackground.ts and
+// css/DynamicBG/spicy-dynamic-bg.css), AGPL-3.0. See assets/third-party/spicy-lyrics/LICENSE.
+
+use super::{animation::bezier, checked_gpu};
+use crate::{art, catalog, desktop::shell, model::Playback};
 use dioxus::{
     native::{CustomPaintCtx, CustomPaintSource, DeviceHandle, TextureHandle, use_wgpu},
     prelude::*,
@@ -13,6 +17,17 @@ use std::{
 };
 
 const MAX_BACKGROUND_FPS: u8 = 30;
+/// Kawarp's `blurPasses: 8` leave only soft colour fields: a Gaussian of this many pixels
+/// on a 96-pixel thumbnail.
+const DYNAMIC_THUMBNAIL: u32 = 96;
+const DYNAMIC_BLUR: f32 = 5.4;
+/// Kawarp `transitionDuration`: 500 ms for the first cover, 1000 ms afterwards.
+const FIRST_FADE: f32 = 0.5;
+const COVER_FADE: f32 = 1.0;
+/// `SDB_StaticBG_T_IN/OUT`: the still image slides over 850 ms.
+const STATIC_SLIDE: f32 = 0.85;
+/// `animationSpeed` while paused, relative to playing.
+const PAUSED_SPEED: f32 = 0.1;
 
 #[component]
 pub(super) fn NativeBackdrop(
@@ -23,6 +38,7 @@ pub(super) fn NativeBackdrop(
     fps: u8,
 ) -> Element {
     let window = shell::use_window();
+    let ui = use_context::<super::super::Ui>();
     let mut image = use_signal(|| None::<Arc<image::RgbaImage>>);
     let ready = use_hook(|| Rc::new(RefCell::new(None)));
     #[cfg(test)]
@@ -31,7 +47,8 @@ pub(super) fn NativeBackdrop(
     let fixture_art = None::<Arc<image::RgbaImage>>;
     let motion = use_hook(|| Rc::new(Cell::new((dynamic, animated))));
     motion.set((dynamic, animated));
-    let decode = use_resource(use_reactive!(|(source, blur)| {
+    let speed = use_hook(|| Rc::new(Cell::new(1.0f32)));
+    let decode = use_resource(use_reactive!(|(source, blur, dynamic)| {
         let fixture_art = fixture_art.clone();
         async move {
             if fixture_art.is_some() {
@@ -56,9 +73,17 @@ pub(super) fn NativeBackdrop(
                 limits.max_image_height = Some(1536);
                 limits.max_alloc = Some(18 * 1024 * 1024);
                 reader.limits(limits);
-                let art = reader.decode().ok()?.thumbnail(320, 320).into_rgba8();
-                let art = if blur > 0.0 {
-                    image::imageops::blur(&art, (blur / 4.0) as f32)
+                let art = reader.decode().ok()?;
+                // The dynamic background is always heavily blurred; the user's blur applies
+                // to the still images only.
+                let (pixels, sigma) = if dynamic {
+                    (DYNAMIC_THUMBNAIL, DYNAMIC_BLUR)
+                } else {
+                    (320, (blur / 4.0) as f32)
+                };
+                let art = art.thumbnail(pixels, pixels).into_rgba8();
+                let art = if sigma > 0.0 {
+                    image::imageops::blur(&art, sigma)
                 } else {
                     art
                 };
@@ -96,13 +121,18 @@ pub(super) fn NativeBackdrop(
     use_future({
         let last = last.clone();
         let window = window.clone();
+        let speed = speed.clone();
         move || {
             let last = last.clone();
             let window = window.clone();
+            let speed = speed.clone();
             async move {
                 loop {
                     let (motion, fps) = *config.peek();
-                    let transitioning = last.get().elapsed() < Duration::from_millis(530);
+                    // Kawarp runs at full speed while playing and a tenth of it when paused.
+                    let playing = ui.player.peek().state.status == Playback::Playing;
+                    speed.set(if playing { 1.0 } else { PAUSED_SPEED });
+                    let transitioning = last.get().elapsed() < Duration::from_millis(1030);
                     if (motion || transitioning) && image.peek().is_some() && window.is_visible() {
                         window.redraw();
                     }
@@ -119,6 +149,7 @@ pub(super) fn NativeBackdrop(
     let id = use_wgpu(move || Painter {
         ready,
         motion,
+        speed,
         gpu: None,
     });
     rsx! {
@@ -131,6 +162,7 @@ pub(super) fn NativeBackdrop(
 struct Painter {
     ready: Rc<RefCell<Option<Arc<image::RgbaImage>>>>,
     motion: Rc<Cell<(bool, bool)>>,
+    speed: Rc<Cell<f32>>,
     gpu: Option<Gpu>,
 }
 
@@ -140,8 +172,14 @@ struct Gpu {
     pipeline: wgpu::RenderPipeline,
     sampler: wgpu::Sampler,
     uniform: wgpu::Buffer,
-    clock: Instant,
+    /// Animation phase, advanced in 1/30 s steps scaled by the playback speed.
+    phase: f32,
+    ticked: Instant,
     changed: Instant,
+    /// The current cover fades in from black (first cover of the dynamic background).
+    from_black: bool,
+    /// Cross-fade length of the current change.
+    fade: f32,
     current: Option<Input>,
     previous: Option<Input>,
     seen: Option<Arc<image::RgbaImage>>,
@@ -176,8 +214,9 @@ impl CustomPaintSource for Painter {
         let art = self.ready.borrow().clone()?;
         let gpu = self.gpu.as_mut()?;
         let device = gpu.device.clone();
+        let speed = self.speed.get();
         match checked_gpu(&device, || {
-            gpu.paint(ctx, width, height, art, self.motion.get())
+            gpu.paint(ctx, width, height, art, self.motion.get(), speed)
         }).flatten() {
             Some(handle) => Some(handle),
             None => {
@@ -237,8 +276,11 @@ impl Gpu {
             pipeline,
             sampler,
             uniform,
-            clock: Instant::now(),
+            phase: 0.0,
+            ticked: Instant::now(),
             changed: Instant::now(),
+            from_black: false,
+            fade: FIRST_FADE,
             current: None,
             previous: None,
             seen: None,
@@ -254,6 +296,7 @@ impl Gpu {
         height: u32,
         art: Arc<image::RgbaImage>,
         (dynamic, animated): (bool, bool),
+        speed: f32,
     ) -> Option<TextureHandle> {
         let gpu = self;
         let changed = gpu.seen.as_ref().is_none_or(|old| !Arc::ptr_eq(old, &art));
@@ -282,6 +325,12 @@ impl Gpu {
                 texture,
                 aspect: art.width() as f32 / art.height() as f32,
             });
+            gpu.from_black = gpu.previous.is_none() && dynamic;
+            gpu.fade = match (dynamic, gpu.from_black) {
+                (true, true) => FIRST_FADE,
+                (true, false) => COVER_FADE,
+                (false, _) => STATIC_SLIDE,
+            };
             gpu.changed = Instant::now();
             gpu.seen = Some(art);
         }
@@ -315,26 +364,39 @@ impl Gpu {
             let fps = f32::from(MAX_BACKGROUND_FPS);
             (age.as_secs_f32() * fps).floor() / fps
         };
-        let mix = if gpu.previous.is_some() && animated {
-            (step(gpu.changed.elapsed()) * 2.0).min(1.0)
+        let changing = gpu.previous.is_some() || gpu.from_black;
+        let mut mix = if changing && animated {
+            (step(gpu.changed.elapsed()) / gpu.fade).min(1.0)
         } else {
             1.0
         };
         if mix >= 1.0 {
             gpu.previous = None;
+            gpu.from_black = false;
+        } else if !dynamic {
+            // cubic-bezier(0.66, 0, 0.34, 1) of the slide.
+            mix = bezier((0.66, 0.0, 0.34, 1.0), f64::from(mix)) as f32;
         }
         let previous = gpu.previous.as_ref().unwrap_or(current);
-        let time = if dynamic && animated {
-            step(gpu.clock.elapsed()) * 0.1
-        } else {
-            0.0
-        };
+        let ticks = (gpu.ticked.elapsed().as_secs_f32() * f32::from(MAX_BACKGROUND_FPS)).floor();
+        if ticks >= 1.0 {
+            gpu.ticked += Duration::from_secs_f32(ticks / f32::from(MAX_BACKGROUND_FPS));
+            if dynamic && animated {
+                gpu.phase += ticks / f32::from(MAX_BACKGROUND_FPS) * 0.1 * speed;
+            }
+        }
+        let time = if dynamic && animated { gpu.phase } else { 0.0 };
         let frame = [time, mix, f32::from(dynamic), width as f32 / height as f32];
         if changed || resized || gpu.frame != frame {
             gpu.frame = frame;
             let bytes: Vec<_> = frame
                 .into_iter()
-                .chain([current.aspect, previous.aspect, 0.0, 0.0])
+                .chain([
+                    current.aspect,
+                    previous.aspect,
+                    f32::from(gpu.from_black),
+                    0.0,
+                ])
                 .flat_map(f32::to_le_bytes)
                 .collect();
             gpu.queue.write_buffer(&gpu.uniform, 0, &bytes);
@@ -404,5 +466,22 @@ fn descriptor(
         format: wgpu::TextureFormat::Rgba8Unorm,
         usage,
         view_formats: &[],
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use wgpu::naga;
+
+    #[test]
+    fn background_shader_is_valid_wgsl() {
+        let module = naga::front::wgsl::parse_str(include_str!("background.wgsl"))
+            .unwrap_or_else(|error| panic!("{}", error.emit_to_string(include_str!("background.wgsl"))));
+        naga::valid::Validator::new(
+            naga::valid::ValidationFlags::all(),
+            naga::valid::Capabilities::empty(),
+        )
+        .validate(&module)
+        .expect("background.wgsl validates");
     }
 }

@@ -47,7 +47,6 @@ impl<'doc, Handler: EventHandler> EventDriver<'doc, Handler> {
         let viewport_scroll = self.doc().viewport_scroll();
         let zoom = self.doc().viewport.zoom();
 
-        let mut hover_node_id = self.doc().hover_node_id;
         let focussed_node_id = self.doc().focus_node_id;
 
         // The overlay scrollbar takes the pointer before the page does.
@@ -68,14 +67,15 @@ impl<'doc, Handler: EventHandler> EventDriver<'doc, Handler> {
             _ => {}
         }
 
+        if let UiEvent::MouseMove(pointer) | UiEvent::MouseDown(pointer) | UiEvent::MouseUp(pointer) = &event {
+            let x = pointer.x + viewport_scroll.x as f32 / zoom;
+            let y = pointer.y + viewport_scroll.y as f32 / zoom;
+            self.doc_mut().set_hover_to(x, y);
+        }
+        let hover_node_id = self.doc().hover_node_id;
+
         // Update document input state (hover, focus, active, etc)
         match &event {
-            UiEvent::MouseMove(event) => {
-                let dom_x = event.x + viewport_scroll.x as f32 / zoom;
-                let dom_y = event.y + viewport_scroll.y as f32 / zoom;
-                self.doc_mut().set_hover_to(dom_x, dom_y);
-                hover_node_id = self.doc().hover_node_id;
-            }
             UiEvent::MouseDown(event) => {
                 self.doc_mut().active_node();
                 if event.button == MouseEventButton::Main {

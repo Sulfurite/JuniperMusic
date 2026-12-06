@@ -1,30 +1,6 @@
-.toggle-switch {
-    display: block;
-    flex: none;
-    position: relative;
-    width: 35px;
-    height: 20px;
-    background: var(--track);
-    border-radius: 14px;
-}
-
-.switch-knob {
-    position: absolute;
-    inset: 3px auto auto 3px;
-    width: 14px;
-    height: 14px;
-    border-radius: 50%;
-    background: #fff;
-}
-
-.toggle-switch[aria-checked="true"] { background: var(--accent); }
-.toggle-switch[aria-checked="true"] .switch-knob { left: 18px; }
 .popover-body button.toggle-switch { border-radius: 14px; padding: 0; }
 .popover-body .toggle-switch:not([disabled]):hover { background: var(--track); }
 .popover-body .toggle-switch[aria-checked="true"]:not([disabled]):hover { background: var(--accent); }
-.connection-status { padding: 8px 14px 12px; color: var(--muted); font-size: 12px; }
-.secret-input { display: grid; justify-items: end; gap: 6px; }
-.secret-input small { color: var(--muted); }
 
 [data-renderer="native"] { position: relative; }
 [data-renderer="native"] > :is(.menu-shade, .context-menu, .toast, .modal-shade, .resize-shade) {
@@ -34,7 +10,6 @@
 [data-renderer="native"] .titlebar > :not(.titlebar-drag) { pointer-events: auto; }
 [data-renderer="native"] .context-menu button:hover:not([disabled]) { background: var(--hover); }
 [data-renderer="native"] .context-menu button[data-selected="true"] { color: var(--accent-text); }
-[data-renderer="native"] .release-date-pill { left: 0; right: 0; width: max-content; margin-inline: auto; transform: none; }
 
 .native-popover {
     z-index: 61;
@@ -49,7 +24,7 @@
 .native-popover.lyrics-options-body { display: flex; flex-direction: column; }
 .native-popover.lyrics-options-body > .setting-row { flex-shrink: 0; }
 .lyrics-options-body .setting-row[data-layout="dropdown"] { align-items: flex-start; }
-.lyrics-options-body .setting-row[data-layout="dropdown"] .setting-text { min-height: 36px; justify-content: center; }
+.lyrics-options-body .setting-row[data-layout="dropdown"] .setting-text { min-height: var(--control-height); justify-content: center; }
 
 .lyrics-options-body .menu-note { margin: 0; flex-shrink: 0; }
 
@@ -65,7 +40,10 @@
 
 .native-slider[data-disabled="true"] { opacity: .5; cursor: default; }
 .now-progress .native-slider { height: 11px; }
-.setting-control .native-slider { width: clamp(95px, 16vw, 180px); }
+.now > .now-progress .native-slider {
+    height: 12px; border-radius: 0 0 var(--now-radius) var(--now-radius); overflow: hidden;
+}
+.now-progress .native-slider:focus-visible { outline-offset: -2px; }
 
 .native-slider-track {
     position: absolute;
@@ -78,6 +56,9 @@
 
 .native-slider-fill { width: var(--level); height: 100%; background: var(--accent); }
 .now-progress .native-slider-track { top: 5px; height: 2px; }
+.now > .now-progress .native-slider-track { inset: auto 0 0; height: 3px; border-radius: 0; }
+.now > .now-progress .native-slider:is(:hover, :focus-visible, :active) .native-slider-track { height: 5px; }
+.now > .now-progress .native-slider-thumb { display: none; }
 
 .native-slider-thumb {
     position: absolute;
@@ -89,44 +70,81 @@
     background: var(--text);
 }
 
+/* The edge progress (themes.css) shows its round thumb; the card's track only thickens. */
 .now-progress .native-slider-thumb { top: 1.5px; visibility: hidden; }
-.now-progress .native-slider:is(:hover, :focus, :active) .native-slider-thumb { visibility: visible; }
+.titlebar > .now-progress .native-slider:is(:hover, :focus, :active) .native-slider-thumb { visibility: visible; }
 
 .native-dropdown { flex: 0 0 auto; width: clamp(166px, 21vw, 224px); }
 .inline-dropdown { flex: 0 0 auto; width: 158px; }
-.extension-card .native-dropdown { max-width: 100%; }
+/* The select (controls::Dropdown): a Windows 11 combo box. The value on the left, a chevron on
+   the right, a 32 px field with a subtle fill and border. */
 .native-select {
     display: flex;
     align-items: center;
     justify-content: space-between;
     gap: 8px;
-    padding: 0 10px;
+    padding: 0 10px 0 12px;
     width: 100%;
-    height: 36px;
-    min-height: 36px;
-    font-size: 13px;
-    line-height: 16px;
-    background: var(--bg);
-    border: 1px solid var(--border);
-    border-radius: 7px;
+    height: var(--control-height);
+    min-height: var(--control-height);
+    font-size: var(--type-body);
+    line-height: var(--line-body);
+    letter-spacing: var(--track-body);
+    color: var(--text);
+    background: var(--control-fill);
+    border: 1px solid var(--control-border);
+    border-radius: var(--control-radius);
 }
-
-.native-select span { min-width: 0; overflow: hidden; white-space: nowrap; }
-.native-select .glyph { flex: none; width: 13px; height: 13px; }
-.native-select:hover:not([disabled]) { background: var(--hover); }
+.native-select-value { flex: 1 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; text-align: left; }
+.native-select .glyph { flex: none; width: 14px; height: 14px; color: var(--muted); }
+.native-select:hover:not([disabled]) { background: var(--control-fill-hover); }
+.native-select:active:not([disabled]), .native-select[aria-expanded="true"] { background: var(--control-fill-pressed); }
+.native-select[aria-expanded="true"] { border-color: var(--control-border-strong); }
+.native-select[aria-expanded="true"] .glyph { color: var(--text); }
 /* A disabled WebView `select` is greyed by the browser. */
-.native-select[disabled] { opacity: .5; }
-.native-dropdown .native-select[aria-expanded="true"], .inline-dropdown .native-select[aria-expanded="true"] {
-    border-color: var(--accent);
-}
-.app .dropdown-item { display: flex; align-items: center; min-height: 34px; padding-inline: 10px; white-space: normal; }
-.dropdown-list { display: flex; flex-direction: column; }
-.dropdown-list > button { flex-shrink: 0; }
+.native-select[disabled] { opacity: .45; background: transparent; }
 
-.accent-editor { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
-.accent-preview { width: 22px; height: 22px; border: 1px solid var(--border); border-radius: 6px; }
-.setting-row .setting-control .accent-editor input { width: 92px; }
-.accent-editor input[aria-invalid="true"] { border-color: #e96877; }
+/* Its list: a floating surface aligned to the field, 32 px rows, a check by the chosen one. */
+.app .dropdown-list {
+    /* Above its shade (60) and an open popover (61), whatever the rows under it paint. */
+    z-index: 62;
+    display: flex; flex-direction: column; gap: 2px;
+    padding: 6px; border-radius: var(--control-radius);
+    border: 1px solid var(--control-border);
+    background: var(--flyout); box-shadow: var(--flyout-shadow);
+}
+.dropdown-list > button { flex-shrink: 0; }
+.app .dropdown-list .dropdown-item {
+    display: flex; align-items: center; gap: 6px; min-height: 32px;
+    padding: 0 12px 0 6px; border-radius: 5px; white-space: normal;
+    font-size: var(--type-body); line-height: var(--line-body);
+}
+.app .dropdown-list .dropdown-item:hover:not([disabled]) { background: var(--control-fill-hover); }
+.app .dropdown-list .dropdown-item[data-selected="true"] { color: var(--text); background: var(--control-fill); }
+.app .dropdown-list .dropdown-item[data-selected="true"]:hover { background: var(--control-fill-hover); }
+.app .dropdown-list .dropdown-item[disabled] { opacity: .45; }
+/* Not --accent-text: an inline SVG gets its colour as text, and usvg cannot read `color(srgb …)`. */
+.dropdown-check { display: flex; align-items: center; justify-content: center; flex: none; width: 18px; height: 18px; color: var(--accent); }
+.dropdown-check .glyph { width: 16px; height: 16px; }
+.dropdown-label { flex: 1 1 auto; min-width: 0; }
+/* With Liquid Glass the list is a glass panel; it keeps its rows and a radius near the field's. */
+/* Nearly opaque: where nothing blurs behind it (the CPU renderer), rows must not show through. */
+.app[data-glass="true"] .context-menu.dropdown-list {
+    padding: 6px; border-radius: 12px; background: color-mix(in srgb, var(--raised) 96%, transparent);
+}
+.app[data-glass="true"] .context-menu.dropdown-list button.dropdown-item { min-height: 32px; padding: 0 12px 0 6px; border-radius: 6px; }
+
+/* Sliders in settings and panels: a 4 px track and a white 14 px knob, as on Windows 11. */
+:is(.setting-control, .native-popover) .native-slider { height: 24px; border-radius: 7px; }
+:is(.setting-control, .native-popover) .native-slider-track { top: 10px; height: 4px; border-radius: 2px; }
+:is(.setting-control, .native-popover) .native-slider-thumb {
+    top: 5px; width: 14px; height: 14px;
+    left: clamp(0px, calc(var(--level) - 7px), calc(100% - 14px));
+    background: #fff; box-shadow: 0 0 0 1px #0000002e, 0 1px 3px #00000059;
+}
+:is(.setting-control, .native-popover) .native-slider:is(:hover, :active):not([data-disabled="true"]) .native-slider-thumb { transform: scale(1.15); }
+.native-slider:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+
 
 /* Input placeholders (see controls::Placeholder): drawn under the transparent field. */
 .native-placeholder {
@@ -134,8 +152,18 @@
     color: var(--muted); white-space: nowrap; overflow: hidden; pointer-events: none;
 }
 .search-field { position: relative; }
-.search-field .native-placeholder { left: 38px; right: 11px; }
+.search-field .native-placeholder { left: 34px; right: 10px; }
 .search-field input { position: relative; z-index: 1; }
-.native-field { position: relative; display: flex; border-radius: 7px; background: var(--bg); }
-.native-field .native-placeholder { left: 8px; right: 8px; }
-.native-field input { position: relative; z-index: 1; background: transparent; }
+/* A text field drawn around its input, so the placeholder can sit under it. */
+.native-field {
+    position: relative; display: flex; align-items: center; height: var(--control-height);
+    border: 1px solid var(--control-border); border-radius: var(--control-radius); background: var(--control-fill);
+}
+.native-field:hover { background: var(--control-fill-hover); }
+.native-field:focus-within { background: var(--field-focus); border-color: var(--accent); }
+.native-field .native-placeholder { left: 11px; right: 11px; }
+.app .native-field input {
+    position: relative; z-index: 1; flex: 1 1 auto; width: 100%; min-width: 0;
+    height: calc(var(--control-height) - 2px); min-height: 0; padding: 0 10px;
+    border: 0; border-radius: var(--control-radius); background: transparent; outline: none;
+}

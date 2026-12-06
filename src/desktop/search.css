@@ -1,0 +1,129 @@
+/* The floating search window (search.rs). */
+.search-shade {
+    position: absolute; z-index: 5; inset: 0;
+    background: color-mix(in srgb, var(--bg) 46%, transparent);
+    animation: search-fade 140ms ease-out;
+}
+.search-window {
+    --search-glass: color-mix(in srgb, var(--raised) 64%, var(--bg));
+    position: absolute; z-index: 5; top: 13vh; left: max(24px, calc(50% - 360px));
+    display: flex; flex-direction: column;
+    width: min(720px, calc(100% - 48px)); height: min(600px, calc(100vh - 13vh - 28px));
+    overflow: hidden; border-radius: 22px;
+    border: 1px solid color-mix(in srgb, var(--text) 15%, transparent);
+    box-shadow: 0 36px 90px -10px #000000a6, 0 10px 30px #0000004d;
+    animation: search-rise 190ms cubic-bezier(.2, .8, .25, 1);
+}
+.app[data-theme="light"] .search-window { box-shadow: 0 36px 90px -10px #15283959, 0 10px 30px #15283926; }
+.search-glass {
+    position: absolute; z-index: -1; inset: 0; border-radius: 21px; pointer-events: none;
+    background: linear-gradient(180deg, color-mix(in srgb, var(--raised) 92%, var(--text)), var(--search-glass));
+    box-shadow: inset 0 1px 0 color-mix(in srgb, var(--text) 22%, transparent),
+        inset 0 0 0 1px color-mix(in srgb, var(--text) 5%, transparent);
+}
+.app[data-glass="true"] .search-window { border-color: transparent; box-shadow: var(--glass-shadow); }
+.app[data-glass="true"] .search-glass {
+    background: linear-gradient(180deg, color-mix(in srgb, var(--text) 6%, transparent), transparent 140px), var(--glass-strong);
+    backdrop-filter: blur(34px) saturate(175%);
+    box-shadow: none;
+}
+.app[data-glass="true"][data-renderer="webview"] .search-window { border-color: var(--glass-edge); }
+.app[data-glass="true"][data-renderer="webview"] .search-glass { box-shadow: var(--glass-shine); }
+.search-head { display: flex; flex: none; align-items: center; gap: 13px; height: 66px; padding: 0 16px 0 22px; color: var(--muted); }
+.search-head > .glyph { width: 22px; height: 22px; }
+/* A flex row: Blitz gives an inline field inside a block no size, which drops its text below the middle. */
+.search-box { position: relative; display: flex; align-items: center; flex: 1 1 auto; min-width: 0; }
+.search-box input {
+    position: relative; z-index: 1; width: 100%; height: 44px; padding: 0; border: 0; outline: none;
+    background: transparent; color: var(--text); font-size: var(--type-title); letter-spacing: var(--track-title); user-select: text;
+}
+.search-box input::placeholder { color: var(--muted); }
+.search-box input::-webkit-search-cancel-button { display: none; }
+.search-box .native-placeholder { left: 0; right: 0; font-size: var(--type-title); letter-spacing: var(--track-title); }
+.search-status { flex: none; width: 18px; height: 18px; }
+.search-status .spinner { width: 18px; }
+.search-clear { border-radius: 50%; width: 28px; height: 28px; background: var(--hover); }
+.search-clear .glyph { width: 15px; height: 15px; }
+.search-tabs {
+    display: flex; flex: none; align-self: flex-start; gap: 2px; margin: 0 18px 12px; padding: 3px;
+    border-radius: 11px; background: color-mix(in srgb, var(--text) 8%, transparent);
+}
+.search-tabs button {
+    padding: 5px 15px; border-radius: 8px; color: var(--muted); font-size: var(--type-secondary); font-weight: var(--weight-semibold); line-height: var(--line-secondary);
+}
+.search-tabs button:hover { color: var(--text); }
+.search-tabs button[aria-pressed="true"] {
+    color: var(--text); background: color-mix(in srgb, var(--text) 14%, transparent);
+    box-shadow: inset 0 1px 0 color-mix(in srgb, var(--text) 10%, transparent), 0 1px 3px #0000002e;
+}
+.app[data-theme="light"] .search-tabs button[aria-pressed="true"] { background: #fff; }
+.search-list {
+    flex: 1 1 auto; min-height: 0; padding: 0 10px 10px; overflow: auto; overscroll-behavior: contain; scrollbar-width: thin;
+    border-top: 1px solid color-mix(in srgb, var(--text) 9%, transparent);
+}
+.search-section { padding-top: 10px; }
+.search-section header { display: flex; align-items: center; justify-content: space-between; height: 28px; padding: 0 10px; }
+.search-section h3 { color: var(--muted); font-size: var(--type-secondary); line-height: var(--line-secondary); font-weight: var(--weight-semibold); letter-spacing: 0; }
+.search-forget { padding: 3px 8px; border-radius: 6px; color: var(--muted); font-size: var(--type-secondary); line-height: var(--line-secondary); }
+.search-forget:hover { color: var(--text); background: var(--hover); }
+.search-row { display: flex; align-items: center; gap: 8px; min-width: 0; padding-right: 8px; border-radius: 12px; }
+.search-row[aria-selected="true"] { background: color-mix(in srgb, var(--text) 10%, transparent); }
+.search-hit {
+    display: flex; flex: 1 1 auto; align-items: center; gap: 12px; min-width: 0; min-height: 40px;
+    padding: 5px 0 5px 10px; cursor: pointer;
+}
+.search-icon {
+    display: grid; place-items: center; flex: none; width: 30px; height: 30px; border-radius: 9px;
+    background: color-mix(in srgb, var(--text) 8%, transparent); color: var(--muted);
+}
+.search-icon .glyph { width: 16px; height: 16px; }
+.search-row[aria-selected="true"] .search-icon { color: var(--accent-text); background: var(--accent-tint); }
+.search-cover { width: 42px; height: 42px; border-radius: 8px; box-shadow: 0 1px 4px #0000003d; }
+.search-cover.round { border-radius: 50%; }
+.search-cover.wide { width: 64px; height: 36px; }
+.search-copy { display: flex; flex: 1 1 auto; flex-direction: column; gap: 2px; min-width: 0; }
+.search-name { display: flex; align-items: center; gap: 6px; min-width: 0; }
+.search-title { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; line-height: var(--line-body); font-weight: var(--weight-medium); }
+.search-subtitle { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--muted); font-size: var(--type-secondary); line-height: var(--line-secondary); }
+.search-time { flex: none; color: var(--muted); font-size: var(--type-secondary); font-variant-numeric: tabular-nums; }
+.search-row .search-more { opacity: 0; }
+.search-row:is(:hover, [aria-selected="true"]) .search-more { opacity: 1; }
+.search-more .glyph { width: 16px; height: 16px; }
+.search-top { padding: 6px 10px 6px 0; border-radius: 16px; background: color-mix(in srgb, var(--text) 5%, transparent); }
+.search-top[aria-selected="true"] { background: color-mix(in srgb, var(--text) 12%, transparent); }
+.search-top .search-hit { gap: 16px; padding-left: 12px; }
+.search-top .search-cover { width: 84px; height: 84px; border-radius: 12px; box-shadow: 0 6px 18px #00000052; }
+.search-top .search-cover.round { border-radius: 50%; }
+.search-top .search-cover.wide { width: 128px; height: 72px; }
+.search-top .search-copy { gap: 4px; }
+.search-top .search-title { font-size: var(--type-heading); line-height: var(--line-heading); font-weight: var(--weight-bold); letter-spacing: var(--track-heading); }
+.search-top .search-subtitle { font-size: var(--type-body); line-height: var(--line-body); }
+.search-play { width: 38px; height: 38px; border-radius: 50%; background: var(--play-background); color: var(--play-foreground); }
+.search-play:is(:hover, :focus-visible) { background: var(--play-background); color: var(--play-foreground); opacity: .88; }
+.search-message { display: grid; justify-items: center; gap: 8px; padding: 46px 40px 34px; color: var(--muted); line-height: 1.5; text-align: center; }
+.search-message strong { color: var(--text); font-size: var(--type-headline); line-height: var(--line-headline); font-weight: var(--weight-semibold); }
+.search-message .button { margin-top: 8px; }
+.search-skeleton { padding-top: 14px; }
+.search-skeleton > div { display: flex; align-items: center; gap: 12px; height: 52px; padding-left: 10px; opacity: .8; }
+.search-skeleton i { flex: none; width: 42px; height: 42px; border-radius: 8px; }
+.search-skeleton div div { display: grid; gap: 8px; }
+.search-skeleton b { width: 190px; height: 10px; border-radius: 5px; }
+.search-skeleton b + b { width: 120px; height: 8px; }
+.search-skeleton :is(i, b) { display: block; background: color-mix(in srgb, var(--text) 9%, transparent); }
+.search-hints {
+    display: flex; flex: none; flex-wrap: wrap; align-items: center; gap: 4px 16px; height: 38px; padding: 0 20px; overflow: hidden;
+    border-top: 1px solid color-mix(in srgb, var(--text) 9%, transparent);
+    color: var(--muted); font-size: var(--type-caption); letter-spacing: var(--track-caption);
+}
+.search-hints span { display: flex; align-items: center; gap: 4px; height: 37px; white-space: nowrap; }
+.search-hints kbd {
+    padding: 0 5px; border-radius: 5px; font: inherit; font-size: var(--type-caption); line-height: 16px; font-weight: var(--weight-medium);
+    background: color-mix(in srgb, var(--text) 9%, transparent);
+}
+@keyframes search-fade { from { opacity: 0; } }
+@keyframes search-rise { from { transform: translateY(-12px); } }
+@media (prefers-color-scheme: light) {
+    .app[data-theme="system"] .search-window { box-shadow: 0 36px 90px -10px #15283959, 0 10px 30px #15283926; }
+    .app[data-theme="system"] .search-tabs button[aria-pressed="true"] { background: #fff; }
+}
+@media (prefers-reduced-motion: reduce) { .search-shade, .search-window { animation: none; } }

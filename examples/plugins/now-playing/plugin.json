@@ -1,0 +1,43 @@
+{
+  "api": 1,
+  "id": "dev.example.now-playing",
+  "kind": "extension",
+  "name": "Now Playing Card",
+  "version": "1.0.0",
+  "author": "Juniper Examples",
+  "description": "Пример расширения: своя страница с текущей песней и кнопками, пункт в меню песни и счётчик прослушанного.",
+  "tags": ["пример", "плеер"],
+  "updated": "2026-12-06",
+  "permissions": ["now-playing", "playback-control", "notifications", "storage"],
+  "preview": "preview.png",
+  "main": "now_playing.wasm",
+  "styles": ["style.css"],
+  "settings": [
+    { "key": "greeting", "label": "Заголовок карточки", "type": "text", "default": "Сейчас играет", "max-length": 40 },
+    { "key": "announce", "label": "Сообщать о новой песне", "hint": "Короткое уведомление внизу окна.", "type": "toggle", "default": false }
+  ],
+  "contributes": {
+    "page": {
+      "title": "Сейчас играет",
+      "icon": "note",
+      "view": {
+        "type": "column",
+        "children": [
+          { "type": "heading", "text": "{settings.greeting}" },
+          { "type": "text", "text": "{track.title}", "tone": "accent" },
+          { "type": "text", "text": "{track.artist} — {track.album}", "tone": "muted" },
+          { "type": "progress", "value": "{playback.progress}", "label": "Позиция в песне" },
+          { "type": "text", "text": "{playback.position_text} / {track.duration_text}", "tone": "muted" },
+          { "type": "row", "children": [
+            { "type": "button", "label": "Назад", "action": "player:previous" },
+            { "type": "button", "label": "Пауза / играть", "action": "player:toggle", "primary": true },
+            { "type": "button", "label": "Дальше", "action": "player:next" }
+          ] }
+        ]
+      }
+    },
+    "menu": [
+      { "id": "remember", "label": "Запомнить песню", "where": "track" }
+    ]
+  }
+}

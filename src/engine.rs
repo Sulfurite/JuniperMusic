@@ -45,11 +45,16 @@ pub enum Event {
     Connection(Connection),
     Page(u64, Result<Arc<Page>, ApiError>),
     #[cfg(feature = "dioxus-app")]
+    Search(u64, Result<Arc<Page>, ApiError>),
+    #[cfg(feature = "dioxus-app")]
     CollectionTracks(u64, Result<Arc<Page>, ApiError>),
     #[cfg(feature = "dioxus-app")]
     Wave(u64, crate::model::WaveMode, Result<Vec<Track>, ApiError>),
     #[cfg(feature = "dioxus-app")]
     Yandex(u64, Option<Arc<crate::yandex::ArtistInfo>>),
+    /// Beautiful Release Date data of a song id; `None` when the lookup timed out.
+    #[cfg(feature = "dioxus-app")]
+    ReleaseInfo(String, Option<crate::desktop::release_date::ReleaseInfo>),
     Storefronts(Result<Vec<Storefront>, ApiError>),
     Playback(u64, State),
     PlayFailed(u64, &'static str),
@@ -57,9 +62,10 @@ pub enum Event {
     Artwork(Key, Option<Art>),
     #[cfg(feature = "legacy-ui")]
     Motion(String, Option<motion::Clip>),
-    Favorite(Result<bool, ApiError>),
-    #[cfg(feature = "dioxus-app")]
-    FavoriteIds(std::collections::HashSet<String>),
+    /// A finished favorite change: the requested key, whether it was added, and the
+    /// catalog item Apple Music changed.
+    Favorite(catalog::FavoriteKey, bool, Result<catalog::FavoriteKey, ApiError>),
+    FavoriteIds(std::collections::HashSet<catalog::FavoriteKey>),
     Lyrics(u64, Result<Arc<Lyrics>, LyricsError>),
     #[cfg(feature = "dioxus-app")]
     CoverTone(String, Option<[u8; 3]>),
@@ -80,12 +86,18 @@ pub enum Command {
     AuthCode(Zeroizing<String>),
     AuthCancel,
     Page(u64, Option<ViewQuery>),
+    /// The search window's query; a newer one replaces it, `None` cancels it.
+    #[cfg(feature = "dioxus-app")]
+    Search(u64, Option<ViewQuery>),
     #[cfg(feature = "dioxus-app")]
     CollectionTracks(u64, Box<crate::catalog::Collection>),
     #[cfg(feature = "dioxus-app")]
     Wave(u64, crate::model::WaveMode, Track, Vec<String>),
     #[cfg(feature = "dioxus-app")]
     Yandex(u64, Option<crate::yandex::Lookup>),
+    /// Original release date, release type and label of a song, answered with `Event::ReleaseInfo`.
+    #[cfg(feature = "dioxus-app")]
+    ReleaseInfo(Track),
     Storefronts,
     Play {
         generation: u64,
@@ -101,9 +113,10 @@ pub enum Command {
         quality: Quality,
     },
     Volume(f32),
-    Favorite(Track, String),
-    #[cfg(feature = "dioxus-app")]
-    FavoriteIds,
+    /// Adds (`true`) or removes an item from the Apple Music favorites.
+    Favorite(catalog::FavoriteTarget, bool),
+    /// Every Apple Music favorite; the argument is the "Favorite Songs" playlist override.
+    FavoriteIds(String),
     Lyrics(u64, Option<Track>, lyrics::SpicyMode),
     /// Dominant colour of an artwork template, answered with `Event::CoverTone`.
     #[cfg(feature = "dioxus-app")]
@@ -188,8 +201,7 @@ impl Engine {
                         pause_after_start: false,
                         volume_after_start: None,
                         stores: None,
-                        favorite: None,
-                        #[cfg(feature = "dioxus-app")]
+                        favorites: Vec::new(),
                         favorite_index: None,
                         lyrics: None,
                         #[cfg(feature = "dioxus-app")]
@@ -284,8 +296,7 @@ struct Actor {
     pause_after_start: bool,
     volume_after_start: Option<f32>,
     stores: Option<JoinHandle<()>>,
-    favorite: Option<JoinHandle<()>>,
-    #[cfg(feature = "dioxus-app")]
+    favorites: Vec<JoinHandle<()>>,
     favorite_index: Option<JoinHandle<()>>,
     lyrics: Option<JoinHandle<()>>,
     #[cfg(feature = "dioxus-app")]
@@ -366,6 +377,7 @@ impl Actor {
                 }
             }
             Command::Page(id, query) => {
+                #[cfg(feature = "legacy-ui")]
                 abort(&mut self.search_page);
                 let Some(query) = query else { return };
                 let Some(catalog) = self.catalog.clone() else {
@@ -404,6 +416,23 @@ impl Actor {
                     }
                     self.page_jobs.push_back(job);
                 }
+            }
+            #[cfg(feature = "dioxus-app")]
+            Command::Search(id, query) => {
+                abort(&mut self.search_page);
+                let Some(query) = query else { return };
+                let Some(catalog) = self.catalog.clone() else {
+                    self.events.send(Event::Search(id, Err(ApiError::NoSession)));
+                    return;
+                };
+                let events = self.events.clone();
+                self.search_page = Some(tokio::spawn(async move {
+                    if let Some(cached) = catalog.cached_page(&query).await {
+                        events.send(Event::Search(id, Ok(cached)));
+                    }
+                    tokio::time::sleep(Duration::from_millis(225)).await;
+                    events.send(Event::Search(id, catalog.page(query).await));
+                }));
             }
             #[cfg(feature = "dioxus-app")]
             Command::CollectionTracks(id, collection) => {
@@ -462,6 +491,24 @@ impl Actor {
                         events.send(Event::Yandex(id, info));
                     }));
                 }
+            }
+            #[cfg(feature = "dioxus-app")]
+            Command::ReleaseInfo(track) => {
+                let catalog = self.catalog.clone();
+                let events = self.events.clone();
+                tokio::spawn(async move {
+                    let id = track.id.clone();
+                    let info = match catalog {
+                        Some(catalog) => tokio::time::timeout(
+                            Duration::from_secs(12),
+                            crate::desktop::release_date::fetch(catalog, track),
+                        )
+                        .await
+                        .ok(),
+                        None => None,
+                    };
+                    events.send(Event::ReleaseInfo(id, info));
+                });
             }
             Command::Play {
                 generation,
@@ -651,34 +698,28 @@ impl Actor {
                     events.send(Event::CoverTone(key.template, tone));
                 }));
             }
-            #[cfg(feature = "dioxus-app")]
-            Command::FavoriteIds => {
+            Command::FavoriteIds(playlist) => {
                 abort(&mut self.favorite_index);
                 if let Some(catalog) = self.catalog.clone() {
                     let events = self.events.clone();
                     self.favorite_index = Some(tokio::spawn(async move {
-                        if let Ok(ids) = catalog.favorite_ids().await {
+                        if let Ok(ids) = catalog.favorite_ids(&playlist).await {
                             events.send(Event::FavoriteIds(ids));
                         }
                     }));
                 }
             }
-            Command::Favorite(track, playlist) => {
-                if self
-                    .favorite
-                    .as_ref()
-                    .is_some_and(|task| !task.is_finished())
-                {
-                    return;
-                }
+            Command::Favorite(target, favorite) => {
+                let Some(key) = target.key() else { return };
+                self.favorites.retain(|task| !task.is_finished());
                 let catalog = self.catalog.clone();
                 let events = self.events.clone();
-                self.favorite = Some(tokio::spawn(async move {
+                self.favorites.push(tokio::spawn(async move {
                     let result = match catalog {
-                        Some(catalog) => catalog.favorite(track, &playlist).await,
+                        Some(catalog) => catalog.set_favorite(target, favorite).await,
                         None => Err(ApiError::NoSession),
                     };
-                    events.send(Event::Favorite(result));
+                    events.send(Event::Favorite(key, favorite, result));
                 }));
             }
         }
@@ -1107,9 +1148,9 @@ impl Actor {
     }
 
     async fn disconnect(&mut self) {
+        abort(&mut self.favorite_index);
         #[cfg(feature = "dioxus-app")]
         {
-            abort(&mut self.favorite_index);
             abort(&mut self.wave);
             abort(&mut self.yandex);
         }
@@ -1121,7 +1162,9 @@ impl Actor {
         self.pause_after_start = false;
         self.volume_after_start = None;
         abort(&mut self.stores);
-        abort(&mut self.favorite);
+        for task in self.favorites.drain(..) {
+            task.abort();
+        }
         abort(&mut self.lyrics);
         abort(&mut self.auth);
         self.catalog = None;

@@ -1,0 +1,180 @@
+/* Black Cosmic Sky family (sky, motion, mini-player, now playing, fullscreen), scoped by #juniper[data-stars="true"]. See starfield.rs. */
+/* Black Cosmic Sky and Black Cosmic Motion by nlovx (MIT), nlovx/spicetify-cosmic@3d11d52; see
+   assets/third-party/cosmic/LICENSE. The CSS that cosmic-sky.js and cosmic-motion.js inject, on Juniper's
+   elements. The sky itself (#juniper-native-starfield, #050505 behind it) is drawn by starfield.rs. */
+
+/* The neutral palette that replaces every theme's chrome colours; cover art is untouched. Upstream overrides
+   --spice-* with !important; palette tokens are inline on #juniper, so they need it here too. */
+#juniper[data-stars="true"] {
+    color-scheme: dark !important;
+    --bg: #080808 !important;                 /* --spice-main */
+    --rail: #080808 !important;               /* --spice-sidebar */
+    --bar: #101010 !important;                /* --spice-player */
+    --surface: #191919 !important;            /* --spice-card */
+    --raised: #1a1a1a !important;             /* --spice-main-elevated */
+    --artist-page: #080808 !important;
+    --text: #f1f1f3 !important;
+    --muted: #b0b0b0 !important;              /* --spice-misc */
+    --border: #ffffff15 !important;
+    --hover: #ffffff13 !important;            /* --background-highlight: rgba(255,255,255,.075) */
+    --pressed: #ffffff1f !important;          /* --background-press: rgba(255,255,255,.12) */
+    --track: #ffffff33 !important;
+    --accent: #eeeeee !important;             /* --spice-button */
+    --accent-text: #ffffff !important;        /* --spice-button-active */
+    --accent-tint: #ffffff14 !important;      /* --background-tinted-base: rgba(255,255,255,.08) */
+    --on-accent: #080808 !important;
+    --play-background: #eeeeee !important;
+    --play-foreground: #080808 !important;
+    --theme-progress: #eeeeee !important;
+    --rail-text: #f1f1f3 !important;
+    --toast-text: #f1f1f3 !important;
+    --dribbblish-play: #eeeeee !important;
+    --glass: color-mix(in srgb, var(--raised) 46%, transparent) !important;
+    --glass-strong: color-mix(in srgb, var(--surface) 62%, transparent) !important;
+    --glass-bar: color-mix(in srgb, var(--bar) 62%, transparent) !important;
+    --glass-edge: #ffffff24 !important;
+    --glass-shine: inset 0 1px 0 #ffffff2b, inset 0 -1px 0 #ffffff0d !important;
+    --glass-shadow: 0 1px 2px #00000040, 0 18px 46px #00000073 !important;
+    --glass-filter: blur(22px) saturate(170%) !important;
+    background: transparent;
+}
+body:has(#juniper[data-stars="true"]) { background: #050505; }
+/* The scheme colours the Spicetify themes read directly (themes.css), as cosmic-sky.js sets them;
+   [data-palette] puts this above Dribbblish's light scheme. */
+#juniper[data-stars="true"][data-palette] {
+    --spice-main: #080808 !important;
+    --spice-main-elevated: #1a1a1a !important;
+    --spice-main-secondary: #101010 !important;
+    --spice-sidebar: #080808 !important;
+    --spice-player: #101010 !important;
+    --spice-card: #191919 !important;
+    --spice-highlight: #242424 !important;
+    --spice-highlight-elevated: #292929 !important;
+    --spice-text: #f1f1f3 !important;
+    --spice-subtext: #b0b0b0 !important;
+    --spice-sidebar-text: #f1f1f3 !important;
+    --spice-selected-row: #ffffff !important;
+    --spice-button: #eeeeee !important;
+    --spice-button-active: #ffffff !important;
+    --spice-button-secondary: #eeeeee !important;
+    --spice-button-disabled: #555555 !important;
+    --spice-play-button: #eeeeee !important;
+    --spice-playback-bar: #eeeeee !important;
+    --spice-tab-active: #303030 !important;
+    --spice-nav-active: #303030 !important;
+    --spice-nav-active-text: #ffffff !important;
+    --spice-notification: #303030 !important;
+    --spice-misc: #b0b0b0 !important;
+    --spice-shadow: #000000 !important;
+}
+
+/* Transparent chrome and panels over the sky; content remains readable. */
+#juniper[data-stars="true"] :is(.titlebar, .sidebar, .listen-panel:not(.lyrics-panel), .artist-content) {
+    background: transparent;
+    box-shadow: none;
+}
+#juniper[data-stars="true"]:not([data-lyrics-style="spicy"]) :is(.lyrics-panel, .lyrics-stage, .lyrics-stage-lines) {
+    background: transparent;
+}
+#juniper[data-stars="true"] .artist-hero { --artist-floor: transparent; }
+/* Pages coloured by the cover or the theme (the header stripes upstream removes) stay black. */
+#juniper[data-stars="true"] .collection-hero { background: none; }
+
+/* The bar the page scrolls under is dark glass, so rows do not run into it. */
+#juniper[data-stars="true"][data-glass="true"]:not(.mini, [data-lyrics-stage="true"]) > .titlebar {
+    background: #080808b8;
+    border-bottom: 1px solid #ffffff0f;  /* upstream's inset line; Blitz paints inset shadows over the box */
+    backdrop-filter: blur(18px) saturate(1.2);
+}
+/* The sticky table header. */
+#juniper[data-stars="true"] .track-columns {
+    background: #050505db;
+    backdrop-filter: blur(14px);
+}
+/* A narrow window lays the queue and lyrics over the page: keep them on dark glass. */
+@media (max-width: 805px) {
+    #juniper[data-stars="true"]:not([data-lyrics-style="spicy"]) .listen-panel,
+    #juniper[data-stars="true"] .listen-panel:not(.lyrics-panel) {
+        background: #080808b8;
+        backdrop-filter: blur(18px) saturate(1.2);
+    }
+}
+
+/* Lightweight black-glass controls: translucent fills, no per-row blur. */
+#juniper[data-stars="true"] :is(.now, .native-select) {
+    background: linear-gradient(180deg, #2d2d2db8, #0c0c0cc7);
+    box-shadow: 0 0 0 1px #ffffff0d;
+    /* The release-date tab under the song card: its bottom edge, opaque over the sky. */
+    --now-tab: color-mix(in srgb, #0c0c0c 80%, var(--bar));
+    --now-rim: #ffffff14;
+}
+#juniper[data-stars="true"].mini .now { background: transparent; box-shadow: none; }
+
+/* Neutral selection in the rail. */
+#juniper[data-stars="true"] .sidebar :is(.nav-item[aria-current="page"], .rail-library[data-current="true"] .context-anchor > .icon-button) {
+    background: #3030308f;
+    border-radius: 7px;
+}
+#juniper[data-stars="true"] :is(.titlebar, .sidebar) :is(button, a):focus-visible {
+    outline: 2px solid #e5e5e8;
+    outline-offset: 2px;
+}
+#juniper[data-stars="true"][data-motion="true"] :is(.title-nav, .player-tools) .icon-button {
+    transition: background-color 180ms ease, transform 180ms ease;
+}
+#juniper[data-stars="true"][data-motion="true"] :is(.title-nav, .player-tools) .icon-button:hover:not([disabled]) {
+    transform: translateY(-2px);
+}
+
+/* Now playing (the lyrics stage): round dark-glass buttons and a floating cover over the sky. */
+#juniper[data-stars="true"] .lyrics-stage-actions .lyrics-actions {
+    background: #14141480;
+    box-shadow: 0 0 0 1px #ffffff1a;
+    backdrop-filter: blur(16px);
+}
+#juniper[data-stars="true"] .lyrics-stage-stack .cover {
+    border-radius: 14px;
+    box-shadow: 0 0 0 1px #ffffff1a, 0 30px 80px #000000a6;
+}
+
+/* Mini-player: the white play button of Black Cosmic Miniplayer. */
+#juniper[data-stars="true"].mini .player-controls .play-button:not([disabled]) {
+    background: #ffffff;
+    color: #050505;
+    box-shadow: 0 6px 20px #ffffff1f;
+}
+
+/* Black Cosmic Motion: pages and cards ease in, cards lift, transport buttons press, search glows.
+   It works without the sky; the stars' half is in starfield.rs. */
+#juniper[data-stars-motion="true"] .music-card { transition: transform .38s cubic-bezier(.2, .8, .2, 1); }
+#juniper[data-stars-motion="true"] .music-card .cover { transition: box-shadow .38s ease; }
+#juniper[data-stars-motion="true"] .music-card:hover:not([disabled]) { transform: translateY(-5px) scale(1.012); }
+#juniper[data-stars-motion="true"] .music-card:hover:not([disabled]) .cover { box-shadow: 0 18px 44px #0000008c, 0 0 0 1px #ffffff12; }
+/* A strip that pages sideways clips its cards at its padding edge: give the lifted card (about
+   6 px up) and the top of its shadow room there, and the shadow's foot room below, without
+   moving the cards or what follows. With 3 px the lift cut the card's rounded top off flat. */
+#juniper[data-stars-motion="true"] .one-row { padding-top: 12px; margin-top: -9px; padding-bottom: 18px; margin-bottom: -11px; }
+#juniper[data-stars-motion="true"] .player-controls .icon-button:not(.secondary-transport) { transition: transform .16s cubic-bezier(.2, .8, .2, 1); }
+#juniper[data-stars-motion="true"] .player-controls .play-button:hover:not([disabled]) { transform: scale(1.08); }
+#juniper[data-stars-motion="true"] .player-controls .icon-button:not(.secondary-transport):active:not([disabled]) { transform: scale(.9); }
+#juniper[data-stars-motion="true"] .search-field { transition: box-shadow .3s ease; }
+#juniper[data-stars-motion="true"] .search-field:focus-within { box-shadow: 0 0 0 1px #ffffff38, 0 0 36px #ffffff12; }
+/* Blitz has no `filter`, so the page's blur-in and the paused covers' desaturation are left out. */
+#juniper[data-stars-motion="true"][data-motion="true"] .content > * {
+    animation: cosmic-page-in .56s cubic-bezier(.2, .8, .2, 1);
+}
+#juniper[data-stars-motion="true"][data-motion="true"] .card-tile {
+    animation: cosmic-card-in .56s cubic-bezier(.2, .8, .2, 1) backwards;
+}
+#juniper[data-stars-motion="true"][data-motion="true"] .card-tile:nth-child(2) { animation-delay: 45ms; }
+#juniper[data-stars-motion="true"][data-motion="true"] .card-tile:nth-child(3) { animation-delay: 90ms; }
+#juniper[data-stars-motion="true"][data-motion="true"] .card-tile:nth-child(4) { animation-delay: 135ms; }
+#juniper[data-stars-motion="true"][data-motion="true"] .card-tile:nth-child(5) { animation-delay: 180ms; }
+#juniper[data-stars-motion="true"][data-motion="true"] .card-tile:nth-child(6) { animation-delay: 225ms; }
+#juniper[data-stars-motion="true"][data-motion="true"] .card-tile:nth-child(7) { animation-delay: 270ms; }
+#juniper[data-stars-motion="true"][data-motion="true"] .card-tile:nth-child(8) { animation-delay: 315ms; }
+#juniper[data-stars-motion="true"][data-motion="true"] .card-tile:nth-child(9) { animation-delay: 360ms; }
+#juniper[data-stars-motion="true"][data-motion="true"] .card-tile:nth-child(10) { animation-delay: 405ms; }
+#juniper[data-stars-motion="true"][data-motion="true"] .card-tile:nth-child(n+11) { animation-delay: 450ms; }
+@keyframes cosmic-page-in { from { opacity: 0; transform: translateY(16px); } }
+@keyframes cosmic-card-in { from { opacity: 0; transform: translateY(18px) scale(.97); } }

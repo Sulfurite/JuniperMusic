@@ -1,0 +1,858 @@
+//! Juniper's public plugin API, version 1 (docs/plugins.md): third-party extensions and themes
+//! installed as folders under `%LOCALAPPDATA%\JuniperMusic\plugins`.
+//!
+//! A package is declarative first: `plugin.json` names it, lists its permissions, its settings,
+//! the page and menu items it adds and, for a theme, its colour tokens; its stylesheets are
+//! checked by [`sandbox`] and applied while it is on. Logic, when a package has any, is a
+//! WebAssembly module (`main`) run by [`runtime`] with nothing but the host calls below: events
+//! carry only what the package's permissions grant, built here from [`Snapshot`], and the
+//! package answers with [`Call`]s that the host checks again before acting on them. Nothing in
+//! the API reaches Apple Music tokens, credentials, files or the network.
+
+pub(super) mod manifest;
+pub(super) mod runtime;
+pub(super) mod sandbox;
+pub(super) mod ui;
+pub(super) mod view;
+
+use super::player::{Player, View};
+use crate::model::{Playback, PluginState};
+use manifest::{Kind, MANIFEST_FILE, Manifest, Permission};
+use serde_json::{Map, Value, json};
+use std::{
+    collections::{BTreeMap, VecDeque},
+    path::{Path, PathBuf},
+    sync::Mutex,
+    time::{Duration, Instant},
+};
+use view::ViewNode;
+
+/// The largest files a package may ship.
+const MAX_MANIFEST: u64 = 64 * 1024;
+const MAX_PREVIEW: u64 = 512 * 1024;
+const MAX_WASM: u64 = 4 * 1024 * 1024;
+/// What a package may keep with the `storage` permission, as JSON.
+pub(super) const MAX_STORAGE: usize = 64 * 1024;
+/// Log lines kept per package for the settings dialog.
+const LOG_LINES: usize = 50;
+/// How long a package's notification stays.
+const NOTICE_TIME: Duration = Duration::from_secs(5);
+
+/// An installed package, checked and read into memory. Packages are loaded once and live for
+/// the rest of the process, so the catalogue can hold them as `&'static`.
+#[derive(Debug)]
+pub(super) struct Plugin {
+    pub manifest: Manifest,
+    pub folder: PathBuf,
+    /// Every stylesheet of the package, checked, in manifest order.
+    pub css: String,
+    pub preview: Option<Vec<u8>>,
+    pub wasm: Option<Vec<u8>>,
+}
+
+impl PartialEq for Plugin {
+    fn eq(&self, other: &Self) -> bool {
+        std::ptr::eq(self, other)
+    }
+}
+
+impl Eq for Plugin {}
+
+impl Plugin {
+    pub fn id(&'static self) -> &'static str {
+        &self.manifest.id
+    }
+
+    pub fn is_theme(&self) -> bool {
+        self.manifest.kind == Kind::Theme
+    }
+
+    pub fn allows(&self, permission: Permission) -> bool {
+        self.manifest.allows(permission)
+    }
+
+    /// Custom properties for `#juniper` while this theme is on.
+    pub fn tokens(&self) -> String {
+        self.manifest.theme.as_ref().map_or_else(String::new, |theme| sandbox::token_css(&theme.tokens))
+    }
+
+    /// The package's settings: what was saved, normalized, defaults for the rest.
+    pub fn settings(&self, saved: Option<&PluginState>) -> Map<String, Value> {
+        self.manifest
+            .settings
+            .iter()
+            .map(|setting| (setting.key.clone(), setting.normalize(saved.and_then(|state| state.settings.get(&setting.key)))))
+            .collect()
+    }
+}
+
+/// A folder under the plugins folder that did not load, and why.
+#[derive(Clone, Debug, PartialEq)]
+pub(super) struct Problem {
+    pub folder: String,
+    pub reason: String,
+}
+
+/// The folder third-party packages are installed in: `JUNIPER_PLUGINS` when a developer points
+/// it at their work, otherwise `plugins` beside settings.json.
+pub(super) fn installed_folder() -> PathBuf {
+    std::env::var_os("JUNIPER_PLUGINS")
+        .filter(|path| !path.is_empty())
+        .map(PathBuf::from)
+        .unwrap_or_else(|| crate::model::app_data().join("plugins"))
+}
+
+/// Where packages with the `storage` permission keep their data, one JSON file per package.
+fn storage_folder() -> PathBuf {
+    crate::model::app_data().join("plugin-data")
+}
+
+fn read_limited(path: &Path, limit: u64) -> Result<Vec<u8>, String> {
+    let name = path.file_name().map_or_else(String::new, |name| name.to_string_lossy().into_owned());
+    let metadata = std::fs::metadata(path).map_err(|_| format!("нет файла {name}"))?;
+    if !metadata.is_file() {
+        return Err(format!("{name} — не файл"));
+    }
+    if metadata.len() > limit {
+        return Err(format!("{name} больше {} КБ", limit / 1024));
+    }
+    std::fs::read(path).map_err(|error| format!("{name}: {error}"))
+}
+
+/// A file the manifest names, which must resolve inside the package even through links.
+fn package_file(root: &Path, relative: &str, limit: u64) -> Result<Vec<u8>, String> {
+    if !manifest::valid_path(relative) {
+        return Err(format!("путь «{relative}» ведёт за пределы пакета"));
+    }
+    let path = root.join(relative);
+    let resolved = path.canonicalize().map_err(|_| format!("нет файла {relative}"))?;
+    if !resolved.starts_with(root) {
+        return Err(format!("путь «{relative}» ведёт за пределы пакета"));
+    }
+    read_limited(&resolved, limit)
+}
+
+/// Reads and checks one package folder.
+pub(super) fn load_package(folder: &Path) -> Result<Plugin, String> {
+    let root = folder.canonicalize().map_err(|error| error.to_string())?;
+    let json = read_limited(&root.join(MANIFEST_FILE), MAX_MANIFEST)?;
+    let json = String::from_utf8(json).map_err(|_| "plugin.json не в UTF-8".to_owned())?;
+    let manifest = Manifest::parse(&json)?;
+    let mut css = String::new();
+    let sheets = manifest.styles.iter().chain(manifest.theme.iter().flat_map(|theme| &theme.css));
+    for sheet in sheets {
+        let text = package_file(&root, sheet, sandbox::MAX_CSS as u64)?;
+        let text = String::from_utf8(text).map_err(|_| format!("{sheet} не в UTF-8"))?;
+        css.push_str(&sandbox::sanitize_css(&text).map_err(|reason| format!("{sheet}: {reason}"))?);
+        css.push('\n');
+    }
+    let preview = match &manifest.preview {
+        Some(file) => {
+            let bytes = package_file(&root, file, MAX_PREVIEW)?;
+            if !bytes.starts_with(b"\x89PNG\r\n\x1a\n") {
+                return Err(format!("{file} — не PNG"));
+            }
+            Some(bytes)
+        }
+        None => None,
+    };
+    let wasm = match &manifest.main {
+        Some(file) => {
+            let bytes = package_file(&root, file, MAX_WASM)?;
+            if !bytes.starts_with(b"\0asm") {
+                return Err(format!("{file} — не модуль WebAssembly"));
+            }
+            Some(bytes)
+        }
+        None => None,
+    };
+    Ok(Plugin { manifest, folder: root, css, preview, wasm })
+}
+
+/// Every package the app has loaded, for the `/preview` address of their cards.
+static LOADED: Mutex<Vec<&'static Plugin>> = Mutex::new(Vec::new());
+
+/// The card preview of a loaded package, by id.
+pub(super) fn preview(id: &str) -> Option<&'static [u8]> {
+    let loaded = LOADED.lock().ok()?;
+    loaded.iter().rev().find(|plugin| plugin.manifest.id == id).and_then(|plugin| plugin.preview.as_deref())
+}
+
+/// Loads every package folder in `folder`, in name order. The first package with an id wins;
+/// a later one with the same id, or a folder that fails, is listed as a problem.
+pub(super) fn scan(folder: &Path) -> (Vec<&'static Plugin>, Vec<Problem>) {
+    let mut packages: Vec<&'static Plugin> = Vec::new();
+    let mut problems = Vec::new();
+    let Ok(entries) = std::fs::read_dir(folder) else {
+        return (packages, problems);
+    };
+    let mut folders = entries.flatten().map(|entry| entry.path()).filter(|path| path.is_dir()).collect::<Vec<_>>();
+    folders.sort();
+    for path in folders.into_iter().take(100) {
+        let name = path.file_name().map_or_else(String::new, |name| name.to_string_lossy().into_owned());
+        if name.starts_with('.') {
+            continue;
+        }
+        match load_package(&path) {
+            Ok(plugin) if packages.iter().any(|other| other.manifest.id == plugin.manifest.id) => {
+                problems.push(Problem { folder: name, reason: format!("id «{}» уже занят другим пакетом", plugin.manifest.id) });
+            }
+            Ok(plugin) => {
+                let plugin: &'static Plugin = Box::leak(Box::new(plugin));
+                if let Ok(mut loaded) = LOADED.lock() {
+                    loaded.push(plugin);
+                }
+                packages.push(plugin);
+            }
+            Err(reason) => problems.push(Problem { folder: name, reason }),
+        }
+    }
+    (packages, problems)
+}
+
+/// What the app looks like to packages at one moment. [`Host::sync`] compares two snapshots to
+/// send events, and [`scope`] filters one by permission for templates.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub(super) struct Snapshot {
+    pub track: Option<Value>,
+    pub track_id: String,
+    pub state: &'static str,
+    pub position: u64,
+    pub duration: u64,
+    pub lyrics_line: Option<(usize, String)>,
+    pub lyrics_next: String,
+    pub view: String,
+}
+
+fn time_text(ms: u64) -> String {
+    let seconds = ms / 1000;
+    format!("{}:{:02}", seconds / 60, seconds % 60)
+}
+
+fn state_key(status: Playback) -> &'static str {
+    match status {
+        Playback::Idle => "idle",
+        Playback::Buffering => "buffering",
+        Playback::Playing => "playing",
+        Playback::Paused => "paused",
+        Playback::Ended => "ended",
+        Playback::Error => "error",
+    }
+}
+
+/// The name packages know a page by.
+pub(super) fn view_key(view: View) -> String {
+    match view {
+        View::Browse => "browse".into(),
+        View::ForYou => "home".into(),
+        View::Library => "library".into(),
+        View::Favorites => "favorites".into(),
+        View::Queue => "queue".into(),
+        View::Recent => "recent".into(),
+        View::Settings | View::Connections => "settings".into(),
+        View::Collection | View::ArtistSection(_) => "collection".into(),
+        View::Plugin(plugin) => format!("plugin:{}", plugin.manifest.id),
+    }
+}
+
+/// The pages a package with `navigation` may open.
+fn view_for(key: &str) -> Option<View> {
+    Some(match key {
+        "browse" => View::Browse,
+        "home" => View::ForYou,
+        "library" => View::Library,
+        "favorites" => View::Favorites,
+        "queue" => View::Queue,
+        "recent" => View::Recent,
+        "settings" => View::Settings,
+        _ => return None,
+    })
+}
+
+impl Snapshot {
+    pub fn of(player: &Player) -> Self {
+        let track = player.settings.queue.current.as_ref();
+        let position = player.position();
+        let (lyrics_line, lyrics_next) = current_lyrics(player, position);
+        Self {
+            track: track.map(|track| {
+                json!({
+                    "id": track.id,
+                    "title": track.title,
+                    "artist": track.artist,
+                    "album": track.album,
+                    "duration": track.duration,
+                    "duration_text": time_text(track.duration),
+                    "release_date": track.release_date,
+                    "genre": track.genre,
+                    "explicit": track.explicit,
+                })
+            }),
+            track_id: track.map_or_else(String::new, |track| format!("{}:{}", track.store, track.id)),
+            state: state_key(player.state.status),
+            position,
+            duration: player.duration(),
+            lyrics_line,
+            lyrics_next,
+            view: view_key(player.view),
+        }
+    }
+
+    fn playback(&self) -> Value {
+        let progress = if self.duration == 0 { 0.0 } else { (self.position as f64 / self.duration as f64).clamp(0.0, 1.0) };
+        json!({
+            "state": self.state,
+            "position": self.position,
+            "position_text": time_text(self.position),
+            "duration": self.duration,
+            "progress": (progress * 1000.0).round() / 1000.0,
+        })
+    }
+
+    fn lyrics(&self) -> Value {
+        json!({
+            "index": self.lyrics_line.as_ref().map(|(index, _)| *index),
+            "line": self.lyrics_line.as_ref().map_or("", |(_, line)| line.as_str()),
+            "next": self.lyrics_next,
+        })
+    }
+}
+
+/// The line of the current song's synced lyrics being sung at `position`, and the next one.
+fn current_lyrics(player: &Player, position: u64) -> (Option<(usize, String)>, String) {
+    use crate::lyrics::LyricsContent;
+    let Some(Ok(lyrics)) = &player.lyrics else {
+        return (None, String::new());
+    };
+    let LyricsContent::Timed(lines) = &lyrics.content else {
+        return (None, String::new());
+    };
+    let at = position as i64 + i64::from(player.settings.lyrics_offset_ms);
+    let index = lines.iter().rposition(|line| line.time as i64 <= at);
+    let next = lines.get(index.map_or(0, |index| index + 1)).map_or_else(String::new, |line| line.text.clone());
+    (index.map(|index| (index, lines[index].text.clone())), next)
+}
+
+/// What a package may read in its templates and in the `state` of its events.
+pub(super) fn scope(plugin: &Plugin, snapshot: &Snapshot, settings: &Map<String, Value>) -> Value {
+    let mut scope = Map::new();
+    if plugin.allows(Permission::NowPlaying) {
+        scope.insert("track".into(), snapshot.track.clone().unwrap_or(Value::Null));
+        scope.insert("playback".into(), snapshot.playback());
+    }
+    if plugin.allows(Permission::Lyrics) {
+        scope.insert("lyrics".into(), snapshot.lyrics());
+    }
+    if plugin.allows(Permission::Navigation) {
+        scope.insert("view".into(), snapshot.view.clone().into());
+    }
+    scope.insert("settings".into(), Value::Object(settings.clone()));
+    Value::Object(scope)
+}
+
+/// A playback command from a package.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum PlayerAction {
+    Toggle,
+    Play,
+    Pause,
+    Next,
+    Previous,
+}
+
+impl PlayerAction {
+    pub fn parse(name: &str) -> Option<Self> {
+        Some(match name.strip_prefix("player:").unwrap_or(name) {
+            "toggle" => Self::Toggle,
+            "play" => Self::Play,
+            "pause" => Self::Pause,
+            "next" => Self::Next,
+            "previous" => Self::Previous,
+            _ => return None,
+        })
+    }
+}
+
+/// What a package asked the app for while handling an event; each was checked against its
+/// permissions when it was made.
+#[derive(Clone, PartialEq)]
+pub(super) enum Call {
+    Notify(String),
+    Player(PlayerAction),
+    Navigate(View),
+    SetView(Option<ViewNode>),
+}
+
+/// What host calls see during one event: the package's permissions and storage, and the calls
+/// collected so far. Every check of the API lives here, whatever the runtime. It owns the
+/// package's storage and log while the event runs, so a runtime can keep it in its store.
+pub(super) struct Context {
+    pub plugin: &'static Plugin,
+    pub storage: Map<String, Value>,
+    pub storage_changed: bool,
+    pub calls: Vec<Call>,
+    pub log: VecDeque<String>,
+}
+
+impl Context {
+    pub fn new(plugin: &'static Plugin, storage: Map<String, Value>, log: VecDeque<String>) -> Self {
+        Self { plugin, storage, storage_changed: false, calls: Vec::new(), log }
+    }
+
+    fn require(&self, permission: Permission) -> Result<(), String> {
+        if self.plugin.allows(permission) {
+            Ok(())
+        } else {
+            Err(format!("нет разрешения {}", permission.key()))
+        }
+    }
+
+    pub fn log(&mut self, text: &str) {
+        if self.log.len() == LOG_LINES {
+            self.log.pop_front();
+        }
+        self.log.push_back(text.chars().take(300).collect());
+    }
+
+    pub fn notify(&mut self, text: &str) -> Result<(), String> {
+        self.require(Permission::Notifications)?;
+        let text = text.trim();
+        if text.is_empty() {
+            return Err("пустое уведомление".into());
+        }
+        self.calls.push(Call::Notify(text.chars().take(120).collect()));
+        Ok(())
+    }
+
+    pub fn player(&mut self, action: &str) -> Result<(), String> {
+        self.require(Permission::PlaybackControl)?;
+        let action = PlayerAction::parse(action).ok_or_else(|| format!("неизвестная команда {action}"))?;
+        self.calls.push(Call::Player(action));
+        Ok(())
+    }
+
+    pub fn navigate(&mut self, page: &str) -> Result<(), String> {
+        self.require(Permission::Navigation)?;
+        let view = if page == "plugin" {
+            self.plugin.manifest.contributes.page.as_ref().ok_or("у пакета нет страницы")?;
+            View::Plugin(self.plugin)
+        } else {
+            view_for(page).ok_or_else(|| format!("неизвестная страница {page}"))?
+        };
+        self.calls.push(Call::Navigate(view));
+        Ok(())
+    }
+
+    /// Replaces the package's page with `view`, or brings back the manifest's with `null`.
+    pub fn set_view(&mut self, json: &str) -> Result<(), String> {
+        self.plugin.manifest.contributes.page.as_ref().ok_or("у пакета нет страницы")?;
+        let view = serde_json::from_str::<Option<ViewNode>>(json).map_err(|error| error.to_string())?;
+        if let Some(view) = &view {
+            view.check()?;
+        }
+        self.calls.push(Call::SetView(view));
+        Ok(())
+    }
+
+    pub fn storage_get(&self, key: &str) -> Result<Value, String> {
+        self.require(Permission::Storage)?;
+        Ok(self.storage.get(key).cloned().unwrap_or(Value::Null))
+    }
+
+    pub fn storage_set(&mut self, key: &str, value: Value) -> Result<(), String> {
+        self.require(Permission::Storage)?;
+        if !manifest::valid_key(key) {
+            return Err(format!("ключ «{key}»: латиница, цифры, - и _"));
+        }
+        let previous = if value.is_null() { self.storage.remove(key) } else { self.storage.insert(key.into(), value) };
+        if serde_json::to_vec(&self.storage).map_or(usize::MAX, |json| json.len()) > MAX_STORAGE {
+            match previous {
+                Some(previous) => self.storage.insert(key.into(), previous),
+                None => self.storage.remove(key),
+            };
+            return Err(format!("данные пакета больше {} КБ", MAX_STORAGE / 1024));
+        }
+        self.storage_changed = true;
+        Ok(())
+    }
+}
+
+/// A package's logic, whatever runs it.
+pub(super) trait Logic: Send {
+    /// Handles one event (a JSON object with a `type`), making host calls through `context`.
+    fn deliver(&mut self, event: &Value, context: &mut Context) -> Result<(), String>;
+}
+
+/// Wakes the app's event loop when a package has answered.
+pub(super) type Waker = std::sync::Arc<dyn Fn() + Send + Sync>;
+
+/// Events a package may have waiting before new ones are dropped.
+const QUEUE: usize = 64;
+
+/// What a package's thread sends back after an event.
+struct Done {
+    result: Result<(), String>,
+    calls: Vec<Call>,
+    /// The package's storage, when the event changed it.
+    storage: Option<Map<String, Value>>,
+    log: VecDeque<String>,
+}
+
+/// The thread a package's logic runs on, so a slow or stuck package never holds up the window:
+/// the app sends it events and picks up its answers on later syncs.
+struct Worker {
+    events: std::sync::mpsc::SyncSender<Value>,
+    done: std::sync::mpsc::Receiver<Done>,
+    /// Events sent and not answered yet.
+    in_flight: usize,
+}
+
+impl Worker {
+    /// Starts the thread. `logic` runs on it, so a module that loops in its start function
+    /// holds up only its own thread; its error comes back as the answer to the first event.
+    fn spawn(
+        plugin: &'static Plugin,
+        logic: impl FnOnce() -> Result<Box<dyn Logic>, String> + Send + 'static,
+        storage: Map<String, Value>,
+        log: VecDeque<String>,
+        waker: Option<Waker>,
+    ) -> Result<Self, String> {
+        let (events, inbox) = std::sync::mpsc::sync_channel::<Value>(QUEUE);
+        let (outbox, done) = std::sync::mpsc::channel::<Done>();
+        std::thread::Builder::new()
+            .name(format!("plugin {}", plugin.manifest.id))
+            .spawn(move || {
+                let mut context = Context::new(plugin, storage, log);
+                let mut logic = Some(logic);
+                let mut running: Option<Box<dyn Logic>> = None;
+                // Ends when the app drops the worker: the package was turned off or reloaded.
+                while let Ok(event) = inbox.recv() {
+                    let result = match (&mut running, logic.take()) {
+                        (Some(running), _) => running.deliver(&event, &mut context),
+                        (None, Some(start)) => start().and_then(|started| {
+                            running.insert(started).deliver(&event, &mut context)
+                        }),
+                        (None, None) => Err("логика не запустилась".into()),
+                    };
+                    let failed = result.is_err();
+                    let storage = std::mem::take(&mut context.storage_changed).then(|| context.storage.clone());
+                    let answer = Done { result, calls: std::mem::take(&mut context.calls), storage, log: context.log.clone() };
+                    if outbox.send(answer).is_err() {
+                        return;
+                    }
+                    if let Some(waker) = &waker {
+                        waker();
+                    }
+                    if failed {
+                        return;
+                    }
+                }
+            })
+            .map_err(|error| format!("поток расширения не запустился: {error}"))?;
+        Ok(Self { events, done, in_flight: 0 })
+    }
+}
+
+/// An enabled package while it runs.
+#[derive(Default)]
+struct Running {
+    worker: Option<Worker>,
+    view: Option<ViewNode>,
+    storage: Map<String, Value>,
+    settings: Map<String, Value>,
+    log: VecDeque<String>,
+    /// Why the package's logic was stopped; it stays off until the app restarts or it is
+    /// turned off and on.
+    error: Option<String>,
+}
+
+/// What [`Host::sync`] changed in the app.
+#[derive(Default, Debug, PartialEq, Eq)]
+pub(super) struct Outcome {
+    /// The structure of the window: a page, a view, a notice.
+    pub structural: bool,
+    /// Playback or the queue.
+    pub playback: bool,
+}
+
+/// The installed packages and the ones running, kept by [`Player`].
+#[derive(Default)]
+pub(super) struct Host {
+    packages: Vec<&'static Plugin>,
+    pub problems: Vec<Problem>,
+    folder: Option<PathBuf>,
+    /// Where `storage` is saved; `None` keeps it in memory (tests).
+    storage_folder: Option<PathBuf>,
+    running: BTreeMap<&'static str, Running>,
+    last: Option<Snapshot>,
+    /// Events waiting for the next [`Host::sync`]: actions and menu choices from the UI.
+    queued: Vec<(&'static Plugin, Value)>,
+    pub notice: Option<(String, Instant)>,
+    waker: Option<Waker>,
+}
+
+impl Host {
+    /// Loads the packages installed for this user.
+    pub fn load_installed(&mut self) {
+        self.storage_folder = Some(storage_folder());
+        self.load(&installed_folder());
+    }
+
+    /// (Re)loads every package in `folder`. Running packages restart with the new files.
+    pub fn load(&mut self, folder: &Path) {
+        let (packages, problems) = scan(folder);
+        self.packages = packages;
+        self.problems = problems;
+        self.folder = Some(folder.to_owned());
+        self.running.clear();
+        self.last = None;
+    }
+
+    pub fn reload(&mut self) {
+        if let Some(folder) = self.folder.clone() {
+            self.load(&folder);
+        }
+    }
+
+    pub fn folder(&self) -> Option<&Path> {
+        self.folder.as_deref()
+    }
+
+    pub fn packages(&self) -> &[&'static Plugin] {
+        &self.packages
+    }
+
+    pub fn find(&self, id: &str) -> Option<&'static Plugin> {
+        self.packages.iter().copied().find(|plugin| plugin.manifest.id == id)
+    }
+
+    /// The view a package's page shows now: the one its logic set, or the manifest's.
+    pub fn view(&self, plugin: &'static Plugin) -> Option<ViewNode> {
+        self.running
+            .get(plugin.id())
+            .and_then(|running| running.view.clone())
+            .or_else(|| plugin.manifest.contributes.page.as_ref().map(|page| page.view.clone()))
+    }
+
+    pub fn log(&self, plugin: &'static Plugin) -> Vec<String> {
+        self.running.get(plugin.id()).map(|running| running.log.iter().cloned().collect()).unwrap_or_default()
+    }
+
+    pub fn error(&self, plugin: &'static Plugin) -> Option<String> {
+        self.running.get(plugin.id()).and_then(|running| running.error.clone())
+    }
+
+    /// Sends a package an event from its own UI: a button of its page or a menu item.
+    pub fn queue(&mut self, plugin: &'static Plugin, event: Value) {
+        if self.queued.len() < 64 {
+            self.queued.push((plugin, event));
+        }
+    }
+
+    fn storage_file(&self, plugin: &Plugin) -> Option<PathBuf> {
+        self.storage_folder.as_ref().map(|folder| folder.join(format!("{}.json", plugin.manifest.id)))
+    }
+
+    fn start(&mut self, plugin: &'static Plugin, settings: Map<String, Value>) -> Running {
+        let storage = if plugin.allows(Permission::Storage) {
+            self.storage_file(plugin)
+                .and_then(|file| std::fs::read(file).ok())
+                .and_then(|json| serde_json::from_slice::<Map<String, Value>>(&json).ok())
+                .unwrap_or_default()
+        } else {
+            Map::new()
+        };
+        let mut running = Running { storage: storage.clone(), settings, ..Running::default() };
+        if let Some(wasm) = &plugin.wasm {
+            let wasm: &'static [u8] = wasm;
+            match Worker::spawn(plugin, move || runtime::start(wasm), storage, VecDeque::new(), self.waker.clone()) {
+                Ok(worker) => running.worker = Some(worker),
+                Err(error) => running.error = Some(error),
+            }
+        }
+        running
+    }
+
+    /// Called whenever a package has answered, so the app syncs without waiting for its tick.
+    pub fn set_waker(&mut self, waker: Waker) {
+        self.waker = Some(waker);
+    }
+
+    /// Events sent to packages and not answered yet.
+    #[cfg(test)]
+    pub fn in_flight(&self) -> usize {
+        self.running.values().filter_map(|running| running.worker.as_ref()).map(|worker| worker.in_flight).sum()
+    }
+
+    /// Starts the packages turned on, stops the ones turned off, and sends events for what
+    /// changed since the last call. Called by the app's event loop and after the user acts.
+    pub fn sync(player: &mut Player) -> Outcome {
+        let host = &player.plugins;
+        if host.packages.is_empty() && host.running.is_empty() && host.notice.is_none() {
+            return Outcome::default();
+        }
+        let snapshot = Snapshot::of(player);
+        let host = &mut player.plugins;
+        let states = &player.settings.extensions.plugins;
+        let mut events: Vec<(&'static Plugin, Value)> = Vec::new();
+        let previous = host.last.replace(snapshot.clone());
+        let mut outcome = Outcome::default();
+
+        let enabled = host
+            .packages
+            .iter()
+            .copied()
+            .filter(|plugin| !plugin.is_theme() && states.get(&plugin.manifest.id).is_some_and(|state| state.enabled))
+            .collect::<Vec<_>>();
+        let before = host.running.len();
+        host.running.retain(|id, _| enabled.iter().any(|plugin| plugin.id() == *id));
+        outcome.structural |= before != host.running.len();
+        for plugin in &enabled {
+            let settings = plugin.settings(states.get(&plugin.manifest.id));
+            match host.running.get_mut(plugin.id()) {
+                Some(running) => {
+                    if running.settings != settings {
+                        running.settings = settings.clone();
+                        events.push((plugin, json!({"type": "settings", "settings": settings})));
+                    }
+                }
+                None => {
+                    let running = host.start(plugin, settings.clone());
+                    host.running.insert(plugin.id(), running);
+                    outcome.structural = true;
+                    let state = scope(plugin, &snapshot, &settings);
+                    events.push((plugin, json!({"type": "start", "api": manifest::API_VERSION, "state": state})));
+                }
+            }
+        }
+
+        if let Some(previous) = previous.filter(|previous| *previous != snapshot) {
+            for plugin in &enabled {
+                if plugin.allows(Permission::NowPlaying) {
+                    if previous.track_id != snapshot.track_id {
+                        events.push((plugin, json!({"type": "track", "track": snapshot.track})));
+                    }
+                    let seeked = snapshot.position.abs_diff(previous.position) > 3_000 && snapshot.state == "playing";
+                    if previous.state != snapshot.state || seeked {
+                        events.push((plugin, json!({"type": "playback", "playback": snapshot.playback()})));
+                    }
+                }
+                if plugin.allows(Permission::Lyrics) && previous.lyrics_line != snapshot.lyrics_line {
+                    events.push((plugin, json!({"type": "lyrics", "lyrics": snapshot.lyrics()})));
+                }
+                if plugin.allows(Permission::Navigation) && previous.view != snapshot.view {
+                    events.push((plugin, json!({"type": "navigation", "view": snapshot.view})));
+                }
+            }
+        }
+        events.extend(std::mem::take(&mut host.queued).into_iter().filter(|(plugin, _)| enabled.contains(plugin)));
+
+        // Hand the events to the packages' threads; never wait for them here.
+        for (plugin, event) in events {
+            let Some(running) = host.running.get_mut(plugin.id()) else { continue };
+            let Some(worker) = running.worker.as_mut() else { continue };
+            match worker.events.try_send(event) {
+                Ok(()) => worker.in_flight += 1,
+                Err(std::sync::mpsc::TrySendError::Full(_)) => {
+                    if running.log.back().is_none_or(|line| !line.starts_with("очередь событий")) {
+                        running.log.push_back("очередь событий переполнена: расширение не успевает, события пропущены".into());
+                    }
+                }
+                Err(std::sync::mpsc::TrySendError::Disconnected(_)) => {}
+            }
+        }
+        // Pick up what they have answered so far.
+        let mut calls = Vec::new();
+        let storage_folder = host.storage_folder.clone();
+        for (id, running) in &mut host.running {
+            let Some(worker) = running.worker.as_mut() else { continue };
+            let mut answers = Vec::new();
+            while let Ok(done) = worker.done.try_recv() {
+                worker.in_flight = worker.in_flight.saturating_sub(1);
+                answers.push(done);
+            }
+            let plugin = host.packages.iter().copied().find(|plugin| plugin.id() == *id);
+            for done in answers {
+                running.log = done.log;
+                if let Some(storage) = done.storage {
+                    running.storage = storage;
+                    if let Some(folder) = &storage_folder {
+                        save_storage(&folder.join(format!("{id}.json")), &running.storage);
+                    }
+                }
+                match done.result {
+                    Ok(()) => calls.extend(plugin.into_iter().flat_map(|plugin| done.calls.iter().cloned().map(move |call| (plugin, call)))),
+                    Err(error) => {
+                        running.worker = None;
+                        running.log.push_back(format!("остановлено: {error}"));
+                        running.error = Some(error);
+                        outcome.structural = true;
+                        break;
+                    }
+                }
+            }
+        }
+        for (plugin, call) in calls {
+            outcome.structural = true;
+            match call {
+                Call::Notify(text) => player.plugins.notice = Some((format!("{}: {text}", plugin.manifest.name), Instant::now())),
+                Call::SetView(view) => {
+                    if let Some(running) = player.plugins.running.get_mut(plugin.id()) {
+                        running.view = view;
+                    }
+                }
+                Call::Navigate(view) => player.navigate(view),
+                Call::Player(action) => {
+                    outcome.playback = true;
+                    apply_player(player, action);
+                }
+            }
+        }
+        if player.plugins.notice.as_ref().is_some_and(|(_, time)| time.elapsed() > NOTICE_TIME) {
+            player.plugins.notice = None;
+            outcome.structural = true;
+        }
+        outcome
+    }
+
+    /// Stylesheets of the packages that are on: the active theme's and every enabled
+    /// extension's, in catalogue order, the theme last so it wins.
+    pub fn stylesheets(&self, states: &BTreeMap<String, PluginState>, theme: Option<&str>) -> Vec<(&'static str, &'static str)> {
+        let mut sheets = self
+            .packages
+            .iter()
+            .filter(|plugin| !plugin.is_theme() && !plugin.css.is_empty())
+            .filter(|plugin| states.get(&plugin.manifest.id).is_some_and(|state| state.enabled))
+            .map(|plugin| (plugin.manifest.id.as_str(), plugin.css.as_str()))
+            .collect::<Vec<_>>();
+        if let Some(theme) = theme.and_then(|id| self.find(id)).filter(|plugin| plugin.is_theme() && !plugin.css.is_empty()) {
+            sheets.push((theme.manifest.id.as_str(), theme.css.as_str()));
+        }
+        sheets
+    }
+}
+
+/// Carries out a playback command a package was allowed to give.
+pub(super) fn apply_player(player: &mut Player, action: PlayerAction) {
+    let playing = player.state.status == Playback::Playing;
+    match action {
+        PlayerAction::Toggle => player.toggle(),
+        PlayerAction::Play if !playing => player.toggle(),
+        PlayerAction::Pause if playing => player.toggle(),
+        PlayerAction::Play | PlayerAction::Pause => {}
+        PlayerAction::Next => player.next(false),
+        PlayerAction::Previous => player.previous(),
+    }
+}
+
+fn save_storage(file: &Path, storage: &Map<String, Value>) {
+    if let Some(folder) = file.parent()
+        && std::fs::create_dir_all(folder).is_ok()
+        && let Ok(json) = serde_json::to_vec(storage)
+    {
+        let _ = std::fs::write(file, json);
+    }
+}
+
+#[cfg(test)]
+pub(super) mod tests;

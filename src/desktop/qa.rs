@@ -62,6 +62,7 @@ fn LyricsFixture() -> Element {
         queue: Signal::new(0),
         rail: Signal::new(None),
         menu: Signal::new(None),
+        search: Signal::new(super::search::Search::default()),
     });
     use_context_provider(|| {
         Arc::new(image::RgbaImage::from_fn(160, 96, |x, y| {

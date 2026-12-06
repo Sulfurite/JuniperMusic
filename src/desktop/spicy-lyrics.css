@@ -74,17 +74,19 @@
 [data-lyrics-style="spicy"] .lyric-row { text-align: start; }
 [data-lyrics-style="spicy"] .lyric-row[data-opposite="true"],
 [data-lyrics-style="spicy"] .lyric-row[data-opposite="true"] .lyric-line { text-align: end; }
-.lyric-text[data-duet="true"] .lyric-row { padding-inline-end: 11%; }
-.lyric-text[data-duet="true"] .lyric-row[data-opposite="true"] { padding-inline: 11% 0; }
+.lyric-text[data-duet="true"] .lyric-row { padding-inline-end: 15%; }
+.lyric-text[data-duet="true"] .lyric-row[data-opposite="true"] { padding-inline: 15% 0; }
+.lyric-text[data-gpu="true"][data-duet="false"] .lyric-row { padding-inline-end: 5%; }
 .lyric-text[data-renderer="bloom"] .lyric-row { margin-bottom: .28em; }
 .lyric-text[data-hide-past="true"] .lyric-row[data-past="true"][data-settling="false"] { display: none; }
-.lyric-text[data-hide-past="true"] .lyric-row[data-settling="true"] { opacity: .24; }
+.lyric-text[data-gpu="false"][data-hide-past="true"] .lyric-row[data-settling="true"] { opacity: .24; }
 .lyric-text[data-renderer="spring"] .lyric-row[data-active="false"] .lyric-line { color: #ffffff82; }
 .lyric-text[data-renderer="spring"] .lyric-row[data-past="true"] .lyric-line { color: #ffffff7f; }
 .lyric-text[data-renderer="bloom"] .lyric-row[data-active="false"] .lyric-line { color: #ffffff73; }
 .lyric-text[data-renderer="bloom"] .lyric-row[data-past="true"] .lyric-line { color: #ffffff59; }
 .lyric-text[data-highlight="true"] .lyric-line:hover:not([disabled]),
-.lyric-text[data-highlight="true"] .lyric-line:focus { background: #ffffff0f; color: white; }
+.lyric-text[data-highlight="true"] .lyric-line:focus { background: #ffffff1a; color: white; }
+.lyric-text[data-gpu="true"][data-highlight="true"] .lyric-line { border-radius: 16px; }
 .lyric-text[data-manual-scroll="false"] .lyric-row[data-active="false"][data-settling="false"] .lyric-vocal:not(.lyric-gpu-row) {
     filter: blur(var(--lyric-blur));
 }
@@ -105,17 +107,25 @@
 .lyric-text .lyric-gpu-row { position: relative; }
 .lyric-text .lyric-gpu-row[data-gpu-painted="true"] { color: transparent; text-shadow: none; }
 .lyric-text .lyric-gpu-row canvas { position: absolute; inset: 0; width: 100%; height: 100%; }
-.lyric-row[data-active="false"]:hover .lyric-gpu-row[data-gpu-painted="true"] { color: white; }
+/* Hovered lines lose their blur and dimming but keep their sung or unsung colour. */
+.lyric-row[data-active="false"]:hover .lyric-gpu-row[data-gpu-painted="true"] { color: #ffffff80; }
+.lyric-row[data-active="false"][data-past="true"]:hover .lyric-gpu-row[data-gpu-painted="true"] { color: #ffffffd9; }
+.lyric-row[data-active="false"]:hover .lyric-bg-line .lyric-gpu-row[data-gpu-painted="true"] { color: #ffffff4d; }
+.lyric-row[data-active="false"][data-past="true"]:hover .lyric-bg-line .lyric-gpu-row[data-gpu-painted="true"] { color: #ffffff99; }
 .lyric-row[data-active="false"]:hover .lyric-gpu-row canvas { visibility: hidden; }
 .lyric-text .lyric-break { min-height: 0; }
 .lyric-text .lyric-break.active { min-height: 1.1em; }
 .lyric-text .lyric-instrumental { display: inline-flex; gap: .11em; padding: 0 .45em; height: 1.1em; align-items: center; }
 .lyric-instrumental > span { width: .22em; height: .22em; background: #fff; border-radius: 50%; }
+/* Spicy Lyrics' "•" dots are set at 1.3x the lyric size; the group pops in and out. */
+.lyric-text .lyric-instrumental[data-renderer="spring"] { gap: .18rem; transform-origin: center; }
+.lyric-instrumental[data-renderer="spring"] > span { width: .32em; height: .32em; }
 .lyric-follow { position: relative; margin-inline: 8px; align-self: start; }
-.lyric-credits { color: var(--muted); font-size: 12px; line-height: 1.45; padding: 4px 12px 20px; }
+.lyric-credits { color: var(--muted); font-size: var(--type-secondary); line-height: var(--line-secondary); padding: 4px 12px 20px; }
 .lyric-credits p { margin: 3px 0; }
 .lyric-credits a { text-decoration: underline; }
 .lyric-static-row .plain-lyrics { margin: 0; padding-block: 4px; }
+[data-lyrics-style="spicy"] .plain-lyrics { font-weight: 500; }
 [data-lyrics-style="spicy"] :is(.lyrics-panel, .lyrics-stage-lines) { position: relative; }
 .lyric-backdrop { position: absolute; inset: 0; z-index: 0; width: 100%; height: 100%; overflow: hidden; }
 .lyric-backdrop .cover { display: block; width: 100%; height: 100%; transform: scale(1.13); filter: brightness(.43) saturate(1.45) blur(var(--backdrop-blur)); }

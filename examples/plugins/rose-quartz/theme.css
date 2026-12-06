@@ -1,0 +1,16 @@
+/* Rose Quartz, an example Juniper theme. Every rule is scoped to the theme's own attribute on
+   #juniper, so nothing here touches the app while another theme is in use. Colours come from
+   the tokens in plugin.json; this file only reshapes. */
+#juniper[data-plugin-theme="dev.example.rose-quartz"] .sidebar {
+    background: linear-gradient(180deg, var(--rail), color-mix(in srgb, var(--accent) 10%, var(--rail)));
+}
+#juniper[data-plugin-theme="dev.example.rose-quartz"] .sidebar .nav-item[aria-current="page"] {
+    color: var(--accent-text);
+    background: color-mix(in srgb, var(--accent) 14%, transparent);
+}
+#juniper[data-plugin-theme="dev.example.rose-quartz"] .now {
+    border-radius: var(--now-radius);
+}
+#juniper[data-plugin-theme="dev.example.rose-quartz"] .market-card[data-installed="true"] {
+    box-shadow: 0 0 0 1px var(--accent), 0 8px 22px color-mix(in srgb, var(--accent) 18%, transparent);
+}

@@ -57,6 +57,8 @@ bitflags! {
         const IS_TABLE_ROOT = 0b00000010;
         /// Whether the node is "in the document" (~= has a parent and isn't a template node)
         const IS_IN_DOCUMENT = 0b00000100;
+        /// Detached by a DOM mutation and eligible for disposal by Dioxus.
+        const WAS_DETACHED = 0b00001000;
     }
 }
 
@@ -89,6 +91,8 @@ pub struct Node {
 
     /// Our Id
     pub id: usize,
+    /// Stable identity within the document, even when a slab slot is reused.
+    pub instance: u64,
     /// Our parent's ID
     pub parent: Option<usize>,
     // What are our children?
@@ -135,6 +139,7 @@ impl Node {
     pub(crate) fn new(
         tree: *mut Slab<Node>,
         id: usize,
+        instance: u64,
         guard: SharedRwLock,
         data: NodeData,
     ) -> Self {
@@ -142,6 +147,7 @@ impl Node {
             tree,
 
             id,
+            instance,
             parent: None,
             children: vec![],
             layout_parent: Cell::new(None),
@@ -598,11 +604,24 @@ impl Node {
     }
 
     pub fn write_outer_html(&self, writer: &mut String) {
+        self.write_html(writer, None);
+    }
+
+    /// The markup of an inline SVG for usvg, with every `currentColor` resolved to the colour of
+    /// the `svg` element itself (the shapes inherit it), as `rgba()`.
+    pub fn svg_outer_html(&self) -> String {
+        let color = self.primary_styles().map(|style| svg_color(&style));
+        let mut output = String::new();
+        self.write_html(&mut output, color.as_deref());
+        output
+    }
+
+    fn write_html(&self, writer: &mut String, color: Option<&str>) {
         let has_children = !self.children.is_empty();
-        let current_color = self
-            .primary_styles()
-            .map(|style| style.clone_color())
-            .map(|color| color.to_css_string());
+        let current_color = match color {
+            Some(color) => Some(color.to_owned()),
+            None => self.primary_styles().map(|style| svg_color(&style)),
+        };
 
         match &self.data {
             NodeData::Document => {}
@@ -638,7 +657,7 @@ impl Node {
 
                 if has_children {
                     for &child_id in &self.children {
-                        self.tree()[child_id].write_outer_html(writer);
+                        self.tree()[child_id].write_html(writer, color);
                     }
 
                     writer.push_str("</");
@@ -718,20 +737,40 @@ impl Node {
             .unwrap_or(0)
     }
 
-    /// Takes an (x, y) position (relative to the *parent's* top-left corner) and returns:
-    ///    - None if the position is outside of this node's bounds
-    ///    - Some(HitResult) if the position is within the node but doesn't match any children
-    ///    - The result of recursively calling child.hit() on the the child element that is
-    ///      positioned at that position if there is one.
-    ///
-    /// TODO: z-index
-    /// (If multiple children are positioned at the position then a random one will be recursed into)
     fn takes_pointer(&self) -> bool {
         self.primary_styles()
             .is_none_or(|style| style.clone_pointer_events() != PointerEvents::None)
     }
 
+    /// Whether the element starts a CSS stacking context: its descendants' `z-index` then
+    /// orders them only among themselves, never against the element's siblings. Like the paint
+    /// order, any `z-index` other than `auto` counts, whatever the `position`.
+    fn is_stacking_context(&self) -> bool {
+        self.primary_styles().is_some_and(|style| {
+            !style.clone_z_index().is_auto()
+                || style.get_effects().opacity < 1.0
+                || !style.get_box().transform.0.is_empty()
+                || style.clone_position() == Position::Fixed
+        })
+    }
+
+    /// Takes an (x, y) position (relative to the *parent's* top-left corner) and returns:
+    ///    - None if the position is outside of this node's bounds
+    ///    - Some(HitResult) if the position is within the node but doesn't match any children
+    ///    - The result of recursively calling child.hit() on the the child element that is
+    ///      on top at that position if there is one.
+    ///
+    /// Children are tried from the top of the paint order down, but, as in CSS, an element
+    /// with a `z-index` inside a parent that starts no stacking context competes with the
+    /// parent's siblings: a button at `z-index: 2` in a `position: relative` panel stays on
+    /// top of the panel's sibling at `z-index: 1`.
     pub fn hit(&self, x: f32, y: f32) -> Option<HitResult> {
+        self.hit_layered(x, y).map(|(hit, _)| hit)
+    }
+
+    /// The hit and the `z-index` layer it sits at in the nearest stacking context around
+    /// this node (`self.z_index()` when this node starts one).
+    fn hit_layered(&self, x: f32, y: f32) -> Option<(HitResult, i32)> {
         let mut x = x - self.final_layout.location.x + self.scroll_offset.x as f32;
         let mut y = y - self.final_layout.location.y + self.scroll_offset.y as f32;
 
@@ -760,34 +799,48 @@ impl Node {
             y -= content_box_offset.y;
         }
 
-        // Call `.hit()` on each child in turn. If any return `Some` then return that value. Else return `Some(self.id).
-        self.paint_children
-            .borrow()
-            .iter()
-            .flatten()
-            .rev()
-            .find_map(|&i| self.with(i).hit(x, y))
-            .or_else(|| {
-                if self.flags.is_inline_root() {
-                    let element_data = &self.element_data().unwrap();
-                    let layout = &element_data.inline_layout_data.as_ref().unwrap().layout;
-                    let scale = layout.scale();
-
-                    Cluster::from_point(layout, x * scale, y * scale).and_then(|(cluster, _)| {
-                        let style_index = cluster.glyphs().next()?.style_index();
-                        let node_id = layout.styles()[style_index].brush.id;
-                        Some(HitResult { node_id, x, y })
-                    })
-                } else {
-                    None
+        // The topmost child hit: the highest layer, and of equal layers the last painted.
+        let mut top: Option<(HitResult, i32)> = None;
+        for &child in self.paint_children.borrow().iter().flatten().rev() {
+            if let Some((hit, layer)) = self.with(child).hit_layered(x, y) {
+                if top.as_ref().is_none_or(|(_, best)| layer > *best) {
+                    top = Some((hit, layer));
                 }
+            }
+        }
+        let own_layer = |layer: i32| {
+            if self.is_stacking_context() {
+                self.z_index()
+            } else {
+                layer
+            }
+        };
+        if let Some((hit, layer)) = top {
+            return Some((hit, own_layer(layer)));
+        }
+
+        // Else the text run under the point, else the node itself.
+        let text = || {
+            if !self.flags.is_inline_root() {
+                return None;
+            }
+            let element_data = &self.element_data().unwrap();
+            let layout = &element_data.inline_layout_data.as_ref().unwrap().layout;
+            let scale = layout.scale();
+            Cluster::from_point(layout, x * scale, y * scale).and_then(|(cluster, _)| {
+                let style_index = cluster.glyphs().next()?.style_index();
+                let node_id = layout.styles()[style_index].brush.id;
+                Some(HitResult { node_id, x, y })
             })
+        };
+        text()
             .or(Some(HitResult {
                 node_id: self.id,
                 x,
                 y,
             })
             .filter(|_| matches_self && self.takes_pointer()))
+            .map(|hit| (hit, own_layer(0)))
     }
 
     /// The thumb of the overlay scrollbar, relative to the border box, in CSS pixels.
@@ -881,4 +934,15 @@ impl std::fmt::Debug for Node {
             // .field("final_layout", &self.final_layout)
             .finish()
     }
+}
+
+/// A computed colour as `rgba()`, which usvg reads: the CSS serialisation of a `color-mix()`
+/// result is `color(srgb ...)`, which it does not, and would draw black or nothing.
+fn svg_color(style: &ComputedValues) -> String {
+    let [r, g, b, a] = *style
+        .clone_color()
+        .to_color_space(style::color::ColorSpace::Srgb)
+        .raw_components();
+    let channel = |value: f32| (value.clamp(0.0, 1.0) * 255.0).round() as u8;
+    format!("rgba({}, {}, {}, {})", channel(r), channel(g), channel(b), a.clamp(0.0, 1.0))
 }

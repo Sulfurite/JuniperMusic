@@ -115,6 +115,11 @@ pub struct BaseDocument {
     /// We pin the tree to a guarantee to the nodes it creates that the tree is stable in memory.
     /// There is no way to create the tree - publicly or privately - that would invalidate that invariant.
     pub(crate) nodes: Box<Slab<Node>>,
+    next_node_instance: u64,
+    /// Roots to reclaim after the layout has stopped referencing them.
+    pub(crate) detached_nodes: HashSet<usize>,
+    /// Layout-only boxes that borrow children from the DOM.
+    pub(crate) layout_wrappers: HashSet<usize>,
 
     // Stylo
     /// The Stylo engine
@@ -147,6 +152,10 @@ pub struct BaseDocument {
 
     /// Whether there are active CSS animations/transitions (so we should re-render every frame)
     pub(crate) has_active_animations: bool,
+    /// Whether the DOM, the stylesheets or the viewport changed since the last `resolve`
+    /// (added by JuniperMusic). Changes to single nodes also leave snapshots, restyle hints or
+    /// damage behind, which `needs_resolve` looks for.
+    pub(crate) resolve_pending: bool,
     /// Whether there is a <canvas> element in the DOM (so we should re-render every frame)
     pub(crate) has_canvas: bool,
 
@@ -263,6 +272,9 @@ impl BaseDocument {
             id,
             guard,
             nodes,
+            next_node_instance: 0,
+            detached_nodes: HashSet::new(),
+            layout_wrappers: HashSet::new(),
             stylist,
             animations: DocumentAnimationSet::default(),
             snapshots,
@@ -283,6 +295,7 @@ impl BaseDocument {
             mousedown_node_id: None,
             scroll_drag: None,
             has_active_animations: false,
+            resolve_pending: true,
             has_canvas: false,
             changed_nodes: HashSet::new(),
             deferred_construction_nodes: Vec::new(),
@@ -452,6 +465,7 @@ impl BaseDocument {
     }
 
     pub fn set_style_property(&mut self, node_id: usize, name: &str, value: &str) {
+        self.resolve_pending = true;
         self.nodes[node_id]
             .element_data_mut()
             .unwrap()
@@ -491,7 +505,8 @@ impl BaseDocument {
 
         let entry = self.nodes.vacant_entry();
         let id = entry.key();
-        entry.insert(Node::new(slab_ptr, id, guard, node_data));
+        entry.insert(Node::new(slab_ptr, id, self.next_node_instance, guard, node_data));
+        self.next_node_instance += 1;
 
         // Mark the new node as changed.
         self.changed_nodes.insert(id);
@@ -531,18 +546,35 @@ impl BaseDocument {
         new_node_id
     }
 
-    pub(crate) fn remove_and_drop_pe(&mut self, node_id: usize) -> Option<Node> {
-        fn remove_pe_ignoring_parent(doc: &mut BaseDocument, node_id: usize) -> Option<Node> {
-            let mut node = doc.nodes.try_remove(node_id);
-            if let Some(node) = &mut node {
-                for &child in &node.children {
-                    remove_pe_ignoring_parent(doc, child);
-                }
-            }
-            node
-        }
+    pub(crate) fn drop_layout_wrapper(&mut self, id: usize) {
+        self.clear_interaction_within(id);
+        self.layout_wrappers.remove(&id);
+        self.remove_node_slot(id);
+    }
 
-        let node = remove_pe_ignoring_parent(self, node_id);
+    fn remove_node_slot(&mut self, id: usize) -> Option<Node> {
+        let node = self.nodes.try_remove(id)?;
+        self.changed_nodes.remove(&id);
+        self.snapshots.remove(&TNode::opaque(&&node));
+        self.controls_to_form.remove(&id);
+        if node.data.is_element_with_tag_name(&local_name!("form")) {
+            self.controls_to_form.retain(|_, &mut owner| owner != id);
+        }
+        self.forget_node_animations(id);
+        Some(node)
+    }
+
+    pub(crate) fn remove_owned_subtree(&mut self, id: usize) -> Option<Node> {
+        let node = self.remove_node_slot(id)?;
+        for child in node.children.iter().copied().chain(node.before).chain(node.after) {
+            self.remove_owned_subtree(child);
+        }
+        Some(node)
+    }
+
+    pub(crate) fn remove_and_drop_pe(&mut self, node_id: usize) -> Option<Node> {
+        self.clear_interaction_within(node_id);
+        let node = self.remove_owned_subtree(node_id);
 
         // Update child_idx values
         if let Some(parent_id) = node.as_ref().and_then(|node| node.parent) {
@@ -606,12 +638,14 @@ impl BaseDocument {
     }
 
     pub fn remove_user_agent_stylesheet(&mut self, contents: &str) {
+        self.resolve_pending = true;
         if let Some(sheet) = self.ua_stylesheets.remove(contents) {
             self.stylist.remove_stylesheet(sheet, &self.guard.read());
         }
     }
 
     pub fn add_user_agent_stylesheet(&mut self, css: &str) {
+        self.resolve_pending = true;
         let sheet = self.make_stylesheet(css, Origin::UserAgent);
         self.ua_stylesheets.insert(css.to_string(), sheet.clone());
         self.stylist.append_stylesheet(sheet, &self.guard.read());
@@ -640,6 +674,7 @@ impl BaseDocument {
     }
 
     pub fn add_stylesheet_for_node(&mut self, stylesheet: DocumentStyleSheet, node_id: usize) {
+        self.resolve_pending = true;
         let old = self.nodes_to_stylesheet.insert(node_id, stylesheet.clone());
 
         if let Some(old) = old {
@@ -670,6 +705,7 @@ impl BaseDocument {
     }
 
     pub fn load_resource(&mut self, resource: Resource) {
+        self.resolve_pending = true;
         match resource {
             Resource::Css(node_id, css) => {
                 self.add_stylesheet_for_node(css, node_id);
@@ -829,12 +865,79 @@ impl BaseDocument {
         cb(&mut self.nodes[node_id]);
     }
 
+    /// Whether `resolve` has anything to do (added by JuniperMusic). Upstream restyles, flushes
+    /// and lays out the whole tree on every frame even when nothing changed, which on a long
+    /// list costs a frame's budget for each scrolled frame.
+    pub fn needs_resolve(&self) -> bool {
+        self.resolve_pending
+            || self.has_active_animations
+            || !self.snapshots.is_empty()
+            || !self.deferred_construction_nodes.is_empty()
+            || !self.detached_nodes.is_empty()
+            || self.nodes.iter().any(|(_, node)| {
+                // Stylo never visits detached nodes (Dioxus keeps its templates there), so
+                // their restyle hints stay; only those of elements in the document count.
+                node.stylo_element_data.borrow().as_ref().is_some_and(|data| {
+                    !data.damage.is_empty()
+                        || !data.hint.is_empty()
+                            && node.is_element()
+                            && node.flags.is_in_document()
+                })
+            })
+    }
+
+    /// Anonymous blocks take their style from their parent when they are built (construct.rs)
+    /// and Stylo never visits them, so the restyle of a parent (a new theme, a hover) is copied
+    /// here (added by JuniperMusic); otherwise the text they wrap, which paints with their
+    /// colour, keeps the old one until the block is rebuilt.
+    fn restyle_layout_wrappers(&mut self) {
+        use style::selector_parser::PseudoElement;
+        if self.layout_wrappers.is_empty() {
+            return;
+        }
+        let read_guard = self.guard.read();
+        let guards = StylesheetGuards::same(&read_guard);
+        for &id in &self.layout_wrappers {
+            let Some(parent) = self.nodes.get(id).and_then(|node| node.parent) else {
+                continue;
+            };
+            let Some(parent) = self.nodes.get(parent) else {
+                continue;
+            };
+            let damage = parent
+                .stylo_element_data
+                .borrow()
+                .as_ref()
+                .map_or(RestyleDamage::empty(), |data| data.damage);
+            if damage.is_empty() {
+                continue;
+            }
+            let Some(parent_style) = parent.primary_styles() else {
+                continue;
+            };
+            let style = self.stylist.style_for_anonymous::<&Node>(
+                &guards,
+                &PseudoElement::ServoAnonymousBox,
+                &parent_style,
+            );
+            drop(parent_style);
+            if let Some(data) = self.nodes[id].stylo_element_data.borrow_mut().as_mut() {
+                data.styles.primary = Some(style);
+                data.damage |= damage;
+            }
+        }
+    }
+
     /// Restyle the tree and then relayout it
     pub fn resolve(&mut self, current_time_for_animations: f64) {
+        if !self.needs_resolve() {
+            return;
+        }
         if TDocument::as_node(&&self.nodes[0])
             .first_element_child()
             .is_none()
         {
+            self.mutate().drop_detached_nodes();
             println!("No DOM - not resolving");
             return;
         }
@@ -844,6 +947,7 @@ impl BaseDocument {
 
         // we need to resolve stylist first since it will need to drive our layout bits
         self.resolve_stylist(current_time_for_animations);
+        self.restyle_layout_wrappers();
         timer.record_time("style");
 
         // Propagate damage flags (from mutation and restyles) up and down the tree
@@ -867,6 +971,8 @@ impl BaseDocument {
         self.resolve_layout();
         timer.record_time("layout");
 
+        self.mutate().drop_detached_nodes();
+
         // Clear all damage
         #[cfg(feature = "incremental")]
         {
@@ -875,6 +981,7 @@ impl BaseDocument {
             }
             timer.record_time("c_damage");
         }
+        self.resolve_pending = false;
 
         timer.print_times("Resolve: ");
     }
@@ -889,7 +996,7 @@ impl BaseDocument {
             return None;
         }
 
-        self.root_element().hit(x, y)
+        self.root_element().hit(x, y).filter(|hit| self.is_attached_node(hit.node_id))
     }
 
     pub fn focus_next_node(&mut self) -> Option<usize> {
@@ -990,8 +1097,10 @@ impl BaseDocument {
     }
 
     pub fn set_hover_to(&mut self, x: f32, y: f32) -> bool {
-        let hit = self.hit(x, y);
-        let hover_node_id = hit.map(|hit| hit.node_id);
+        self.set_hover_node(self.hit(x, y).map(|hit| hit.node_id))
+    }
+
+    pub(crate) fn set_hover_node(&mut self, hover_node_id: Option<usize>) -> bool {
 
         // Return early if the new node is the same as the already-hovered node
         if hover_node_id == self.hover_node_id {
@@ -1022,6 +1131,40 @@ impl BaseDocument {
         self.shell_provider.request_redraw();
 
         true
+    }
+
+    pub(crate) fn is_attached_node(&self, id: usize) -> bool {
+        // Generated boxes and their text do not carry the DOM attachment flag.
+        std::iter::successors(self.get_node(id), |node| node.parent.and_then(|id| self.get_node(id)))
+            .any(|node| node.flags.is_in_document())
+    }
+
+    pub(crate) fn clear_detached_pointer_targets(&mut self) {
+        if self.hover_node_id.is_some_and(|id| !self.is_attached_node(id)) {
+            self.set_hover_node(None);
+        }
+        if self.active_node_id.is_some_and(|id| !self.is_attached_node(id)) {
+            self.unactive_node();
+        }
+        if self.mousedown_node_id.is_some_and(|id| !self.is_attached_node(id)) {
+            self.mousedown_node_id = None;
+        }
+    }
+
+    pub(crate) fn clear_interaction_within(&mut self, root: usize) {
+        let within = |target: Option<usize>| target.is_some_and(|id| {
+            id == root ||
+                crate::traversal::AncestorTraverser::new(self, id).any(|ancestor| ancestor == root) ||
+                self.node_layout_ancestors(id).contains(&root)
+        });
+        let clear_hover = within(self.hover_node_id);
+        let clear_active = within(self.active_node_id);
+        if clear_hover {
+            self.set_hover_node(None);
+        }
+        if clear_active {
+            self.unactive_node();
+        }
     }
 
     pub fn get_hover_node_id(&self) -> Option<usize> {
@@ -1075,6 +1218,7 @@ impl BaseDocument {
 
     /// Update the device and reset the stylist to process the new size
     pub fn set_stylist_device(&mut self, device: Device) {
+        self.resolve_pending = true;
         let origins = {
             let guard = &self.guard;
             let guards = StylesheetGuards {

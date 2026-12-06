@@ -1,0 +1,184 @@
+/* Artist page, after Apple Music: the portrait fills the content width from the title bar
+   down and fades into the page; the name and three round buttons sit centred at its foot,
+   share and "…" in its top-right corner. Below, still over the fading portrait, the latest
+   release on the left and two columns of three top songs on the right; then the shelves.
+   Blitz gets `--cq` (1% of the content width) from Rust, the WebView falls back to `cqw`.
+   Blitz paints children by z-index per parent, then in-flow before absolute boxes, then in
+   document order: the portrait and its shades (z 0, 1) stay under the copy and buttons (z 2), and
+   the release and songs, later in the page, paint over the part of the portrait that runs on
+   below the header. */
+.artist-content {
+    /* The page under the portrait: the theme's page colour, darkened like Apple's, so a
+       tinted palette does not fill the page with a solid colour. */
+    --artist-floor: color-mix(in srgb, var(--artist-page) 46%, #06080c);
+    /* Where the page starts below the title bar: the glass bar lets the page run under it. */
+    --artist-top: 0px;
+    /* How far the portrait runs on under the release and the songs, and the bottom insets of
+       the shade and (a little shorter, so its edge never shows past the shade) the portrait. */
+    --artist-bleed: 240px; --artist-bleed-inset: -240px; --artist-portrait-inset: -232px;
+    padding: 0 0 42px; background: var(--artist-floor);
+}
+.app[data-glass="true"]:not(.mini) .artist-content { --artist-top: var(--header-height); }
+/* A light page: the portrait ends with the header, dark at its foot under the white name,
+   and the release and songs sit on the page. */
+.app[data-theme="light"][data-palette="default"]:not([data-stars="true"]) .artist-content {
+    --artist-floor: var(--artist-page); --artist-bleed: 0px; --artist-bleed-inset: 0px; --artist-portrait-inset: 0px;
+    --artist-shade: linear-gradient(to top, #0b0d12c2 0px, #0b0d1266 170px, #0b0d1200 360px);
+}
+@media (prefers-color-scheme: light) {
+    .app[data-theme="system"][data-palette="default"]:not([data-stars="true"]) .artist-content {
+        --artist-floor: var(--artist-page); --artist-bleed: 0px; --artist-bleed-inset: 0px; --artist-portrait-inset: 0px;
+        --artist-shade: linear-gradient(to top, #0b0d12c2 0px, #0b0d1266 170px, #0b0d1200 360px);
+    }
+}
+.artist-content > .artist-hero { max-width: none; }
+.artist-content > :is(.artist-highlights, .shelf, .empty) { width: calc(100% - 2 * var(--gutter)); }
+
+/* ---------- Header ---------- */
+.artist-hero {
+    position: relative; isolation: isolate;
+    display: flex; flex-direction: column; justify-content: flex-end; align-items: center;
+    min-height: calc(var(--artist-top) + clamp(300px, calc((var(--window-height, 100dvh) - var(--header-height)) * .62), 720px));
+    padding: calc(var(--artist-top) + 72px) var(--gutter) 30px; color: white;
+}
+.artist-portrait {
+    position: absolute; inset: 0 0 var(--artist-portrait-inset) 0; z-index: 0; border-radius: 0;
+    /* No portrait (or not loaded yet): a dim light from above instead of a flat block. */
+    background-color: color-mix(in srgb, var(--bg) 22%, #232833);
+    background-image: radial-gradient(ellipse 75% 90% at 50% 15%, color-mix(in srgb, var(--accent) 20%, #4d5568),
+        color-mix(in srgb, var(--bg) 22%, #2b313e) 55%, color-mix(in srgb, var(--bg) 22%, #1d212b));
+}
+.artist-portrait > .glyph { display: none; }
+.artist-portrait :is(img, video) { object-fit: cover; object-position: center 24%; }
+.artist-portrait.wide :is(img, video) { object-position: center 36%; }
+/* The shade, measured from the bottom so it ends under the songs whatever the height: the
+   fade into the page. Blitz paints no gradient whose stops go back, so every stop here is
+   further up than the one before it, and the veil at the top for the corner buttons is a box
+   of its own. */
+.artist-hero::after {
+    position: absolute; inset: 0 0 var(--artist-bleed-inset) 0; z-index: 0; content: "";
+    pointer-events: none;
+    background: var(--artist-shade, linear-gradient(
+        to top,
+        var(--artist-floor) 0px,
+        color-mix(in srgb, var(--artist-floor) 90%, transparent) calc(var(--artist-bleed) * .5),
+        color-mix(in srgb, var(--artist-floor) 66%, transparent) var(--artist-bleed),
+        color-mix(in srgb, var(--artist-floor) 34%, transparent) calc(var(--artist-bleed) + 150px),
+        color-mix(in srgb, var(--artist-floor) 0%, transparent) calc(var(--artist-bleed) + 330px)
+    ));
+}
+.artist-hero::before {
+    position: absolute; inset: 0 0 auto 0; z-index: 1; height: calc(var(--artist-top) + 150px); content: "";
+    pointer-events: none; background: linear-gradient(#00000059, #0000);
+}
+.artist-hero-copy {
+    position: relative; z-index: 2; display: flex; flex-direction: column; align-items: center; min-width: 0; max-width: min(100%, 980px);
+    text-align: center;
+}
+.artist-hero h1 {
+    max-width: 100%; margin: 0; font-size: clamp(34px, calc(3.7 * var(--cq, 1cqw)), 58px); font-weight: 700;
+    line-height: 1.1; letter-spacing: -.03em; overflow-wrap: anywhere; text-align: center;
+}
+.artist-monthly-listeners { margin: 3px 0 0; color: #ffffffc2; font-size: 12px; font-weight: 560; }
+.artist-hero-controls { display: flex; align-items: center; justify-content: center; gap: 22px; margin-top: 16px; }
+.artist-side-actions {
+    position: absolute; z-index: 2; top: calc(var(--artist-top) + 20px); right: var(--gutter);
+    display: flex; gap: 12px;
+}
+.artist-hero :is(.artist-side-actions, .artist-hero-controls) .icon-button {
+    width: 42px; height: 42px; border-radius: 50%; border: 0;
+    background: #1c1f26a6; color: #fff; box-shadow: none;
+}
+.artist-hero :is(.artist-side-actions, .artist-hero-controls) .icon-button .glyph { width: 20px; height: 20px; }
+.artist-hero .artist-side-actions .icon-button { width: 38px; height: 38px; }
+.artist-hero :is(.artist-side-actions, .artist-hero-controls) .icon-button:hover:not([disabled]),
+.artist-hero .artist-side-actions .icon-button[aria-expanded="true"] { background: #3a404dd9; }
+/* Info and favourite: Apple's translucent white circles over the portrait, a little darker on
+   hover; disabled, the circle stays and only the glyph dims. */
+.artist-hero .artist-hero-controls .icon-button:not(.artist-play) { background: #ffffff24; }
+.artist-hero .artist-hero-controls .icon-button:not(.artist-play):hover:not([disabled]) { background: #ffffff17; }
+.artist-hero .artist-hero-controls .icon-button:not(.artist-play)[disabled] { opacity: 1; background: #ffffff1a; color: #ffffff6b; }
+.artist-hero .artist-hero-controls .artist-play {
+    width: 64px; height: 64px; color: #15171c; background: #f5f5f7; opacity: 1;
+}
+.artist-hero .artist-hero-controls .artist-play .glyph { width: 28px; height: 28px; }
+.artist-hero .artist-hero-controls .artist-play:hover:not([disabled]) { background: #ffffff; }
+.artist-hero .artist-hero-controls .artist-play[disabled] { background: #f5f5f78c; }
+.artist-hero .artist-hero-controls .icon-button[data-active="true"] { color: color-mix(in srgb, var(--accent) 60%, #fff); }
+
+/* The "…" menu: in Blitz it is drawn at the root of the window, so it is found by its label.
+   A dark surface, dense rows, separators across the whole menu, as in Apple Music. */
+.app .context-menu[aria-label="Действия с артистом"] {
+    min-width: min(270px, calc(100vw - 16px)); padding: 5px; border-radius: 10px;
+    background: color-mix(in srgb, var(--raised) 72%, #0c0d10f2);
+}
+.app .context-menu[aria-label="Действия с артистом"] button:not(.icon-button) {
+    min-height: 28px; padding: 3px 12px; border-radius: 6px; font-size: 13px;
+}
+/* A filled line: Blitz skips a clipped box with no content height, as an hr's border is. */
+.app .context-menu[aria-label="Действия с артистом"] hr {
+    height: 1px; margin: 4px -5px; border: 0; overflow: visible;
+    background: color-mix(in srgb, var(--text) 14%, transparent);
+}
+.app .context-menu[aria-label="Действия с артистом"] .context-submenu > button:not(.submenu-toggle) { padding-inline-start: 26px; }
+
+/* ---------- Latest release and top songs ---------- */
+/* Side by side while the songs keep two readable columns; narrower, the songs go under the release. */
+.artist-highlights {
+    position: relative; display: flex; flex-wrap: wrap; align-items: flex-start;
+    gap: 26px clamp(24px, calc(3.4 * var(--cq, 1cqw)), 48px); margin-block: 8px 34px;
+}
+.artist-highlights h2 { color: var(--text); display: flex; align-items: center; min-height: 28px; margin: 0 0 10px; }
+.artist-release { flex: 0 1 clamp(250px, calc(29 * var(--cq, 1cqw)), 400px); min-width: 0; }
+.artist-top { flex: 1 1 560px; min-width: 0; }
+.artist-release-layout { width: 100%; display: flex; align-items: center; gap: 18px; }
+.artist-release-layout > .cover { flex: none; aspect-ratio: 1; width: min(160px, 48%); border-radius: 8px; }
+.artist-release-copy { display: flex; flex: 1; flex-direction: column; gap: 4px; min-width: 0; }
+.artist-release-copy strong { font-size: 15px; font-weight: 600; overflow-wrap: anywhere; }
+.artist-release-copy > span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.artist-release-copy time { color: var(--muted); font-size: 11px; font-weight: 600; }
+.artist-release-link:hover strong { text-decoration: underline; }
+.artist-missing { margin: 0; padding: 8px 0; color: var(--muted); }
+
+/* Two columns of three rows, filled top to bottom, then the second column. */
+.artist-top-grid {
+    display: grid; grid-auto-flow: column; grid-template-columns: repeat(2, minmax(0, 1fr));
+    grid-template-rows: repeat(3, auto); column-gap: 20px;
+}
+.artist-track {
+    position: relative; min-width: 0; display: flex; align-items: center; gap: 4px;
+    min-height: 58px; padding-inline: 4px 0; border-radius: 6px;
+}
+/* A hairline between rows, starting where the text starts, none above a column's first row. */
+.artist-track::before {
+    position: absolute; top: 0; left: 56px; right: 0; height: 1px; content: ""; background: var(--border);
+}
+.artist-top-grid > .artist-track:nth-child(3n + 1)::before { display: none; }
+.artist-track:hover, .artist-track:focus-within { background: var(--hover); }
+.artist-track-play { display: flex; align-items: center; gap: 12px; flex: 1 1 auto; min-width: 0; min-height: 58px; }
+.artist-track-art { position: relative; flex: none; width: 40px; height: 40px; }
+.artist-track-art .cover { width: 40px; height: 40px; border-radius: 5px; }
+.artist-track-icon {
+    position: absolute; inset: 0; display: grid; place-items: center; border-radius: 5px;
+    background: #161c27b8; color: white; opacity: 0;
+}
+.artist-track-icon .glyph { width: 18px; height: 18px; }
+.artist-track-play:is(:hover, :focus-visible):not([disabled]) .artist-track-icon,
+.artist-track[data-active="true"] .artist-track-icon { opacity: 1; }
+.artist-track-copy { display: flex; flex: 1 1 auto; flex-direction: column; gap: 2px; min-width: 0; }
+.artist-track-title { display: flex; align-items: center; gap: 5px; min-width: 0; }
+.artist-track-title strong, .artist-track-subtitle { min-width: 0; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+.artist-track-title strong { font-size: 13px; font-weight: 600; }
+.artist-track-subtitle { font-size: 12px; color: var(--muted); }
+.artist-track[data-active="true"] .artist-track-title strong { color: var(--accent-text); }
+.artist-track-play:hover:not([disabled]) .artist-track-title strong { text-decoration: underline; }
+.artist-track-menu { flex: none; }
+.artist-track-menu > .icon-button { width: 30px; height: 30px; color: var(--muted); }
+.artist-track-menu > .icon-button:hover, .artist-track-menu > .icon-button[aria-expanded="true"] { color: var(--text); }
+
+/* A narrow page: one column of six rows. */
+@media (max-width: 620px) {
+    .artist-top-grid { grid-template-columns: minmax(0, 1fr); grid-template-rows: none; grid-auto-flow: row; }
+    .artist-top-grid > .artist-track:nth-child(3n + 1)::before { display: block; }
+    .artist-top-grid > .artist-track:first-child::before { display: none; }
+}

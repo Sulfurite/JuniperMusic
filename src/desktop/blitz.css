@@ -10,6 +10,9 @@ html, body { width: 100%; height: 100%; overflow: hidden; background: #141619; }
 .app[data-lyrics-stage="true"] { grid-template-rows: minmax(0, 1fr); }
 /* A flex parent makes Blitz honor the size of inline-grid triggers. */
 .app :is(.popover, .context-anchor) { display: flex; flex: none; }
+/* Blitz gives an inline text field in a block container no size and draws its text below
+   the line. Block fields are always measured; flex and grid items are blockified anyway. */
+.app input:is(:not([type]), [type="text"], [type="search"], [type="password"], [type="number"]) { display: block; }
 .app[data-stars="true"] { z-index: 1; }
 .app[data-motion="false"] *, .app[data-motion="false"] *::before, .app[data-motion="false"] *::after {
     animation-duration: 0s !important;
@@ -19,7 +22,6 @@ html, body { width: 100%; height: 100%; overflow: hidden; background: #141619; }
 .app .now-progress .slider { z-index: 1; }
 .app .modal-shade, .app .resize-shade, .app .toast { position: absolute; }
 .app .strip-step { top: calc(var(--strip-art) / 2 - 13px); transform: none; }
-.app .release-date-pill { left: 0; right: 0; margin-inline: auto; width: max-content; transform: none; }
 /* Blitz clips overflow to the rounded border and ignores the browser's clip-path. */
 .app .featured-grid .music-card { border-radius: 10px; overflow: hidden; }
 .app :is(.music-card, .card-copy) { display: flex; flex-direction: column; }
@@ -31,39 +33,15 @@ html, body { width: 100%; height: 100%; overflow: hidden; background: #141619; }
 .app .lyrics-head > :is(h2, .lyrics-track) { flex: 1 1 auto; min-width: 0; }
 .app .lyrics-actions { flex-shrink: 0; }
 .app :is(.lyrics-panel, .lyrics-stage-lines) > .lyric-scroll { flex: 1 1 auto; }
-.app :is(.track-copy, .artist-track-copy, .content > .music-video) { display: flex; flex-direction: column; }
+.app :is(.track-copy, .content > .music-video) { display: flex; flex-direction: column; }
 .app[data-content-width~="430"][data-palette]:not([data-palette="default"]) .collection-hero { flex-wrap: wrap; }
-.app .settings-layout { grid-template-columns: clamp(172px, calc(25 * var(--cq)), 208px) minmax(0, 650px); }
-.app[data-content-width~="525"] .settings-layout { grid-template-columns: 1fr; }
-.app[data-content-width~="525"] .settings-nav { grid-template-columns: repeat(2, minmax(0, 1fr)); }
-.app[data-content-width~="525"] .settings-nav .search-field { grid-column: 1 / -1; }
-.app .settings-nav .nav-item { height: auto; min-height: 34px; gap: 8px; padding: 5px 9px; }
-.app .settings-nav .nav-item span { white-space: normal; overflow-wrap: anywhere; }
-.app .settings-detail .native-dropdown { width: clamp(190px, 21vw, 224px); max-width: 100%; }
 .app .native-select span { overflow-wrap: normal; }
-.app :is(.settings-detail, .setting-group, .group-card, .setting-text) {
-    display: flex;
-    flex-direction: column;
-}
-.app :is(.settings-detail, .setting-group, .group-card) > * { flex-shrink: 0; }
-.app .settings-detail .setting-control[data-dropdown="true"] { flex-shrink: 0; }
-.app[data-content-width~="430"] .settings-detail .setting-row[data-layout="dropdown"] {
-    flex-direction: column;
-    align-items: stretch;
-    gap: 8px;
-    padding-block: 10px;
-}
-.app[data-content-width~="430"] .settings-detail .setting-row[data-layout="dropdown"] .setting-control {
-    justify-content: flex-start;
-}
 .app[data-content-width~="640"] .video-details { grid-template-columns: 1fr; }
 .app[data-content-width~="690"] .song-table .track-grid {
     grid-template-columns: 20px minmax(0, 1.7fr) 41px minmax(0, 1fr) minmax(0, 1fr) 79px 70px 28px;
     gap: 6px;
 }
 .app[data-content-width~="690"] .song-table :is(.column-5, .track-genre) { display: none; }
-.app[data-content-width~="690"] .artist-highlights { grid-template-columns: 1fr; gap: 22px; }
-.app[data-content-width~="690"] .artist-release-layout > .cover { width: min(163px, 32%); }
 .app[data-content-width~="515"] .featured-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
 .app[data-content-width~="515"] .card-strip[data-kind="music"] {
     --strip-art: calc((100 * var(--cq) - 24px) / 3);
@@ -71,8 +49,6 @@ html, body { width: 100%; height: 100%; overflow: hidden; background: #141619; }
 .app[data-content-width~="430"] .card-strip[data-kind="music"] {
     --strip-art: calc((100 * var(--cq) - 14px) / 2);
 }
-.app[data-content-width~="515"] .search-form { grid-template-columns: 1fr; justify-items: start; }
-.app[data-content-width~="515"] .search-form .search-field { width: 100%; }
 .app[data-content-width~="515"] .track-list:not(.album-tracks, .song-table) .track-grid {
     grid-template-columns: 20px minmax(0, 1.5fr) 36px minmax(0, 1fr) 28px;
     gap: 5px;
@@ -82,4 +58,3 @@ html, body { width: 100%; height: 100%; overflow: hidden; background: #141619; }
     gap: 5px;
 }
 .app[data-content-width~="515"] .track-grid :is(.column-3, .track-album) { display: none; }
-.app[data-content-width~="515"] .artist-top-grid.two-columns { grid-template-columns: 1fr; grid-template-rows: none; grid-auto-flow: row; }

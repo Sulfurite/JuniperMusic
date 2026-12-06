@@ -27,6 +27,8 @@ tempfile = "3"
 time = { version = "0.3", features = ["parsing"] }
 unicode-segmentation = { version = "1", optional = true }
 vello = { version = "=0.6.0", default-features = false, optional = true }
+# Sandboxed WebAssembly interpreter for the logic of third-party plugins (desktop::plugins).
+wasmi = { version = "2.0.5", default-features = false, features = ["std", "validate", "stable", "auto-dispatch"], optional = true }
 webbrowser = { version = "1", optional = true }
 wgpu = { version = "=26.0.1", default-features = false, optional = true }
 winit = { version = "=0.30.13", optional = true }
@@ -42,7 +44,7 @@ dioxus-app = ["dep:dioxus", "dep:arboard", "dep:unicode-segmentation", "dep:webb
 # Dioxus Desktop: the main UI in Edge WebView2.
 dioxus-ui = ["dioxus-app", "dioxus/desktop"]
 # Dioxus Native: the main UI rendered by Blitz (Stylo + Taffy + Vello/wgpu), no browser engine.
-blitz-ui = ["dioxus-app", "dioxus/native", "dep:blitz-dom", "dep:blitz-shell", "dep:blitz-traits", "dep:dioxus-history", "dep:parley", "dep:pollster", "dep:vello", "dep:wgpu", "dep:windows", "dep:winit"]
+blitz-ui = ["dioxus-app", "dioxus/native", "dep:blitz-dom", "dep:blitz-shell", "dep:blitz-traits", "dep:dioxus-history", "dep:parley", "dep:pollster", "dep:vello", "dep:wasmi", "dep:wgpu", "dep:windows", "dep:winit"]
 # Official YouTube IFrame Player in an isolated, on-demand WebView window.
 youtube-video = ["dioxus-app", "dep:tao", "dep:wry"]
 legacy-ui = ["dep:eframe", "dep:egui", "dep:windows"]
@@ -50,8 +52,14 @@ legacy-ui = ["dep:eframe", "dep:egui", "dep:windows"]
 [build-dependencies]
 winresource = { version = "0.1.34", default-features = false }
 
+[dev-dependencies]
+# Headless screenshots of the Blitz UI in tests (CPU rasteriser, no GPU needed).
+anyrender = "=0.6.2"
+anyrender_vello_cpu = { version = "=0.8.1", default-features = false }
+blitz-paint = "=0.2.1"
+
 [target.'cfg(windows)'.dependencies]
-windows = { version = "0.62.2", default-features = false, features = ["Win32_Graphics_Direct3D", "Win32_Graphics_Direct3D11", "Win32_Graphics_Dxgi", "Win32_Graphics_Dxgi_Common", "Win32_Media_MediaFoundation", "Win32_System_Com"], optional = true }
+windows = { version = "0.62.2", default-features = false, features = ["Foundation", "Media", "Storage_Streams", "Win32_Foundation", "Win32_Graphics_Direct3D", "Win32_Graphics_Direct3D11", "Win32_Graphics_Dxgi", "Win32_Graphics_Dxgi_Common", "Win32_Graphics_Gdi", "Win32_Media_MediaFoundation", "Win32_System_Com", "Win32_System_Registry", "Win32_System_WinRT", "Win32_UI_Shell", "Win32_UI_WindowsAndMessaging"], optional = true }
 
 [profile.release]
 # Function names and lines in crash.log; the .pdb stays out of the distribution.

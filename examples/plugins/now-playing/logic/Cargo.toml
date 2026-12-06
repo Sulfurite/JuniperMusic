@@ -1,0 +1,23 @@
+# The logic of the Now Playing Card example (docs/plugins.md, "Events and logic"). Build it with
+#   cargo build --release --target wasm32-unknown-unknown
+# and copy target/wasm32-unknown-unknown/release/now_playing.wasm next to plugin.json.
+[package]
+name = "now-playing"
+version = "1.0.0"
+edition = "2024"
+publish = false
+
+[lib]
+crate-type = ["cdylib"]
+
+[dependencies]
+
+[profile.release]
+opt-level = "z"
+lto = true
+codegen-units = 1
+panic = "abort"
+strip = true
+
+# Not part of Juniper's own workspace.
+[workspace]

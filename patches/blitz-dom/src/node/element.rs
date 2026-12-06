@@ -458,6 +458,19 @@ impl TextInputData {
         }
     }
 
+    /// How far down a single line sits in a content box `content_height` CSS pixels tall.
+    /// Browsers centre the line of a one-line field vertically; multiline fields start at the top.
+    pub fn line_offset(&self, content_height: f32, scale: f32) -> f32 {
+        if self.is_multiline {
+            return 0.0;
+        }
+        let Some(layout) = self.editor.try_layout() else {
+            return 0.0;
+        };
+        let height = layout.height() / scale.max(f32::EPSILON);
+        ((content_height - height) / 2.0).max(0.0)
+    }
+
     pub fn set_text(
         &mut self,
         font_ctx: &mut FontContext,

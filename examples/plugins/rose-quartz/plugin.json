@@ -1,0 +1,37 @@
+{
+  "api": 1,
+  "id": "dev.example.rose-quartz",
+  "kind": "theme",
+  "name": "Rose Quartz",
+  "version": "1.0.0",
+  "author": "Juniper Examples",
+  "description": "Пример темы: светлая розовая палитра, скруглённая капсула песни и мягкий градиент в боковой панели.",
+  "tags": ["тема", "светлая", "пример"],
+  "updated": "2026-12-06",
+  "preview": "preview.png",
+  "theme": {
+    "appearance": "light",
+    "tokens": {
+      "accent": "#d6336c",
+      "accent-text": "#b0245a",
+      "on-accent": "#ffffff",
+      "bg": "#fbf3f5",
+      "rail": "#f3e4e9",
+      "rail-text": "#4a2f3a",
+      "bar": "#f8eef1",
+      "surface": "#ffffff",
+      "raised": "#ffffff",
+      "text": "#2b1d22",
+      "muted": "#6e5560",
+      "border": "#2b1d221f",
+      "hover": "#d6336c12",
+      "pressed": "#d6336c21",
+      "track": "#2b1d2233",
+      "play-background": "#d6336c",
+      "play-foreground": "#ffffff",
+      "artist-page": "#fbf3f5",
+      "now-radius": "14px"
+    },
+    "css": "theme.css"
+  }
+}

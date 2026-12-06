@@ -419,7 +419,11 @@ impl RoundTree for BaseDocument {
     }
 
     fn set_final_layout(&mut self, node_id: NodeId, layout: &Layout) {
-        self.node_from_id_mut(node_id).final_layout = *layout;
+        let node = self.node_from_id_mut(node_id);
+        node.final_layout = *layout;
+        // A shorter page must still have a reachable end after layout.
+        node.scroll_offset.x = node.scroll_offset.x.min(f64::from(layout.scroll_width()));
+        node.scroll_offset.y = node.scroll_offset.y.min(f64::from(layout.scroll_height()));
     }
 }
 

@@ -369,20 +369,15 @@ impl Juniper {
             &mut self.settings.discord_enabled,
             "Показывать трек, обложку и прогресс в Discord",
         );
-        if self.settings.discord_enabled {
+        ui.collapsing("Дополнительно", |ui| {
             changed |= ui
                 .add(
                     egui::TextEdit::singleline(&mut self.settings.discord_id)
-                        .hint_text("Discord Application ID")
+                        .hint_text("Свой ID приложения (необязательно)")
                         .char_limit(20),
                 )
                 .changed();
-            if !valid_application_id(self.settings.discord_id.trim()) {
-                ui.label(
-                    RichText::new("Укажите Application ID своего Discord-приложения.").color(p.dim),
-                );
-            }
-        }
+        });
         if changed {
             self.changed();
             self.update_presence();

@@ -63,6 +63,18 @@ impl BaseDocument {
         node.children = children;
         *node.layout_children.get_mut() = layout_children;
 
+        // An inline SVG is parsed with `currentColor` already resolved (construct.rs), so a
+        // restyle (a new palette, a hovered button) needs a new tree to show the new colour.
+        #[cfg(feature = "svg")]
+        if !damage.is_empty()
+            && node
+                .data
+                .downcast_element()
+                .is_some_and(|el| el.name.local.as_ref() == "svg")
+        {
+            damage.insert(CONSTRUCT_BOX);
+        }
+
         if damage.contains(CONSTRUCT_BOX) {
             damage.insert(RestyleDamage::RELAYOUT);
         }

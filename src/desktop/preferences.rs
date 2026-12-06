@@ -6,55 +6,119 @@ use super::{
 };
 use crate::{
     core::AuthStage,
+    discord::{self, Status},
     engine::{Command, Connection},
-    model::{LyricsStyle, Palette, Playback, Quality, StartPage, Theme, WaveMode},
+    model::{LyricsStyle, Palette, Playback, Quality, StartPage, Theme},
 };
 use dioxus::prelude::*;
 use zeroize::Zeroizing;
 
-#[derive(Clone, Copy, PartialEq)]
-enum Category {
+/// A page of the settings, listed in the sidebar of the settings screen.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(super) enum Category {
     General,
-    Audio,
+    Playback,
     Appearance,
-    Themes,
-    Extensions,
     Lyrics,
-    Connections,
+    Extensions,
+    Discord,
+    Account,
 }
 
 impl Category {
-    const ALL: [Self; 7] = [
+    pub(super) const ALL: [Self; 7] = [
         Self::General,
-        Self::Audio,
+        Self::Playback,
         Self::Appearance,
-        Self::Themes,
-        Self::Extensions,
         Self::Lyrics,
-        Self::Connections,
+        Self::Extensions,
+        Self::Discord,
+        Self::Account,
     ];
 
-    fn label(self) -> &'static str {
+    pub(super) fn label(self) -> &'static str {
         match self {
             Self::General => "Основные",
-            Self::Audio => "Воспроизведение",
-            Self::Appearance => "Оформление",
-            Self::Themes => "Темы",
-            Self::Extensions => "Расширения",
+            Self::Playback => "Воспроизведение",
+            Self::Appearance => "Внешний вид",
             Self::Lyrics => "Тексты песен",
-            Self::Connections => "Подключения",
+            Self::Extensions => "Расширения",
+            Self::Discord => "Discord",
+            Self::Account => "Аккаунт",
         }
     }
 
-    fn icon(self) -> &'static str {
+    /// One line under the page title.
+    fn summary(self) -> &'static str {
         match self {
-            Self::General => "settings",
-            Self::Audio => "volume",
-            Self::Appearance => "sidebar",
-            Self::Themes => "star",
-            Self::Extensions => "browse",
+            Self::General => "Запуск, подтверждения и сочетания клавиш.",
+            Self::Playback => "Громкость, качество потока и быстрый старт.",
+            Self::Appearance => "Тема, цвета и плотность интерфейса.",
+            Self::Lyrics => "Синхронизация, размер и источники текстов.",
+            Self::Extensions => "Каталог расширений и тем: установка, удаление и настройки.",
+            Self::Discord => "Что вы слушаете — в вашем профиле Discord.",
+            Self::Account => "Apple Music, регион, клипы и версия.",
+        }
+    }
+
+    /// More words the section search finds the page by.
+    fn keywords(self) -> &'static str {
+        match self {
+            Self::General => "запуск экран очередь выход мини-плеер поверх окон клавиши сочетания горячие",
+            Self::Playback => "звук громкость качество aac lossless поток подготовка фон",
+            Self::Appearance => "тема палитра цвет акцент светлая тёмная меню компакт анимации обложки видео",
+            Self::Lyrics => "текст синхронизация сдвиг размер spicy beautiful перевод транслитерация ключ",
+            Self::Extensions => "расширения темы каталог маркетплейс wave queue cosmic glass звёзды дата релиза артист smart",
+            Self::Discord => "discord статус presence активность профиль",
+            Self::Account => "apple music аккаунт вход регион youtube клипы ключ версия программа",
+        }
+    }
+
+    pub(super) fn key(self) -> &'static str {
+        match self {
+            Self::General => "general",
+            Self::Playback => "playback",
+            Self::Appearance => "appearance",
             Self::Lyrics => "lyrics",
-            Self::Connections => "note",
+            Self::Extensions => "extensions",
+            Self::Discord => "discord",
+            Self::Account => "account",
+        }
+    }
+
+    /// The stroke and fill paths of the white symbol on the coloured tile.
+    fn icon(self) -> (&'static str, &'static str) {
+        match self {
+            Self::General => ("M4 7h9m4 0h3M4 17h3m4 0h9M15 4.5v5M9 14.5v5", ""),
+            Self::Playback => ("M4 9h4l5-4v14l-5-4H4zm12 0a4 4 0 0 1 0 6m2.5-8a7 7 0 0 1 0 10", ""),
+            Self::Appearance => ("M21 12a9 9 0 1 1-18 0 9 9 0 0 1 18 0Z", "M12 3a9 9 0 0 0 0 18Z"),
+            Self::Lyrics => ("M4 5h16v11h-8l-5 4v-4H4zm4 5h8m-8 3h5", ""),
+            Self::Extensions => ("M5 5h5v5H5zM14 5h5v5h-5zM5 14h5v5H5zM16.5 13.5v6M13.5 16.5h6", ""),
+            Self::Discord => (
+                "M7.5 7h9a4.5 4.5 0 0 1 4.5 4.5v3a2.5 2.5 0 0 1-4.3 1.7L15 14.5H9l-1.7 1.7A2.5 2.5 0 0 1 3 14.5v-3A4.5 4.5 0 0 1 7.5 7ZM8.5 9.5v4M6.5 11.5h4",
+                "M16.6 10.4a1 1 0 1 1-2 0 1 1 0 0 1 2 0Zm1.6 2.6a1 1 0 1 1-2 0 1 1 0 0 1 2 0Z",
+            ),
+            Self::Account => ("M16 8a4 4 0 1 1-8 0 4 4 0 0 1 8 0ZM5 20a7 7 0 0 1 14 0", ""),
+        }
+    }
+
+    fn matches(self, filter: &str) -> bool {
+        filter.is_empty()
+            || self.label().to_lowercase().contains(filter)
+            || self.keywords().contains(filter)
+    }
+}
+
+/// The coloured tile with the symbol of a settings page, as in System Settings.
+#[component]
+fn SectionIcon(category: Category) -> Element {
+    let (stroke, fill) = category.icon();
+    rsx! {
+        span { class: "settings-icon", "data-section": category.key(), "aria-hidden": "true",
+            svg { class: "glyph", view_box: "0 0 24 24",
+                path { d: stroke, fill: "none", stroke: "currentColor", stroke_width: "1.9", stroke_linecap: "round", stroke_linejoin: "round" }
+                if !fill.is_empty() { path { d: fill, fill: "currentColor" } }
+            }
         }
     }
 }
@@ -63,10 +127,9 @@ impl Category {
 pub(super) fn Preferences(connections: bool) -> Element {
     let ui = use_context::<Ui>();
     let _ = ui.structure.read();
-    let player = ui.player.peek();
     let mut category = use_signal(|| {
         if connections {
-            Category::Connections
+            Category::Account
         } else {
             Category::General
         }
@@ -75,7 +138,7 @@ pub(super) fn Preferences(connections: bool) -> Element {
     let filter = search().trim().to_lowercase();
     let items = Category::ALL
         .into_iter()
-        .filter(|item| item.label().to_lowercase().contains(&filter))
+        .filter(|item| item.matches(&filter))
         .collect::<Vec<_>>();
     let selected = if items.contains(&category()) {
         Some(category())
@@ -84,144 +147,200 @@ pub(super) fn Preferences(connections: bool) -> Element {
     };
     rsx! {
         h1 { "Настройки" }
-        div { class: "settings-layout",
+        div { class: "settings-layout", "data-section": selected.map(Category::key),
             nav { class: "settings-nav", "aria-label": "Разделы настроек",
                 label { class: "search-field",
                     Glyph { name: "search" }
-                    Placeholder { text: "Найти раздел", shown: search.read().is_empty() }
-                    input { r#type: "search", placeholder: "Найти раздел", "aria-label": "Поиск настроек",
+                    Placeholder { text: "Поиск", shown: search.read().is_empty() }
+                    input { r#type: "search", placeholder: "Поиск", "aria-label": "Поиск настроек",
                         value: "{search}", oninput: move |event| search.set(event.value()),
                         onkeydown: move |event| event.stop_propagation(),
                     }
                 }
-                for item in items {
-                    button { class: "nav-item", "aria-current": if selected == Some(item) { "page" } else { "false" },
-                        onclick: move |_| category.set(item),
-                        Glyph { name: item.icon() } span { "{item.label()}" }
+                div { class: "settings-tabs",
+                    for item in items {
+                        button { key: "{item.key()}", class: "settings-tab", "data-section": item.key(),
+                            "aria-current": if selected == Some(item) { "page" } else { "false" },
+                            onclick: move |_| category.set(item),
+                            SectionIcon { category: item }
+                            span { "{item.label()}" }
+                        }
                     }
                 }
             }
-            section { class: "settings-detail", class: if selected == Some(Category::Extensions) { "extension-settings" },
+            section { class: "settings-detail", "data-section": selected.map(Category::key),
                 if let Some(selected) = selected {
-                    h2 { "{selected.label()}" }
+                    header { class: "settings-header",
+                        SectionIcon { category: selected }
+                        div { class: "settings-heading",
+                            h2 { "{selected.label()}" }
+                            p { "{selected.summary()}" }
+                        }
+                    }
                     match selected {
-                        Category::General => rsx! {
-                            Group { title: "Запуск",
-                                SettingRow { label: "Экран при запуске", dropdown: true,
-                                    Dropdown { label: "Экран при запуске",
-                                        value: match player.settings.start_page { StartPage::Home => "home", StartPage::Browse => "browse", StartPage::Library => "library" },
-                                        change: move |value: String| match value.as_str() {
-                                            "home" => ui.settings(|s| s.start_page = StartPage::Home),
-                                            "browse" => ui.settings(|s| s.start_page = StartPage::Browse),
-                                            "library" => ui.settings(|s| s.start_page = StartPage::Library),
-                                            _ => {}
-                                        },
-                                        options: [
-                                            DropdownOption::new("home", "Главная"),
-                                            DropdownOption::new("browse", "Обзор"),
-                                            DropdownOption::new("library", "Медиатека"),
-                                        ].into(),
-                                    }
-                                }
-                            }
-                            Group { title: "Подтверждения",
-                                Switch { label: "Замена и очистка очереди", hint: "Спрашивать, прежде чем заменить очередь новым альбомом или плейлистом.",
-                                    checked: player.settings.confirm_queue, change: move |checked| ui.settings(|s| s.confirm_queue = checked) }
-                                Switch { label: "Выход из приложения", checked: player.settings.confirm_exit, change: move |checked| ui.settings(|s| s.confirm_exit = checked) }
-                            }
-                            Group { title: "Мини-плеер",
-                                Switch { label: "Поверх других окон", checked: player.settings.mini_on_top, change: move |checked| ui.settings(|s| s.mini_on_top = checked) }
-                            }
-                            Group { title: "Сочетания клавиш",
-                                for (action, key) in [("Воспроизведение / пауза", "Пробел"), ("Предыдущий / следующий", "Ctrl + ← / →"), ("Громкость", "Ctrl + ↑ / ↓"), ("Назад / вперёд", "Mouse 4 / 5"), ("Поиск", "Ctrl + F"), ("Настройки", "Ctrl + ,"), ("Во весь экран", "Ctrl + Shift + F")] {
-                                    SettingRow { key: "{action}", label: action, kbd { "{key}" } }
-                                }
-                            }
-                        },
-                        Category::Audio => rsx! { AudioSettings {} },
-                        Category::Appearance => rsx! {
-                            Group { title: "Интерфейс",
-                                Switch { label: "Свёрнутое боковое меню", checked: player.settings.collapsed, change: move |checked| ui.settings(|s| s.collapsed = checked) }
-                                Switch { label: "Компактные списки", hint: "Меньше отступов в списках треков.", checked: player.settings.compact, change: move |checked| ui.settings(|s| s.compact = checked) }
-                                Switch { label: "Анимации", checked: player.settings.animations, change: move |checked| ui.settings(|s| s.animations = checked) }
-                            }
-                            Group { title: "Обложки",
-                                Switch { label: "Акцент из обложки", hint: "Цвет кнопок и выделения берётся из обложки текущего трека.", checked: player.settings.cover_accent, change: move |checked| ui.settings(|s| s.cover_accent = checked) }
-                                Switch { label: "Видеообложки и фоны артистов", hint: "Анимированные обложки Apple Music, если они есть.", checked: player.settings.motion_artwork, change: move |checked| ui.settings(|s| s.motion_artwork = checked) }
-                            }
-                        },
-                        Category::Themes => rsx! {
-                            Group { title: "Палитра",
-                                div { class: "theme-choices", role: "group", "aria-label": "Палитра Juniper",
-                                    for (palette, name, key) in Palette::CHOICES {
-                                        button { key: "{key}", class: "theme-choice", "data-palette": key,
-                                            style: super::themes::tokens(palette),
-                                            "aria-pressed": (player.settings.palette == palette).to_string(),
-                                            onclick: move |_| ui.settings(|s| s.palette = palette),
-                                            span { class: "theme-sample", "aria-hidden": "true", i {} i {} i {} }
-                                            strong { "{name}" }
-                                        }
-                                    }
-                                }
-                            }
-                            if player.settings.palette == Palette::Default {
-                                Group { title: "Оригинальная палитра",
-                                    SettingRow { label: "Цветовая тема", dropdown: true,
-                                        Dropdown { label: "Цветовая тема",
-                                            value: match player.settings.appearance { Theme::System => "system", Theme::Dark => "dark", Theme::Light => "light" },
-                                            change: move |value: String| match value.as_str() {
-                                                "dark" => ui.settings(|s| s.appearance = Theme::Dark),
-                                                "light" => ui.settings(|s| s.appearance = Theme::Light),
-                                                "system" => ui.settings(|s| s.appearance = Theme::System),
-                                                _ => {}
-                                            },
-                                            options: [
-                                                DropdownOption::new("system", "Системная"),
-                                                DropdownOption::new("light", "Светлая"),
-                                                DropdownOption::new("dark", "Тёмная"),
-                                            ].into(),
-                                        }
-                                    }
-                                    SettingRow { label: "Цвет акцента",
-                                        AccentColor { color: player.settings.accent }
-                                    }
-                                }
-                            }
-                        },
-                        Category::Extensions => rsx! { ExtensionGallery {} },
-                        Category::Lyrics => rsx! {
-                            Group { title: "Синхронизация",
-                                Switch { label: "Следовать за текстом", hint: "Активная строка держится по центру; прокрутка вручную приостанавливает это на несколько секунд.",
-                                    checked: player.settings.lyrics_follow, change: move |checked| ui.settings(|s| s.lyrics_follow = checked) }
-                                SettingRow { label: "Сдвиг, мс", hint: "Положительное значение показывает строки раньше.",
-                                    input { r#type: "number", min: "-5000", max: "5000", step: "100",
-                                        value: "{player.settings.lyrics_offset_ms}", "aria-label": "Сдвиг синхронизации",
-                                        onkeydown: move |event| event.stop_propagation(),
-                                        oninput: move |event| if let Ok(offset) = event.value().parse::<i32>() { ui.settings(|s| s.lyrics_offset_ms = offset.clamp(-5000, 5000)); },
-                                    }
-                                }
-                            }
-                            Group { title: "Вид",
-                                SettingRow { label: "Размер текста",
-                                    span { class: "setting-value", "{player.settings.lyrics_size:.0} px" }
-                                    Slider { min: 16.0, max: 36.0, step: 1.0,
-                                        value: f64::from(player.settings.lyrics_size), label: "Размер текста",
-                                        change: move |size| ui.settings(|s| s.lyrics_size = size as f32),
-                                    }
-                                }
-                            }
-                            if player.settings.extensions.lyrics_style == LyricsStyle::Spicy {
-                                Group { title: "Spicy Lyrics", SpicyOptions {} }
-                            }
-                            SpicyConnection {}
-                        },
-                        Category::Connections => rsx! { Connections {} },
+                        Category::General => rsx! { GeneralSettings {} },
+                        Category::Playback => rsx! { AudioSettings {} },
+                        Category::Appearance => rsx! { AppearanceSettings {} },
+                        Category::Lyrics => rsx! { LyricsSettings {} },
+                        Category::Extensions => rsx! { super::marketplace::Marketplace {} },
+                        Category::Discord => rsx! { DiscordSettings {} },
+                        Category::Account => rsx! { Connections {} },
                     }
                 } else {
-                    p { class: "empty", "Раздел не найден." }
+                    p { class: "settings-empty", "Ничего не найдено. Попробуйте другое слово." }
                 }
             }
         }
+    }
+}
+
+#[component]
+fn GeneralSettings() -> Element {
+    let ui = use_context::<Ui>();
+    let _ = ui.structure.read();
+    let player = ui.player.peek();
+    rsx! {
+        Group { title: "Запуск",
+            SettingRow { label: "Экран при запуске", hint: "Что открывается после старта приложения.", dropdown: true,
+                Dropdown { label: "Экран при запуске",
+                    value: match player.settings.start_page { StartPage::Home => "home", StartPage::Browse => "browse", StartPage::Library => "library" },
+                    change: move |value: String| match value.as_str() {
+                        "home" => ui.settings(|s| s.start_page = StartPage::Home),
+                        "browse" => ui.settings(|s| s.start_page = StartPage::Browse),
+                        "library" => ui.settings(|s| s.start_page = StartPage::Library),
+                        _ => {}
+                    },
+                    options: [
+                        DropdownOption::new("home", "Главная"),
+                        DropdownOption::new("browse", "Обзор"),
+                        DropdownOption::new("library", "Медиатека"),
+                    ].into(),
+                }
+            }
+        }
+        Group { title: "Подтверждения",
+            Switch { label: "Замена очереди", hint: "Спрашивать, прежде чем заменить или очистить очередь.",
+                checked: player.settings.confirm_queue, change: move |checked| ui.settings(|s| s.confirm_queue = checked) }
+            Switch { label: "Выход из приложения", hint: "Спрашивать перед закрытием окна.",
+                checked: player.settings.confirm_exit, change: move |checked| ui.settings(|s| s.confirm_exit = checked) }
+        }
+        Group { title: "Мини-плеер",
+            Switch { label: "Поверх других окон", hint: "Мини-плеер не прячется за другими окнами.",
+                checked: player.settings.mini_on_top, change: move |checked| ui.settings(|s| s.mini_on_top = checked) }
+        }
+        Group { title: "Сочетания клавиш",
+            for (action, key) in [("Воспроизведение / пауза", "Пробел"), ("Предыдущий / следующий", "Ctrl + ← / →"), ("Громкость", "Ctrl + ↑ / ↓"), ("Назад / вперёд", "Mouse 4 / 5"), ("Поиск", "Ctrl + K / F"), ("Настройки", "Ctrl + ,"), ("Во весь экран", "Ctrl + Shift + F")] {
+                SettingRow { key: "{action}", label: action, kbd { "{key}" } }
+            }
+        }
+    }
+}
+
+#[component]
+fn AppearanceSettings() -> Element {
+    let ui = use_context::<Ui>();
+    let _ = ui.structure.read();
+    let player = ui.player.peek();
+    rsx! {
+        Group { title: "Тема",
+            div { class: "theme-choices", role: "group", "aria-label": "Палитра Juniper",
+                for (palette, name, key) in Palette::CHOICES {
+                    button { key: "{key}", class: "theme-choice", "data-palette": key,
+                        style: super::themes::tokens(palette),
+                        "aria-pressed": (player.settings.palette == palette).to_string(),
+                        onclick: move |_| ui.settings(|s| s.palette = palette),
+                        span { class: "theme-sample", "aria-hidden": "true", i {} i {} i {} }
+                        strong { "{name}" }
+                    }
+                }
+            }
+        }
+        if player.settings.palette == Palette::Default {
+            Group { title: "Цвета",
+                SettingRow { label: "Оформление", hint: "Светлое, тёмное или как в системе.", dropdown: true,
+                    Dropdown { label: "Оформление",
+                        value: match player.settings.appearance { Theme::System => "system", Theme::Dark => "dark", Theme::Light => "light" },
+                        change: move |value: String| match value.as_str() {
+                            "dark" => ui.settings(|s| s.appearance = Theme::Dark),
+                            "light" => ui.settings(|s| s.appearance = Theme::Light),
+                            "system" => ui.settings(|s| s.appearance = Theme::System),
+                            _ => {}
+                        },
+                        options: [
+                            DropdownOption::new("system", "Как в системе"),
+                            DropdownOption::new("light", "Светлое"),
+                            DropdownOption::new("dark", "Тёмное"),
+                        ].into(),
+                    }
+                }
+                SettingRow { label: "Цвет акцента", hint: "Кнопки, переключатели и выделение.",
+                    AccentColor { color: player.settings.accent }
+                }
+            }
+        }
+        Group { title: "Интерфейс",
+            Switch { label: "Свёрнутое боковое меню", hint: "Только значки разделов слева.",
+                checked: player.settings.collapsed, change: move |checked| ui.settings(|s| s.collapsed = checked) }
+            Switch { label: "Компактные списки", hint: "Меньше отступов в списках треков.",
+                checked: player.settings.compact, change: move |checked| ui.settings(|s| s.compact = checked) }
+            Switch { label: "Анимации", hint: "Плавные переходы и движение интерфейса.",
+                checked: player.settings.animations, change: move |checked| ui.settings(|s| s.animations = checked) }
+        }
+        Group { title: "Обложки",
+            Switch { label: "Акцент из обложки", hint: "Цвет выделения берётся из текущей обложки.",
+                checked: player.settings.cover_accent, change: move |checked| ui.settings(|s| s.cover_accent = checked) }
+            Switch { label: "Видеообложки", hint: "Анимированные обложки и фоны артистов Apple Music.",
+                checked: player.settings.motion_artwork, change: move |checked| ui.settings(|s| s.motion_artwork = checked) }
+        }
+    }
+}
+
+#[component]
+fn LyricsSettings() -> Element {
+    let ui = use_context::<Ui>();
+    let _ = ui.structure.read();
+    let player = ui.player.peek();
+    let offset = player.settings.lyrics_offset_ms;
+    let style = player.settings.extensions.lyrics_style;
+    rsx! {
+        Group { title: "Отображение",
+            SettingRow { label: "Стиль текста", hint: "Как подсвечивается текущая строка.", dropdown: true,
+                Dropdown { label: "Стиль текста",
+                    value: match style { LyricsStyle::Plain => "plain", LyricsStyle::Beautiful => "beautiful", LyricsStyle::Spicy => "spicy" },
+                    change: move |value: String| ui.settings(|s| s.extensions.lyrics_style = match value.as_str() {
+                        "beautiful" => LyricsStyle::Beautiful, "spicy" => LyricsStyle::Spicy, _ => LyricsStyle::Plain,
+                    }),
+                    options: [
+                        DropdownOption::new("plain", "Обычный"),
+                        DropdownOption::new("beautiful", "Beautiful Lyrics"),
+                        DropdownOption::new("spicy", "Spicy Lyrics"),
+                    ].into(),
+                }
+            }
+            SettingRow { label: "Размер текста",
+                span { class: "setting-value", "{player.settings.lyrics_size:.0} px" }
+                Slider { min: 16.0, max: 36.0, step: 1.0,
+                    value: f64::from(player.settings.lyrics_size), label: "Размер текста",
+                    value_text: Some(format!("{:.0} px", player.settings.lyrics_size)),
+                    change: move |size| ui.settings(|s| s.lyrics_size = size as f32),
+                }
+            }
+        }
+        Group { title: "Синхронизация",
+            Switch { label: "Следовать за текстом", hint: "Текущая строка держится в центре.",
+                checked: player.settings.lyrics_follow, change: move |checked| ui.settings(|s| s.lyrics_follow = checked) }
+            SettingRow { label: "Сдвиг", hint: "Больше нуля — строки появляются раньше.",
+                span { class: "setting-value", "{offset:+} мс" }
+                Slider { min: -5000.0, max: 5000.0, step: 100.0, value: f64::from(offset), label: "Сдвиг синхронизации",
+                    value_text: Some(format!("{offset:+} мс")),
+                    change: move |value: f64| ui.settings(|s| s.lyrics_offset_ms = (value as i32).clamp(-5000, 5000)),
+                }
+            }
+        }
+        if style == LyricsStyle::Spicy {
+            Group { title: "Spicy Lyrics", SpicyOptions {} }
+        }
+        SpicyConnection {}
     }
 }
 
@@ -456,178 +575,6 @@ pub(super) fn SecretInput(
     }
 }
 
-#[component]
-fn ExtensionGallery() -> Element {
-    let ui = use_context::<Ui>();
-    let _ = ui.structure.read();
-    let player = ui.player.peek();
-    let extensions = &player.settings.extensions;
-    let cards: [(&str, &str, Option<&str>, bool, fn(&mut Player, bool)); 8] = [
-        (
-            "Текст на весь экран",
-            "Обложка и управление рядом с текстом. Выход по Escape.",
-            None,
-            extensions.lyric_stage,
-            |p, enabled| {
-                p.settings.extensions.lyric_stage = enabled;
-                if !enabled {
-                    p.lyrics_stage = false;
-                }
-            },
-        ),
-        (
-            "Beautiful Release Date",
-            "Дата и возраст релиза под плеером при наведении.",
-            Some(
-                "https://github.com/GamerNation12/spicetify-extensions/tree/main/beautiful-release-date",
-            ),
-            extensions.release_date,
-            |p, enabled| p.settings.extensions.release_date = enabled,
-        ),
-        (
-            "Queue Time",
-            "Число треков и их суммарная длительность в очереди.",
-            None,
-            extensions.queue_time,
-            |p, enabled| p.settings.extensions.queue_time = enabled,
-        ),
-        (
-            "Wave Player",
-            "Расширяет мини-плеер до окна с большой обложкой.",
-            Some("https://github.com/03x1/Wave-Player"),
-            extensions.wave_mini,
-            |p, enabled| p.settings.extensions.wave_mini = enabled,
-        ),
-        (
-            "Black Cosmic Sky",
-            "Звёздное поле и редкие кометы на фоне приложения.",
-            Some("https://github.com/nlovx/spicetify-cosmic"),
-            extensions.cosmic_sky,
-            |p, enabled| p.settings.extensions.cosmic_sky = enabled,
-        ),
-        (
-            "Black Cosmic Motion",
-            "Ускоряет звёзды и делает кометы чаще, когда включён Black Cosmic Sky.",
-            Some("https://github.com/nlovx/spicetify-cosmic"),
-            extensions.cosmic_motion,
-            |p, enabled| p.settings.extensions.cosmic_motion = enabled,
-        ),
-        (
-            "Liquid Glass",
-            "Полупрозрачные меню и плеер с мягким светом от обложки.",
-            Some(
-                "https://github.com/fassihmaan6767-dev/liquid-glass-spotify-liquid-glass-song-pill",
-            ),
-            player.settings.glass,
-            |p, enabled| p.settings.glass = enabled,
-        ),
-        (
-            "Данные об артистах",
-            "Добавляет число слушателей за месяц и дату предстоящего релиза, когда артист найден.",
-            None,
-            extensions.yandex_artist,
-            |p, enabled| {
-                p.settings.extensions.yandex_artist = enabled;
-                p.refresh_yandex();
-            },
-        ),
-    ];
-    let lyrics = [
-        (
-            LyricsStyle::Beautiful,
-            "Beautiful Lyrics",
-            "Мягкая смена активной строки. Пословная подсветка для текстов с такими метками.",
-            "https://github.com/surfbryce/beautiful-lyrics",
-        ),
-        (
-            LyricsStyle::Spicy,
-            "Spicy Lyrics",
-            "Цветной фон из обложки, светящийся текст и плавное затухание по краям.",
-            "https://github.com/GamerNation12/spicetify-extensions/tree/main/spicy-lyrics",
-        ),
-    ];
-    rsx! {
-        div { class: "extension-gallery",
-            for (mode, name, description, source) in lyrics {
-                {
-                    let active = extensions.lyrics_style == mode;
-                    rsx! {
-                        ExtensionCard { key: "{name}", name, description, source: Some(source),
-                            ExtensionButton { name, active, activate: move |_| ui.settings(|s| {
-                                s.extensions.lyrics_style = if active { LyricsStyle::Plain } else { mode };
-                            }) }
-                        }
-                    }
-                }
-            }
-            for (name, description, source, active, configure) in cards {
-                ExtensionCard { key: "{name}", name, description, source,
-                    ExtensionButton { name, active, activate: move |_| ui.update(|p| {
-                        configure(p, !active);
-                        p.changed();
-                    }) }
-                }
-            }
-            ExtensionCard {
-                name: "Smart Wave",
-                description: "Продолжает воспроизведение после окончания очереди. Выбирает песни из медиатеки или рекомендаций.",
-                source: Some("https://github.com/Shinsha1337/smart-wave"),
-                Dropdown { label: "Режим Smart Wave",
-                    value: match extensions.wave_mode { WaveMode::Off => "off", WaveMode::Library => "library", WaveMode::Flow => "flow", WaveMode::Discovery => "discovery" },
-                    change: move |value: String| ui.settings(|s| {
-                        s.extensions.wave_mode = match value.as_str() {
-                            "library" => WaveMode::Library, "flow" => WaveMode::Flow,
-                            "discovery" => WaveMode::Discovery, _ => WaveMode::Off,
-                        };
-                    }),
-                    options: [
-                        DropdownOption::new("off", "Выключено"),
-                        DropdownOption::new("library", "Медиатека"),
-                        DropdownOption::new("flow", "По вкусу"),
-                        DropdownOption::new("discovery", "Открытия"),
-                    ].into(),
-                }
-            }
-        }
-    }
-}
-
-#[component]
-fn ExtensionCard(
-    name: &'static str,
-    description: &'static str,
-    source: Option<&'static str>,
-    children: Element,
-) -> Element {
-    rsx! {
-        article { class: "extension-card",
-            h3 { "{name}" }
-            p { "{description}" }
-            footer { {children}
-                if let Some(source) = source {
-                    a { href: "{source}", target: "_blank", rel: "noreferrer",
-                        "aria-label": "Исходный проект {name}", "Исходник"
-                    }
-                }
-            }
-        }
-    }
-}
-
-#[component]
-fn ExtensionButton(
-    name: &'static str,
-    active: bool,
-    activate: EventHandler<MouseEvent>,
-) -> Element {
-    rsx! {
-        button { class: "button", "data-enabled": active.to_string(),
-            "aria-label": "{name}", "aria-pressed": active.to_string(), onclick: activate,
-            if active { "Включено" } else { "Включить" }
-        }
-    }
-}
-
 /// A titled card of setting rows, with an optional note under it.
 #[component]
 pub(super) fn Group(
@@ -700,8 +647,9 @@ fn AudioSettings() -> Element {
     rsx! {
         Group { title: "Звук",
             SettingRow { label: "Громкость",
-                span { class: "setting-value", "{volume:.0}" }
+                span { class: "setting-value", "{volume:.0} %" }
                 Slider { min: 0.0, max: 100.0, step: 1.0, value: f64::from(volume), label: "Громкость",
+                    value_text: Some(format!("{volume:.0} %")),
                     change: move |volume| {
                         let mut state = ui.player;
                         state.write().set_volume(volume as f32);
@@ -710,8 +658,8 @@ fn AudioSettings() -> Element {
                 }
             }
         }
-        Group { title: "Качество", note: "Качество применяется со следующего трека или после перемотки.",
-            SettingRow { label: "Качество потока", dropdown: true,
+        Group { title: "Качество",
+            SettingRow { label: "Качество потока", hint: "Действует со следующего трека или после перемотки.", dropdown: true,
                 Dropdown { label: "Качество", value: player.settings.quality.wire(),
                     change: move |value: String| if let Some(quality) = Quality::ALL.into_iter().find(|q| q.wire() == value) {
                         ui.settings(|s| s.quality = quality);
@@ -722,13 +670,13 @@ fn AudioSettings() -> Element {
                 }
             }
             if matches!(player.state.status, Playback::Playing | Playback::Paused) {
-                div { class: "group-actions",
-                    button { class: "button", onclick: move |_| ui.update(|p| p.seek_to(p.position())), "Применить к текущему треку" }
+                SettingRow { label: "Текущий трек", hint: "Перезапустить его с новым качеством.",
+                    button { class: "button", onclick: move |_| ui.update(|p| p.seek_to(p.position())), "Применить сейчас" }
                 }
             }
         }
         Group { title: "Быстродействие",
-            Switch { label: "Подготовка воспроизведения в фоне", hint: "Ядро запускается заранее, и первый трек начинает играть быстрее.",
+            Switch { label: "Подготовка в фоне", hint: "Первый трек начинает играть быстрее.",
                 checked: player.settings.prewarm,
                 change: move |enabled| ui.update(|p| {
                     p.settings.prewarm = enabled;
@@ -774,18 +722,18 @@ fn Connections() -> Element {
             Connection::SignedOut { .. } | Connection::Ready { .. }
         ))
     .then_some("Вход внутри приложения доступен с ядром из сборки Juniper Music.");
-    let discord_invalid = player.settings.discord_enabled
-        && !crate::discord::valid_application_id(player.settings.discord_id.trim());
     rsx! {
         Group { title: "Apple Music", note: login_note.map(String::from),
-            div { class: "setting-row",
-                SettingText {
-                    label: player.connection_message().to_string(),
-                    hint: (!account_region.is_empty()).then(|| format!("Регион аккаунта · {account_region}")),
-                }
+            SettingRow {
+                label: player.connection_message().to_string(),
+                hint: (!account_region.is_empty()).then(|| format!("Регион аккаунта · {account_region}")),
                 if connecting { super::controls::Loading { label: "", inline: true } }
+                if embedded_auth {
+                    button { class: "button primary", onclick: move |_| ui.update(begin_login), "Войти" }
+                }
+                button { class: "button", disabled: connecting, onclick: move |_| ui.update(Player::reconnect), "Переподключить" }
             }
-            SettingRow { label: "Регион обзора", hint: player.stores_error.map(|error| error.message().to_string()), dropdown: true,
+            SettingRow { label: "Регион обзора", hint: player.stores_error.map(|error| error.message().to_string()).or(Some("Чей каталог показывать в «Обзоре».".into())), dropdown: true,
                 Dropdown { label: "Регион обзора", value: player.settings.region.clone(), disabled: player.stores.is_empty(),
                     change: move |value| ui.update(|p| {
                         p.settings.region = value;
@@ -797,23 +745,101 @@ fn Connections() -> Element {
                         .collect(),
                 }
             }
-            div { class: "group-actions",
-                if embedded_auth {
-                    button { class: "button primary", onclick: move |_| ui.update(begin_login), "Войти в Apple Music" }
-                }
-                button { class: "button", disabled: connecting, onclick: move |_| ui.update(Player::reconnect), "Переподключить" }
-            }
         }
         super::video::YoutubeSettings {}
-        Group { title: "Discord", note: discord_invalid.then(|| "Укажите ID приложения Discord.".to_owned()),
-            Switch { label: "Показывать трек в Discord", checked: player.settings.discord_enabled, change: move |checked| ui.settings(|s| s.discord_enabled = checked) }
-            if player.settings.discord_enabled {
-                SettingRow { label: "Application ID",
-                    input { r#type: "text", maxlength: "20", inputmode: "numeric", "aria-label": "Discord Application ID",
-                        value: "{player.settings.discord_id}", onkeydown: move |event| event.stop_propagation(),
-                        oninput: move |event| ui.settings(|s| s.discord_id = event.value()),
+        Group { title: "О программе",
+            SettingRow { label: crate::model::APP_NAME, hint: "Неофициальный клиент Apple Music.",
+                span { class: "setting-value", "Версия {env!(\"CARGO_PKG_VERSION\")}" }
+            }
+        }
+    }
+}
+
+/// What the status of the presence says, and whether it is a problem.
+fn discord_status(status: Status, custom: bool) -> (&'static str, &'static str, Option<&'static str>) {
+    match status {
+        Status::Connected => ("Подключено", "ok", Some("Трек виден в вашем профиле, пока играет музыка.")),
+        Status::NotRunning => ("Discord не запущен", "waiting", Some("Подключимся сами, когда Discord откроется.")),
+        Status::Rejected if custom => ("Discord не принял ID", "error", Some("Проверьте свой ID приложения в разделе «Дополнительно».")),
+        Status::Rejected => ("Discord не принял ID", "error", Some("Попробуем ещё раз через минуту.")),
+        Status::Off | Status::Connecting => ("Подключаемся…", "waiting", None),
+    }
+}
+
+#[component]
+fn DiscordSettings() -> Element {
+    let ui = use_context::<Ui>();
+    let _ = ui.structure.read();
+    let mut status = use_signal(|| *discord::status().borrow());
+    use_future(move || async move {
+        let mut updates = discord::status();
+        loop {
+            status.set(*updates.borrow_and_update());
+            if updates.changed().await.is_err() {
+                break;
+            }
+        }
+    });
+    let player = ui.player.peek();
+    let enabled = player.settings.discord_enabled;
+    let raw = player.settings.discord_id.trim().to_owned();
+    let custom = discord::custom_application_id(&player.settings).is_some();
+    let (state, tone, detail) = discord_status(status(), custom);
+    let id_hint = if custom {
+        "Используется вместо встроенного приложения Juniper Music."
+    } else if !raw.is_empty() && raw != discord::built_in_application_id() {
+        "Это не ID приложения — используется встроенный."
+    } else {
+        "Необязательно. Пустое поле — приложение Juniper Music."
+    };
+    rsx! {
+        Group { title: "Статус в Discord",
+            Switch { label: "Показывать трек в Discord", hint: "Название, исполнитель и обложка в вашем профиле.",
+                checked: enabled, change: move |checked| ui.settings(|s| s.discord_enabled = checked) }
+            if enabled {
+                SettingRow { label: "Подключение", hint: detail.map(str::to_owned),
+                    span { class: "status-badge", "data-tone": tone, role: "status",
+                        i { "aria-hidden": "true" }
+                        "{state}"
                     }
                 }
+            }
+        }
+        Disclosure { label: "Дополнительно", hint: "Своё приложение Discord вместо встроенного.", open: !raw.is_empty(),
+            SettingRow { label: "ID приложения", hint: id_hint,
+                span { class: "native-field id-field",
+                    Placeholder { text: "Встроенный", shown: raw.is_empty() }
+                    input { r#type: "text", maxlength: "20", inputmode: "numeric", placeholder: "Встроенный",
+                        "aria-label": "Свой ID приложения Discord",
+                        value: "{player.settings.discord_id}", onkeydown: move |event| event.stop_propagation(),
+                        oninput: move |event| ui.settings(|s| s.discord_id = event.value().trim().to_owned()),
+                    }
+                }
+            }
+            SettingRow { label: "Discord Developer Portal", hint: "Здесь создаётся своё приложение и его ID.",
+                if !raw.is_empty() {
+                    button { class: "button", onclick: move |_| ui.settings(|s| s.discord_id.clear()), "Сбросить" }
+                }
+                button { class: "button", onclick: move |_| { let _ = webbrowser::open("https://discord.com/developers/applications"); }, "Открыть" }
+            }
+        }
+    }
+}
+
+/// A card whose rows stay folded under a title row until it is opened.
+#[component]
+fn Disclosure(label: &'static str, hint: &'static str, open: bool, children: Element) -> Element {
+    let mut expanded = use_signal(|| open);
+    let shown = expanded();
+    rsx! {
+        section { class: "setting-group disclosure",
+            div { class: "group-card",
+                button { class: "setting-row disclosure-toggle", r#type: "button", "aria-expanded": shown.to_string(),
+                    onclick: move |_| expanded.set(!shown),
+                    SettingText { label, hint: Some(hint.to_owned()) }
+                    Glyph { name: "down" }
+                }
+                if shown { {children} }
             }
         }
     }
@@ -983,4 +1009,171 @@ fn NativeAppleCode() -> Element {
 
 fn valid_apple_code(value: &str) -> bool {
     value.len() == 6 && value.bytes().all(|byte| byte.is_ascii_digit())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::Category;
+
+    #[test]
+    fn the_section_search_finds_pages_by_their_settings() {
+        let found = |filter: &str| Category::ALL.into_iter().filter(|item| item.matches(filter)).collect::<Vec<_>>();
+        assert_eq!(found(""), Category::ALL);
+        assert_eq!(found("discord"), [Category::Discord]);
+        assert_eq!(found("клавиши"), [Category::General]);
+        assert_eq!(found("громкость"), [Category::Playback]);
+        assert!(found("акцент").contains(&Category::Appearance));
+        assert!(found("нет такого").is_empty());
+    }
+
+    #[cfg(all(feature = "blitz-ui", not(feature = "dioxus-ui")))]
+    mod window {
+        use super::super::*;
+        use crate::desktop::{
+            controls,
+            search::Search,
+            shell::{ElementRect, Headless},
+        };
+        use std::cell::Cell;
+
+        thread_local! {
+            static UI: Cell<Option<Ui>> = const { Cell::new(None) };
+            /// The window width and the content breakpoints it crosses.
+            static SIZE: Cell<(u32, &'static str)> = const { Cell::new((1100, "")) };
+        }
+
+        fn app() -> Element {
+            let player = use_hook(|| {
+                CopyValue::new(Player::from_settings(crate::model::Settings::default(), Default::default(), None))
+            });
+            let ui = use_context_provider(|| Ui {
+                player,
+                structure: Signal::new(0),
+                playback: Signal::new(0),
+                queue: Signal::new(0),
+                rail: Signal::new(None),
+                menu: Signal::new(None),
+                search: Signal::new(Search::default()),
+            });
+            UI.set(Some(ui));
+            controls::use_overlay();
+            let (width, breakpoints) = SIZE.get();
+            let content = f64::from(width) - 80.0;
+            rsx! {
+                div { class: "app", "data-renderer": "native", "data-content-width": breakpoints,
+                    style: "--window-width:{width}px;--window-height:740px;--cq:{content / 100.0}px;display:block;overflow:auto;",
+                    main { class: "content", style: "padding:20px 40px;", Preferences { connections: false } }
+                }
+            }
+        }
+
+        fn render(width: u32, breakpoints: &'static str) -> (Headless, tokio::runtime::Runtime) {
+            let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
+            SIZE.set((width, breakpoints));
+            let doc = {
+                let _guard = runtime.enter();
+                Headless::new(app, width, 740)
+            };
+            (doc, runtime)
+        }
+
+        fn sized(rect: Option<ElementRect>, what: &str) -> ElementRect {
+            let rect = rect.unwrap_or_else(|| panic!("{what} is missing"));
+            assert!(rect.width >= 1.0 && rect.height >= 1.0, "{what} has no size: {rect:?}");
+            rect
+        }
+
+        fn click(doc: &mut Headless, selector: &str) {
+            let rect = sized(doc.rect(selector), selector);
+            doc.click(rect.x + rect.width / 2.0, rect.y + rect.height / 2.0);
+        }
+
+        #[test]
+        fn every_settings_page_renders_with_sized_controls() {
+            let (mut doc, runtime) = render(1100, "");
+            let _guard = runtime.enter();
+            let nav = sized(doc.rect(".settings-nav"), "the section list");
+            let detail = sized(doc.rect(".settings-detail"), "the page");
+            assert!(detail.x >= nav.x + nav.width, "the page sits beside the list: {nav:?} {detail:?}");
+            assert_eq!(doc.text(".settings-heading h2").as_deref(), Some("Основные"));
+
+            for category in Category::ALL {
+                let key = category.key();
+                click(&mut doc, &format!(".settings-tab[data-section=\"{key}\"]"));
+                assert!(doc.rect(&format!(".settings-detail[data-section=\"{key}\"]")).is_some(), "{key} opens");
+                assert_eq!(doc.text(".settings-heading h2").as_deref(), Some(category.label()));
+                let tab = sized(doc.rect(".settings-tab[aria-current=\"page\"]"), "the current tab");
+                assert!(tab.height >= 30.0 && tab.width >= 150.0, "{tab:?}");
+                sized(doc.rect(".settings-header .settings-icon"), "the page icon");
+                if category != Category::Extensions {
+                    let card = sized(doc.rect(".settings-detail .group-card"), "a card");
+                    let row = sized(doc.rect(".settings-detail .group-card > .setting-row"), "a row");
+                    assert!(row.height >= 40.0 && row.x > card.x && row.x + row.width < card.x + card.width + 0.5, "{row:?} in {card:?}");
+                }
+                for (selector, width, height) in [
+                    (".settings-detail .toggle-switch", 30.0, 18.0),
+                    (".settings-detail .native-select", 150.0, 30.0),
+                    (".settings-detail .native-slider", 100.0, 18.0),
+                    (".settings-detail .theme-choice", 90.0, 50.0),
+                    (".settings-detail .market-card", 150.0, 300.0),
+                ] {
+                    if let Some(rect) = doc.rect(selector) {
+                        assert!(rect.width >= width && rect.height >= height, "{selector} on {key}: {rect:?}");
+                    }
+                }
+            }
+            assert!(doc.rect(".settings-detail[data-section=\"playback\"] .native-slider").is_none());
+            click(&mut doc, ".settings-tab[data-section=\"playback\"]");
+            sized(doc.rect(".settings-detail .native-slider"), "the volume slider");
+            assert_eq!(doc.text(".settings-detail .setting-value").as_deref(), Some("25 %"));
+        }
+
+        #[test]
+        fn discord_is_one_switch_with_its_own_id_folded_away() {
+            let (mut doc, runtime) = render(1100, "");
+            let _guard = runtime.enter();
+            let ui = UI.get().unwrap();
+            click(&mut doc, ".settings-tab[data-section=\"discord\"]");
+            let switch = sized(doc.rect(".settings-detail .toggle-switch"), "the Discord switch");
+            let row = sized(doc.rect(".settings-detail .group-card > .setting-row"), "the switch row");
+            let label = sized(doc.rect(".settings-detail .setting-label"), "the switch label");
+            let card = sized(doc.rect(".settings-detail .group-card"), "the card");
+            let inset = card.x + card.width - (switch.x + switch.width);
+            assert!((15.0..=18.0).contains(&inset), "the switch sits on the right: {switch:?} {card:?}");
+            assert!(label.x < switch.x && (label.x - row.x).abs() <= 1.0, "{label:?} {row:?}");
+            assert_eq!(doc.text(".settings-detail .setting-label").as_deref(), Some("Показывать трек в Discord"));
+            let badge = sized(doc.rect(".status-badge"), "the connection state");
+            assert!(badge.width > 40.0);
+            assert!(doc.rect(".id-field").is_none(), "the custom ID stays folded");
+
+            click(&mut doc, ".disclosure-toggle");
+            let field = sized(doc.rect(".id-field"), "the ID field");
+            let input = sized(doc.rect(".id-field input"), "the ID input");
+            assert!(field.width >= 150.0 && input.height >= 20.0, "{field:?} {input:?}");
+            click(&mut doc, ".disclosure-toggle");
+            assert!(doc.rect(".id-field").is_none());
+
+            click(&mut doc, ".settings-detail .toggle-switch");
+            assert!(!doc.update(|| ui.player.peek().settings.discord_enabled));
+            assert!(doc.rect(".status-badge").is_none());
+            doc.update(|| ui.settings(|s| s.discord_id = "1234567890123456789".into()));
+            click(&mut doc, ".settings-tab[data-section=\"general\"]");
+            click(&mut doc, ".settings-tab[data-section=\"discord\"]");
+            sized(doc.rect(".id-field"), "a custom ID opens the field with the page");
+        }
+
+        #[test]
+        fn narrow_windows_put_the_sections_above_the_page() {
+            let (doc, runtime) = render(560, "430 515 525 640");
+            let _guard = runtime.enter();
+            let nav = sized(doc.rect(".settings-nav"), "the section list");
+            let detail = sized(doc.rect(".settings-detail"), "the page");
+            assert!(detail.y >= nav.y + nav.height - 0.5, "{nav:?} above {detail:?}");
+            let first = sized(doc.rect(".settings-tab[data-section=\"general\"]"), "a tab");
+            let second = sized(doc.rect(".settings-tab[data-section=\"playback\"]"), "a tab");
+            assert!((first.y - second.y).abs() < 1.0 && second.x > first.x, "two columns: {first:?} {second:?}");
+            let select = sized(doc.rect(".settings-detail .native-select"), "the start page dropdown");
+            assert!(select.x + select.width <= detail.x + detail.width + 0.5, "{select:?} in {detail:?}");
+        }
+    }
 }

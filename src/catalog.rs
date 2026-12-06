@@ -21,6 +21,7 @@ pub enum ApiError {
     Invalid,
     Region,
     FavoritesPlaylist,
+    NotInCatalog,
 }
 
 impl ApiError {
@@ -42,6 +43,9 @@ impl ApiError {
             }
             Self::FavoritesPlaylist => {
                 "Плейлист «Избранные песни» не найден. Выберите его в медиатеке."
+            }
+            Self::NotInCatalog => {
+                "Этого нет в каталоге Apple Music, поэтому его нельзя добавить в избранное."
             }
         }
     }
@@ -94,6 +98,105 @@ pub struct Collection {
     #[serde(default)]
     pub preview_url: Option<String>,
     pub url: Option<String>,
+}
+
+/// What an Apple Music favorite refers to: the `ids[…]` type of `/v1/me/favorites`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum FavoriteKind {
+    Song,
+    Album,
+    Artist,
+    Playlist,
+}
+
+impl FavoriteKind {
+    fn of(kind: &str) -> Option<Self> {
+        match kind {
+            "songs" | "library-songs" => Some(Self::Song),
+            "albums" | "library-albums" => Some(Self::Album),
+            "artists" | "library-artists" => Some(Self::Artist),
+            "playlists" | "library-playlists" => Some(Self::Playlist),
+            _ => None,
+        }
+    }
+
+    fn api(self) -> &'static str {
+        match self {
+            Self::Song => "songs",
+            Self::Album => "albums",
+            Self::Artist => "artists",
+            Self::Playlist => "playlists",
+        }
+    }
+}
+
+/// One Apple Music favorite. `id` is a catalog id, or the library id of an item whose
+/// catalog version Apple Music marks as a favorite.
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub struct FavoriteKey {
+    pub kind: FavoriteKind,
+    pub id: String,
+}
+
+impl FavoriteKey {
+    pub fn song(track: &Track) -> Option<Self> {
+        track.playable().then(|| Self { kind: FavoriteKind::Song, id: track.id.clone() })
+    }
+
+    pub fn collection(item: &Collection) -> Option<Self> {
+        let kind = FavoriteKind::of(&item.kind)?;
+        (!item.id.is_empty()).then(|| Self { kind, id: item.id.clone() })
+    }
+}
+
+/// A song or a collection to add to (or remove from) the Apple Music favorites.
+#[derive(Clone, PartialEq)]
+pub enum FavoriteTarget {
+    Song(Track),
+    Collection(Box<Collection>),
+}
+
+impl FavoriteTarget {
+    pub fn key(&self) -> Option<FavoriteKey> {
+        match self {
+            Self::Song(track) => FavoriteKey::song(track),
+            Self::Collection(item) => FavoriteKey::collection(item),
+        }
+    }
+}
+
+/// Songs of the "Favorite Songs" playlist plus the library albums, artists and playlists
+/// whose catalog versions are favorites, each with its catalog id.
+struct Favorites {
+    songs: Vec<Track>,
+    collections: Vec<(FavoriteKind, Collection, String)>,
+}
+
+impl Favorites {
+    fn keys(&self) -> std::collections::HashSet<FavoriteKey> {
+        let songs = self.songs.iter().filter_map(FavoriteKey::song);
+        let collections = self.collections.iter().flat_map(|(kind, item, catalog)| {
+            [item.id.clone(), catalog.clone()].map(|id| FavoriteKey { kind: *kind, id })
+        });
+        songs.chain(collections).collect()
+    }
+
+    fn groups(&self) -> Vec<Group> {
+        let mut groups = vec![Group { title: "Песни".into(), tracks: self.songs.clone(), collections: Vec::new() }];
+        for (kind, title) in [
+            (FavoriteKind::Album, "Альбомы"),
+            (FavoriteKind::Artist, "Артисты"),
+            (FavoriteKind::Playlist, "Плейлисты"),
+        ] {
+            groups.push(Group {
+                title: title.into(),
+                tracks: Vec::new(),
+                collections: self.collections.iter().filter(|(of, ..)| *of == kind)
+                    .map(|(_, item, _)| item.clone()).collect(),
+            });
+        }
+        groups
+    }
 }
 
 #[derive(Clone, Default, Deserialize, Serialize)]
@@ -168,7 +271,7 @@ pub enum ViewQuery {
 impl ViewQuery {
     fn cache_name(&self) -> String {
         let key = match self {
-            Self::Search(term, library) => serde_json::json!(["search", 2, term, library]),
+            Self::Search(term, library) => serde_json::json!(["search", 3, term, library]),
             Self::Browse(store) => serde_json::json!(["browse", 2, store]),
             Self::Library => serde_json::json!(["library"]),
             Self::LibrarySongs => serde_json::json!(["songs"]),
@@ -336,6 +439,7 @@ impl Artwork {
 #[serde(rename_all = "camelCase")]
 struct PlayParameters {
     catalog_id: Option<String>,
+    global_id: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -493,6 +597,41 @@ impl Group {
     }
 }
 
+/// Title of the search group with the one result Apple Music puts first.
+pub const TOP_RESULT: &str = "Лучший результат";
+
+fn search_kinds(library: bool) -> &'static [(&'static str, &'static str)] {
+    if library {
+        &[
+            ("library-songs", "Песни"),
+            ("library-artists", "Артисты"),
+            ("library-albums", "Альбомы"),
+            ("library-playlists", "Плейлисты"),
+        ]
+    } else {
+        &[
+            ("songs", "Песни"),
+            ("artists", "Артисты"),
+            ("albums", "Альбомы"),
+            ("playlists", "Плейлисты"),
+            ("music-videos", "Видеоклипы"),
+        ]
+    }
+}
+
+fn search_groups(mut results: HashMap<String, Envelope>, library: bool, store: &str) -> Vec<Group> {
+    let top = results
+        .remove("topResults")
+        .into_iter()
+        .flat_map(|top| top.data)
+        .map(|item| Group::resources(TOP_RESULT.into(), vec![item], store))
+        .find(|group| !group.tracks.is_empty() || !group.collections.is_empty());
+    let kinds = search_kinds(library).iter().filter_map(|(kind, title)| {
+        results.remove(*kind).map(|group| Group::resources((*title).into(), group.data, store))
+    });
+    top.into_iter().chain(kinds).collect()
+}
+
 pub struct Catalog {
     client: Client,
     developer: HeaderValue,
@@ -503,6 +642,7 @@ pub struct Catalog {
     pages: Mutex<HashMap<ViewQuery, (Instant, Arc<Page>)>>,
     library_cache: std::path::PathBuf,
     cache_folder: Option<std::path::PathBuf>,
+    favorites: Mutex<Option<(Instant, String, Arc<Favorites>)>>,
 }
 
 #[derive(Deserialize)]
@@ -565,6 +705,7 @@ impl Catalog {
             pages: Mutex::default(),
             library_cache,
             cache_folder,
+            favorites: Mutex::default(),
         };
         let stores: Envelope = catalog.get(&["me", "storefront"], &[]).await?;
         let storefront = stores.data.into_iter().find(|store| valid_store(&store.id))
@@ -706,14 +847,7 @@ impl Catalog {
                 }
                 vec![group]
             }
-            ViewQuery::Favorites(playlist) => {
-                let data = self.favorite_songs(&playlist).await?;
-                vec![Group::resources(
-                    "Избранные песни Apple Music".into(),
-                    data,
-                    &self.store,
-                )]
-            }
+            ViewQuery::Favorites(playlist) => self.favorites(&playlist).await?.groups(),
             ViewQuery::Collection(item) => {
                 let (detail, groups) = self.collection(&item).await?;
                 collection = Some(detail);
@@ -840,43 +974,15 @@ impl Catalog {
     }
 
     async fn search(&self, term: &str, library: bool) -> Result<Vec<Group>, ApiError> {
-        let search = ["catalog", self.store.as_str(), "search"];
-        let library_search = ["me", "library", "search"];
-        let (path, types, groups) = if library {
-            (
-                &library_search,
-                "library-songs,library-artists,library-albums,library-playlists",
-                [
-                    ("library-artists", "Исполнители"),
-                    ("library-songs", "Песни"),
-                    ("library-albums", "Альбомы"),
-                    ("library-playlists", "Плейлисты"),
-                ],
-            )
+        let catalog = ["catalog", self.store.as_str(), "search"];
+        let kinds = search_kinds(library).iter().map(|(kind, _)| *kind).collect::<Vec<_>>().join(",");
+        let query = [("term", term), ("types", kinds.as_str()), ("limit", "25"), ("with", "topResults")];
+        let response: Mapped<Envelope> = if library {
+            self.get(&["me", "library", "search"], &query[..3]).await?
         } else {
-            (
-                &search,
-                "songs,artists,albums,playlists",
-                [
-                    ("artists", "Исполнители"),
-                    ("songs", "Песни"),
-                    ("albums", "Альбомы"),
-                    ("playlists", "Плейлисты"),
-                ],
-            )
+            self.get(&catalog, &query).await?
         };
-        let mut response: Mapped<Envelope> = self
-            .get(path, &[("term", term), ("types", types), ("limit", "25")])
-            .await?;
-        Ok(groups
-            .into_iter()
-            .filter_map(|(kind, title)| {
-                response
-                    .results
-                    .remove(kind)
-                    .map(|group| Group::resources(title.into(), group.data, &self.store))
-            })
-            .collect())
+        Ok(search_groups(response.results, library, &self.store))
     }
 
     async fn browse(&self, region: &str) -> Result<Vec<Group>, ApiError> {
@@ -1391,51 +1497,184 @@ impl Catalog {
             .ok_or(ApiError::Region)
     }
 
-    pub async fn favorite(&self, track: Track, playlist: &str) -> Result<bool, ApiError> {
-        let track = self.resolve(track).await?;
+    /// Adds an item to the account's Apple Music favorites (`POST /v1/me/favorites`) or
+    /// removes it (`DELETE /v1/me/favorites`, then the "love" rating as a fallback) and
+    /// returns the catalog item Apple Music changed.
+    pub async fn set_favorite(&self, target: FavoriteTarget, favorite: bool) -> Result<FavoriteKey, ApiError> {
+        let key = match target {
+            FavoriteTarget::Song(track) => {
+                let track = self.resolve(track).await?;
+                FavoriteKey { kind: FavoriteKind::Song, id: track.id }
+            }
+            FavoriteTarget::Collection(item) => self.catalog_key(&item).await?,
+        };
+        let ids = format!("ids[{}]", key.kind.api());
+        let query = [(ids.as_str(), key.id.as_str())];
+        let method = if favorite { Method::POST } else { Method::DELETE };
+        let favorites = endpoint(&["me", "favorites"])?;
+        // The public API host first, then the host the Apple Music web player uses for
+        // favorites, then the older "love" rating, which Apple Music shows as a favorite.
+        let mut result = self.favorite_request(method.clone(), favorites.clone(), &query, None).await;
+        if matches!(result, Err(ApiError::Unavailable | ApiError::Authorization)) {
+            let mut amp = favorites;
+            amp.set_host(Some(MEDIA_CATALOG_HOST)).map_err(|_| ApiError::Invalid)?;
+            result = self.favorite_request(method, amp, &query, None).await;
+        }
+        if matches!(result, Err(ApiError::Unavailable | ApiError::Authorization)) {
+            let rating = endpoint(&["me", "ratings", key.kind.api(), &key.id])?;
+            result = if favorite {
+                let love = serde_json::json!({ "type": "rating", "attributes": { "value": 1 } });
+                self.favorite_request(Method::PUT, rating, &[], Some(love)).await
+            } else {
+                self.favorite_request(Method::DELETE, rating, &[], None).await
+            };
+        }
+        self.forget_favorites();
+        result.map(|()| key)
+    }
+
+    /// One favorites call. A refusal is written to crash.log with its status and the start
+    /// of Apple Music's answer (the URL holds only catalog ids), so it can be diagnosed.
+    async fn favorite_request(
+        &self,
+        method: Method,
+        url: Url,
+        query: &[(&str, &str)],
+        body: Option<serde_json::Value>,
+    ) -> Result<(), ApiError> {
+        let mut request = self
+            .client
+            .request(method.clone(), url.clone())
+            .query(query)
+            .header("Authorization", self.developer.clone())
+            .header("Music-User-Token", self.user.clone());
+        if let Some(body) = body {
+            request = request.json(&body);
+        }
+        let response = request.send().await.map_err(network_error)?;
+        let status = response.status();
+        if status.is_success() {
+            return Ok(());
+        }
+        let answer = response.text().await.unwrap_or_default();
+        let answer: String = answer.chars().take(300).collect();
+        let ids = query.iter().map(|(key, value)| format!("{key}={value}")).collect::<Vec<_>>().join("&");
+        crate::crash::note(&format!(
+            "favorite {method} {}{} {ids}: {status} {answer}",
+            url.host_str().unwrap_or_default(),
+            url.path(),
+        ));
+        match status {
+            StatusCode::UNAUTHORIZED | StatusCode::FORBIDDEN => Err(ApiError::Authorization),
+            _ => Err(ApiError::Unavailable),
+        }
+    }
+
+    /// The catalog item behind a catalog or library collection.
+    async fn catalog_key(&self, item: &Collection) -> Result<FavoriteKey, ApiError> {
+        let key = FavoriteKey::collection(item).ok_or(ApiError::NotInCatalog)?;
+        let Some(library) = item.kind.strip_prefix("library-") else {
+            return Ok(key);
+        };
+        if key.kind == FavoriteKind::Artist
+            && let Some(id) = item.artist_id.as_ref().filter(|id| !id.is_empty() && !id.starts_with("r."))
+        {
+            return Ok(FavoriteKey { kind: key.kind, id: id.clone() });
+        }
+        let linked: Envelope = match self.get(&["me", "library", library, &item.id, "catalog"], &[]).await {
+            Err(ApiError::Unavailable) => return Err(ApiError::NotInCatalog),
+            result => result?,
+        };
+        linked.data.into_iter()
+            .find(|entry| !entry.id.is_empty() && FavoriteKind::of(&entry.kind) == Some(key.kind))
+            .map(|entry| FavoriteKey { kind: key.kind, id: entry.id })
+            .ok_or(ApiError::NotInCatalog)
+    }
+
+    fn forget_favorites(&self) {
+        *self.favorites.lock().unwrap() = None;
         self.pages
             .lock()
             .unwrap()
             .retain(|query, _| !matches!(query, ViewQuery::Favorites(_)));
-        let url = endpoint(&["me", "favorites"])?;
-        let response = self
-            .request(Method::POST, url, &[("ids[songs]", &track.id)])
-            .await?;
-        if response.status() != StatusCode::ACCEPTED {
-            return Err(ApiError::Invalid);
-        }
-        for delay in [250, 850, 1800] {
-            tokio::time::sleep(Duration::from_millis(delay)).await;
-            let response: Envelope = self
-                .get(
-                    &["catalog", &self.store, "songs", &track.id],
-                    &[("extend", "inFavorites")],
-                )
-                .await
-                .unwrap_or_default();
-            if response
-                .data
-                .iter()
-                .any(|song| song.attributes.in_favorites == Some(true))
-            {
-                return Ok(true);
-            }
-            if let Ok(songs) = self.favorite_songs(playlist).await
-                && songs
-                    .iter()
-                    .filter_map(|song| song.track(&self.store))
-                    .any(|song| song.id == track.id)
-            {
-                return Ok(true);
-            }
-        }
-        Ok(false)
     }
 
-    #[cfg(feature = "dioxus-app")]
-    pub(crate) async fn favorite_ids(&self) -> Result<std::collections::HashSet<String>, ApiError> {
-        Ok(self.favorite_songs("").await?.iter().filter_map(|song| song.track(&self.store))
-            .filter(Track::playable).map(|song| song.id).collect())
+    async fn favorites(&self, playlist: &str) -> Result<Arc<Favorites>, ApiError> {
+        if let Some((created, cached, favorites)) = &*self.favorites.lock().unwrap()
+            && cached == playlist
+            && created.elapsed() < Duration::from_secs(45)
+        {
+            return Ok(favorites.clone());
+        }
+        let (songs, albums, artists, playlists) = tokio::join!(
+            self.favorite_songs(playlist),
+            self.favorite_collections(FavoriteKind::Album),
+            self.favorite_collections(FavoriteKind::Artist),
+            self.favorite_collections(FavoriteKind::Playlist),
+        );
+        let songs = match songs {
+            Ok(songs) => songs,
+            // Apple Music creates the playlist with the first favorite song.
+            Err(ApiError::FavoritesPlaylist) if playlist.is_empty() => Vec::new(),
+            Err(error) => return Err(error),
+        };
+        let favorites = Arc::new(Favorites {
+            songs: songs.iter().filter_map(|song| song.track(&self.store)).collect(),
+            collections: albums.into_iter().chain(artists).chain(playlists).collect(),
+        });
+        *self.favorites.lock().unwrap() = Some((Instant::now(), playlist.to_owned(), favorites.clone()));
+        Ok(favorites)
+    }
+
+    /// Library items of one kind whose catalog versions Apple Music reports `inFavorites`.
+    /// Best effort: a failed lookup leaves the kind out instead of failing the page.
+    async fn favorite_collections(&self, kind: FavoriteKind) -> Vec<(FavoriteKind, Collection, String)> {
+        let library = match kind {
+            FavoriteKind::Song => return Vec::new(),
+            other => other.api(),
+        };
+        let Ok(items) = self.paged(&["me", "library", library], &[("limit", "100"), ("include", "catalog")]).await else {
+            return Vec::new();
+        };
+        let linked: Vec<_> = items.iter().filter_map(|item| {
+            let catalog = item.relationships.get("catalog")
+                .and_then(|linked| linked.data.iter().find(|entry| !entry.id.is_empty()))
+                .map(|entry| entry.id.clone())
+                .or_else(|| item.attributes.play_params.as_ref().and_then(|params| params.global_id.clone()))
+                .or_else(|| (kind == FavoriteKind::Album).then(|| {
+                    item.attributes.play_params.as_ref().and_then(|params| params.catalog_id.clone())
+                }).flatten())?;
+            Some((item.collection(&self.store)?, catalog))
+        }).collect();
+        let mut ids: Vec<&str> = linked.iter().map(|(_, id)| id.as_str()).collect();
+        ids.sort_unstable();
+        ids.dedup();
+        let batch = if kind == FavoriteKind::Album { 100 } else { 25 };
+        let mut favorites = std::collections::HashSet::new();
+        let fetch = async |chunk: Option<&[&str]>| {
+            let ids = chunk?.join(",");
+            self.get::<Envelope>(&["catalog", &self.store, kind.api()], &[("ids", &ids), ("extend", "inFavorites")])
+                .await
+                .ok()
+        };
+        for requests in ids.chunks(batch).collect::<Vec<_>>().chunks(4) {
+            let mut next = requests.iter().copied();
+            let responses = tokio::join!(fetch(next.next()), fetch(next.next()), fetch(next.next()), fetch(next.next()));
+            for response in [responses.0, responses.1, responses.2, responses.3].into_iter().flatten() {
+                favorites.extend(response.data.into_iter()
+                    .filter(|entry| entry.attributes.in_favorites == Some(true))
+                    .map(|entry| entry.id));
+            }
+        }
+        linked.into_iter()
+            .filter(|(_, id)| favorites.contains(id))
+            .map(|(item, id)| (kind, item, id))
+            .collect()
+    }
+
+    /// Every Apple Music favorite the app can show, by catalog and by library id.
+    pub(crate) async fn favorite_ids(&self, playlist: &str) -> Result<std::collections::HashSet<FavoriteKey>, ApiError> {
+        Ok(self.favorites(playlist).await?.keys())
     }
 
     async fn paged(
@@ -1473,6 +1712,16 @@ impl Catalog {
         query: &[(&str, &str)],
     ) -> Result<T, ApiError> {
         decode(self.request(Method::GET, endpoint(path)?, query).await?).await
+    }
+
+    /// An Apple Music API GET decoded into the caller's own types (desktop/release_date.rs).
+    #[cfg(feature = "dioxus-app")]
+    pub(crate) async fn fetch<T: serde::de::DeserializeOwned>(
+        &self,
+        path: &[&str],
+        query: &[(&str, &str)],
+    ) -> Result<T, ApiError> {
+        self.get(path, query).await
     }
 
     async fn request(
@@ -1685,6 +1934,26 @@ pub fn artwork_url(raw: &str, size: u32) -> Option<Url> {
     }
 }
 
+/// Runs `json` through what turns Apple Music answers into pages, for the stress tests.
+#[cfg(all(test, feature = "blitz-ui"))]
+pub(crate) fn parse_any(json: &str) {
+    for library in [false, true] {
+        if let Ok(response) = serde_json::from_str::<Mapped<Envelope>>(json) {
+            let _ = search_groups(response.results, library, "us");
+        }
+    }
+    if let Ok(resource) = serde_json::from_str::<Resource>(json) {
+        let _ = (resource.track("us"), resource.collection("us"), resource.track(""));
+    }
+    if let Ok(envelope) = serde_json::from_str::<Envelope>(json) {
+        for resource in &envelope.data {
+            let _ = (resource.track("ru"), resource.collection("ru"));
+        }
+    }
+    let _ = (clean_editorial_text(json), artwork_template(json), artwork_url(json, 0), artwork_url(json, u32::MAX));
+    let _ = (public_music_url(json), video_preview_url(json));
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1719,6 +1988,27 @@ mod tests {
         assert!(artwork_url("https://is1-ssl.mzstatic.com/a.jpg?l=en&token=example", 64).is_none());
         assert!(artwork_url("https://is1-ssl.mzstatic.com/a.jpg?token=example", 64).is_none());
         assert!(artwork_url("https://mzstatic.com.other.test/a.png", 64).is_none());
+    }
+
+    #[test]
+    fn search_puts_the_first_supported_top_result_before_songs_and_artists() {
+        let response: Mapped<Envelope> = serde_json::from_str(
+            r#"{"results":{
+                "artists":{"data":[{"id":"2","type":"artists","attributes":{"name":"Дора"}}]},
+                "songs":{"data":[{"id":"3","type":"songs","attributes":{"name":"Втюрилась"}}]},
+                "music-videos":{"data":[{"id":"4","type":"music-videos","attributes":{"name":"Клип"}}]},
+                "topResults":{"data":[
+                    {"id":"1","type":"stations","attributes":{"name":"Radio"}},
+                    {"id":"2","type":"artists","attributes":{"name":"Дора"}}
+                ]}
+            }}"#,
+        )
+        .unwrap();
+        let groups = search_groups(response.results, false, "ru");
+        let titles = groups.iter().map(|group| group.title.as_str()).collect::<Vec<_>>();
+        assert_eq!(titles, [TOP_RESULT, "Песни", "Артисты", "Видеоклипы"]);
+        assert_eq!(groups[0].collections[0].name, "Дора");
+        assert_eq!(groups[1].tracks[0].id, "3");
     }
 
     #[test]

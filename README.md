@@ -15,15 +15,16 @@ Edge WebView2 Runtime is required for the fallback desktop interface and the opt
 | Area | What Juniper provides |
 | --- | --- |
 | Home and Browse | Personalized recommendations, recently played music, editorial collections, storefront charts, and animated covers when the catalog provides them. |
-| Search and artist pages | Search songs, artists, albums, and playlists. Artist profiles include popular songs, releases, similar artists, music videos, and upcoming releases when data is available. |
+| Search and artist pages | Open the floating search window to find music in Apple Music or your library. Artist profiles include popular songs, releases, similar artists, music videos, and upcoming releases when data is available. |
 | Albums and playlists | Track lists, album credits with links to each performer, more releases by the lead artist, and related recommendations. |
 | Library | Browse artists, songs, albums, and playlists. Sort songs by name, artist, album, duration, date added, genre, or play count. Selecting a library song queues the following songs in the current order. |
-| Favorites | Add songs to Apple Music favorites for account sync, or keep separate local song and artist favorites. Play counts use catalog data where available and Juniper's local count otherwise. |
+| Favorites | Songs, albums, artists, and playlists are added to your Apple Music favorites, so they sync with your account. Play counts use catalog data where available and Juniper's local count otherwise. |
 | Playback | Play, pause, seek, volume, previous and next, shuffle, repeat, persistent queue, and listening history. Audio supports Lossless, Hi-Res Lossless, and AAC where the core provides it. |
 | Lyrics | Apple Music TTML and LRCLIB work without a key. An optional Spicy Lyrics Developer API key adds community synchronization and credits. Click a timed line to seek or adjust global and individual timing. |
 | Lyrics presets | Beautiful Lyrics and an unofficial Spicy-style adaptation with Spring and Bloom an­imations, a full-window view, transliteration, and supplied translations. Source data controls timing and language availability. |
 | Music videos | YouTube Data API search with an optional user key. The `youtube-video` feature opens the official IFrame player in an isolated window on demand. When available, YouTube links also open in the browser. |
 | Themes and extensions | System, dark, and light themes, Nord Dark, Catppuccin Mocha, Sleek Cherry, Sleek Deep, and SharkBlue. Optional Black Cosmic Sky, Liquid Glass, release date, queue duration, and Smart Wave continuation. |
+| Third-party plugins | Extensions and themes from other developers install as folders under `%LOCALAPPDATA%\JuniperMusic\plugins` and appear in **Settings → Extensions**. They see only what their declared permissions allow and never your Apple Music account. See the [plugin developer guide](docs/plugins.md). |
 | Window controls | Resizable sidebar with a compact mode, an always-on-top mini-player, and keyboard and mouse navigation. |
 | Discord | Optional Rich Presence through the local Discord desktop client. Enter a Discord Application ID under **Settings → Connections** to show the current track and listening progress. |
 | Background loading | Cached catalog pages can open while Juniper refreshes them. Artwork uses a bounded disk cache. Native Core can warm the playback SDK and prepare the first or next track in memory. |
@@ -35,7 +36,7 @@ Edge WebView2 Runtime is required for the fallback desktop interface and the opt
 | Play or pause | `Space` |
 | Previous or next track | `Ctrl+Left` or `Ctrl+Right` |
 | Adjust volume | `Ctrl+Up` or `Ctrl+Down` |
-| Search | `Ctrl+F` |
+| Search | `Ctrl+K` or `Ctrl+F` |
 | Open the current track's album | `Ctrl+L` |
 | Open settings | `Ctrl+,` |
 | Toggle mini-player | `Ctrl+Shift+M` |

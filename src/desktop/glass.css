@@ -38,19 +38,27 @@
 
 /* The song pill: a lens on the bar. */
 .app[data-glass="true"]:not(.mini) .now {
-    border-radius: 13px;
     background:
         linear-gradient(180deg, #ffffff24, #ffffff08 45%, #ffffff12),
         color-mix(in srgb, var(--cover-tone, var(--raised)) 30%, color-mix(in srgb, var(--raised) 62%, transparent));
     box-shadow: inset 0 1px 1px #ffffff47, inset 0 -1px 1px #ffffff1f, 0 0 0 1px #0000002e, 0 4px 14px #00000038;
+    /* The release-date tab: the lens's bottom edge as it shows on the bar. */
+    --now-tab: linear-gradient(#ffffff12, #ffffff12),
+        color-mix(in srgb, var(--cover-tone, var(--raised)) 30%, color-mix(in srgb, var(--raised) 62%, var(--bar)));
 }
 .app[data-glass="true"][data-theme="light"]:not(.mini) .now {
     background:
         linear-gradient(180deg, #ffffffb3, #ffffff4d 45%, #ffffff80),
         color-mix(in srgb, var(--cover-tone, #fff) 16%, transparent);
     box-shadow: inset 0 1px 1px #fff, 0 0 0 1px #15283917, 0 4px 14px #1528391f;
+    --now-tab: linear-gradient(#ffffff80, #ffffff80), color-mix(in srgb, var(--cover-tone, #fff) 16%, var(--bar));
+    --now-rim: #15283917;
 }
-.app[data-glass="true"]:not(.mini) .now-art { border-radius: 13px 0 0 13px; }
+/* Blitz paints inset shadows over the box. Use a rim and keep the tint readable. */
+.app[data-glass="true"][data-renderer="native"]:not(.mini) .now {
+    box-shadow: 0 0 0 1px var(--glass-edge), 0 4px 14px #00000038;
+    --now-rim: var(--glass-edge);
+}
 
 /* Floating panels. */
 .app[data-glass="true"] :is(.context-menu, .popover-body, .native-popover) {

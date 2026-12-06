@@ -53,6 +53,13 @@ use style_dom::ElementState;
 use style::values::computed::text::TextAlign as StyloTextAlign;
 
 impl crate::document::BaseDocument {
+    pub(crate) fn forget_node_animations(&mut self, node_id: usize) {
+        self.animations
+            .sets
+            .write()
+            .retain(|key, _| key.node.id() != node_id);
+    }
+
     pub fn resolve_stylist(&mut self, now: f64) {
         style::thread_state::enter(ThreadState::LAYOUT);
 
@@ -73,9 +80,11 @@ impl crate::document::BaseDocument {
 
         // Mark actively animating nodes as dirty
         let mut sets = self.animations.sets.write();
-        for (key, set) in sets.iter_mut() {
-            let node_id = key.node.id();
-            self.nodes[node_id].set_restyle_hint(RestyleHint::RESTYLE_SELF);
+        sets.retain(|key, set| {
+            let Some(node) = self.nodes.get(key.node.id()) else {
+                return false;
+            };
+            node.set_restyle_hint(RestyleHint::RESTYLE_SELF);
 
             for animation in set.animations.iter_mut() {
                 if animation.state == AnimationState::Pending && animation.started_at <= now {
@@ -96,7 +105,8 @@ impl crate::document::BaseDocument {
                     transition.state = AnimationState::Finished;
                 }
             }
-        }
+            true
+        });
         drop(sets);
 
         // Build the style context used by the style traversal

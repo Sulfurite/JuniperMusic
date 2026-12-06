@@ -67,6 +67,15 @@ async fn respond(
                 include_bytes!("../../assets/Inter.ttf").as_slice(),
             ))
             .ok(),
+        "/preview" => {
+            let (_, name) = params.find(|(key, _)| key == "name")?;
+            Response::builder()
+                .header(header::CONTENT_TYPE, "image/png")
+                .header(header::ACCESS_CONTROL_ALLOW_ORIGIN, "*")
+                .header(header::CACHE_CONTROL, "public, max-age=86400")
+                .body(Cow::Borrowed(super::marketplace::preview(&name)?))
+                .ok()
+        }
         "/art" => {
             let (_, raw) = params.find(|(key, _)| key == "url")?;
             let pixels = query
@@ -75,7 +84,7 @@ async fn respond(
                 .1
                 .parse()
                 .ok()?;
-            if !matches!(pixels, 96 | 128 | 400 | 720 | 1200) {
+            if !ART_SIZES.contains(&pixels) {
                 return None;
             }
             let _slot = artwork_slots.acquire().await.ok()?;
@@ -173,6 +182,10 @@ mod tests {
     }
 }
 
+/// The artwork sizes the media scheme serves; `Cover` asks for no other (`pixels`), or the
+/// picture stays empty. The artist portrait asks for 1600 (Apple's largest, 1536, is sent).
+pub(super) const ART_SIZES: [u32; 6] = [96, 128, 400, 720, 1200, 1600];
+
 pub(super) fn source(path: &str, raw: &str, size: u32) -> String {
     let base = if cfg!(windows) {
         "http://juniper-media.localhost"
@@ -239,6 +252,6 @@ fn MotionCover(url: String) -> Element {
     )))]
     {
         let _ = url;
-        None
+        rsx! {}
     }
 }

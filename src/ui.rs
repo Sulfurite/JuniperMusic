@@ -1,7 +1,10 @@
 use crate::{
     art::{Art, Key},
-    catalog::{ApiError, ArtistSection, Collection, Page, Storefront, ViewQuery},
-    discord::{Presence, valid_application_id},
+    catalog::{
+        ApiError, ArtistSection, Collection, FavoriteKey, FavoriteTarget, Page, Storefront,
+        ViewQuery,
+    },
+    discord,
     engine::{Command, Connection, Engine, Event},
     login::Login,
     lyrics::{Lyrics, LyricsContent, LyricsError, SpicyMode},
@@ -13,7 +16,7 @@ use eframe::egui::{
     self, Color32, Context, Frame, Layout, Margin, RichText, TextureHandle, Ui, vec2,
 };
 use std::{
-    collections::HashMap,
+    collections::{HashMap, HashSet},
     path::PathBuf,
     sync::Arc,
     time::{Duration, Instant},
@@ -68,7 +71,6 @@ enum TrackAction {
     Next,
     Queue,
     Favorite,
-    Local,
     Artist,
     Album,
     Copy,
@@ -119,9 +121,10 @@ pub struct Juniper {
     page: Option<Result<Arc<Page>, ApiError>>,
     stores: Vec<Storefront>,
     stores_error: Option<ApiError>,
-    local_mode: bool,
     library_tab: LibraryTab,
     favorite_pending: bool,
+    /// Apple Music favorites as last reported, with this session's confirmed changes.
+    favorites: HashSet<FavoriteKey>,
     notice: Option<(&'static str, Instant)>,
     generation: u64,
     end_gate: EndGate,
@@ -195,9 +198,9 @@ impl Juniper {
             page: None,
             stores: vec![],
             stores_error: None,
-            local_mode: false,
             library_tab: LibraryTab::Songs,
             favorite_pending: false,
+            favorites: HashSet::new(),
             notice: None,
             generation: 0,
             end_gate: EndGate::default(),
@@ -256,9 +259,11 @@ impl Juniper {
                         self.state = State::default();
                         self.seek = None;
                         self.favorite_pending = false;
+                        self.favorites.clear();
                     }
                     if self.has_catalog() && !loaded {
                         self.send(Command::Storefronts);
+                        self.send(Command::FavoriteIds(self.settings.favorites_playlist.clone()));
                         self.refresh();
                         if let Some(track) = self
                             .settings
@@ -332,17 +337,30 @@ impl Juniper {
                     }
                 }
 
-                Event::Favorite(result) => {
+                Event::Favorite(key, wanted, result) => {
                     self.favorite_pending = false;
-                    self.notice(match result {
-                        Ok(true) => "Apple Music подтвердил добавление в избранное.",
-                        Ok(false) => "Apple Music принял запрос. Добавление пока не подтверждено.",
-                        Err(error) => error.message(),
-                    });
-                    if self.view == View::Favorites && !self.local_mode {
+                    match result {
+                        Ok(changed) => {
+                            for key in [key, changed] {
+                                if wanted {
+                                    self.favorites.insert(key);
+                                } else {
+                                    self.favorites.remove(&key);
+                                }
+                            }
+                            self.notice(if wanted {
+                                "Добавлено в избранное Apple Music."
+                            } else {
+                                "Удалено из избранного Apple Music."
+                            });
+                        }
+                        Err(error) => self.notice(error.message()),
+                    }
+                    if self.view == View::Favorites {
                         self.refresh();
                     }
                 }
+                Event::FavoriteIds(ids) => self.favorites = ids,
                 Event::Lyrics(id, result) if id == self.lyrics_id => {
                     if let (Ok(lyrics), Some(track)) = (&result, &self.settings.queue.current) {
                         if self.lyrics_cache.len() >= 24
@@ -393,7 +411,7 @@ impl Juniper {
                 Some(ViewQuery::LibraryArtists)
             }
             View::Library => Some(ViewQuery::Library),
-            View::Favorites if !self.local_mode => Some(ViewQuery::Favorites(
+            View::Favorites => Some(ViewQuery::Favorites(
                 self.settings.favorites_playlist.clone(),
             )),
             View::Collection => self
@@ -464,6 +482,11 @@ impl Juniper {
             preview_url: None,
             url: None,
         });
+    }
+
+    fn is_favorite(&self, track: &Track) -> bool {
+        FavoriteKey::song(track).is_some_and(|key| self.favorites.contains(&key))
+            || (self.favorites.is_empty() && track.in_favorites == Some(true))
     }
 
     fn location(&self) -> Location {
@@ -642,26 +665,12 @@ impl Juniper {
                 self.notice("Трек добавлен в очередь.");
             }
             TrackAction::Favorite => {
-                self.favorite_pending = true;
-                self.send(Command::Favorite(
-                    track.clone(),
-                    self.settings.favorites_playlist.clone(),
-                ));
-            }
-            TrackAction::Local => {
-                if let Some(index) = self
-                    .settings
-                    .local_favorites
-                    .iter()
-                    .position(|t| t.same_song(track))
-                {
-                    self.settings.local_favorites.remove(index);
-                    self.notice("Трек удалён из локального избранного.");
-                } else {
-                    self.settings.local_favorites.push(track.clone());
-                    self.notice("Трек сохранён в локальном избранном.");
+                if self.favorite_pending || !self.has_catalog() || !track.playable() {
+                    return;
                 }
-                self.changed();
+                self.favorite_pending = true;
+                let wanted = !self.is_favorite(track);
+                self.send(Command::Favorite(FavoriteTarget::Song(track.clone()), wanted));
             }
             TrackAction::Artist => self.open_artist_for(track),
             TrackAction::Album => self.open_track_collection(track, "album-of-song", &track.album),
@@ -1118,18 +1127,6 @@ impl Juniper {
                 }
             });
         }
-        if self.view == View::Favorites {
-            ui.horizontal(|ui| {
-                let changed = ui
-                    .selectable_value(&mut self.local_mode, false, "Apple Music")
-                    .changed()
-                    | ui.selectable_value(&mut self.local_mode, true, "На этом ПК")
-                        .changed();
-                if changed {
-                    self.refresh();
-                }
-            });
-        }
         ui.add_space(11.0);
         ui.add_space(4.0);
         if let Some((message, _)) = self.notice {
@@ -1211,18 +1208,6 @@ impl Juniper {
         match self.view {
             View::Queue => {
                 self.queue(ui, p);
-                return;
-            }
-            View::Favorites if self.local_mode => {
-                let list = self.settings.local_favorites.clone();
-                if list.is_empty() {
-                    self.empty(
-                        ui,
-                        p,
-                        "Сохраните песню в локальное избранное через меню трека.",
-                    );
-                }
-                self.tracks(ui, p, &list, false);
                 return;
             }
             View::Search if self.query.trim().is_empty() => {
@@ -1878,11 +1863,7 @@ impl Juniper {
     fn track_menu(&mut self, ui: &mut Ui, track: &Track, queue_index: Option<usize>) {
         let width = ui.ctx().screen_rect().width().min(316.0) - 24.0;
         ui.set_width(width);
-        let local = self
-            .settings
-            .local_favorites
-            .iter()
-            .any(|candidate| candidate.same_song(track));
+        let favorite = self.is_favorite(track);
         let playable = track.playable();
         let can_play = playable && self.playable();
         let title = format!("Воспроизвести «{}»", track.title);
@@ -1895,18 +1876,13 @@ impl Juniper {
             ("Воспроизвести далее", playable, TrackAction::Next),
             ("Добавить в очередь", playable, TrackAction::Queue),
             (
-                "Добавить в Избранное",
+                if favorite {
+                    "Убрать из избранного Apple Music"
+                } else {
+                    "В избранное Apple Music"
+                },
                 playable && self.has_catalog() && !self.favorite_pending,
                 TrackAction::Favorite,
-            ),
-            (
-                if local {
-                    "Убрать из локального избранного"
-                } else {
-                    "В локальное избранное"
-                },
-                playable,
-                TrackAction::Local,
             ),
             (
                 "Открыть артиста",
@@ -2958,9 +2934,22 @@ impl Juniper {
                                 vec2(22., 18.),
                             );
                             let enabled = self.has_catalog() && !self.favorite_pending;
-                            let response =
-                                header_button(ui, p, button, "В избранное Apple Music", enabled);
-                            let color = if enabled { p.dim } else { p.line };
+                            let favorite = self.is_favorite(track);
+                            let label = if !self.has_catalog() {
+                                "Войдите в Apple Music, чтобы добавлять в избранное"
+                            } else if favorite {
+                                "Убрать из избранного Apple Music"
+                            } else {
+                                "В избранное Apple Music"
+                            };
+                            let response = header_button(ui, p, button, label, enabled);
+                            let color = if favorite {
+                                p.accent
+                            } else if enabled {
+                                p.dim
+                            } else {
+                                p.line
+                            };
                             Icon::Star.paint(ui, response.rect.center(), 14., color);
                             if enabled && response.clicked() {
                                 self.track_action(track, TrackAction::Favorite);

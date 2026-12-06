@@ -71,6 +71,8 @@ impl Drop for DocumentMutator<'_> {
 
 impl DocumentMutator<'_> {
     pub fn new<'doc>(doc: &'doc mut BaseDocument) -> DocumentMutator<'doc> {
+        // Whatever the mutator changes, `resolve` has to look at it (added by JuniperMusic).
+        doc.resolve_pending = true;
         DocumentMutator {
             doc,
             eager_op_queue: Vec::new(),
@@ -375,6 +377,8 @@ impl DocumentMutator<'_> {
 
         // Update child_idx values
         if let Some(parent_id) = node.parent.take() {
+            node.flags.insert(NodeFlags::WAS_DETACHED);
+            self.doc.detached_nodes.insert(node_id);
             let parent = &mut self.doc.nodes[parent_id];
             parent.insert_damage(ALL_DAMAGE);
             parent.children.retain(|id| *id != node_id);
@@ -383,20 +387,10 @@ impl DocumentMutator<'_> {
 
     }
 
-    fn remove_node_ignoring_parent(&mut self, node_id: usize) -> Option<Node> {
-        let mut node = self.doc.nodes.try_remove(node_id);
-        if let Some(node) = &mut node {
-            for &child in &node.children {
-                self.remove_node_ignoring_parent(child);
-            }
-        }
-        node
-    }
-
     pub fn remove_and_drop_node(&mut self, node_id: usize) -> Option<Node> {
         self.process_removed_subtree(node_id);
 
-        let node = self.remove_node_ignoring_parent(node_id);
+        let node = self.doc.remove_owned_subtree(node_id);
 
         // Update child_idx values
         if let Some(parent_id) = node.as_ref().and_then(|node| node.parent) {
@@ -432,17 +426,50 @@ impl DocumentMutator<'_> {
         let children = mem::take(&mut parent.children);
         for child_id in children {
             self.process_removed_subtree(child_id);
-            let _ = self.remove_node_ignoring_parent(child_id);
+            self.doc.remove_owned_subtree(child_id);
         }
         self.maybe_record_node(node_id);
     }
 
     // Tree mutation methods
     pub fn remove_node_if_unparented(&mut self, node_id: usize) {
-        if let Some(node) = self.doc.get_node(node_id) {
-            if node.parent.is_none() {
-                self.remove_and_drop_node(node_id);
+        // The Dioxus id map may still point to a recycled slab slot. New
+        // template roots also have no parent while a mutation is being built.
+        if self.doc.get_node(node_id).is_some_and(|node| {
+            node.parent.is_none() && node.flags.contains(NodeFlags::WAS_DETACHED)
+        }) {
+            self.doc.detached_nodes.insert(node_id);
+        }
+    }
+
+    pub(crate) fn drop_detached_nodes(&mut self) {
+        if self.doc.detached_nodes.is_empty() && self.doc.layout_wrappers.is_empty() {
+            return;
+        }
+        self.doc.clear_detached_pointer_targets();
+        let detached = std::mem::take(&mut self.doc.detached_nodes);
+        for id in detached {
+            if self.doc.get_node(id).is_some_and(|node| {
+                node.parent.is_none() && node.flags.contains(NodeFlags::WAS_DETACHED)
+            }) {
+                self.doc.remove_owned_subtree(id);
             }
+        }
+
+        let unused_wrappers: Vec<_> = self.doc.layout_wrappers
+            .iter()
+            .copied()
+            .filter(|&id| {
+                let parent = self.doc.get_node(id).and_then(|node| node.layout_parent.get());
+                !parent.is_some_and(|parent| {
+                    self.doc.is_attached_node(parent)
+                        && self.doc.nodes[parent].layout_children.borrow().as_ref()
+                            .is_some_and(|children| children.contains(&id))
+                })
+            })
+            .collect();
+        for id in unused_wrappers {
+            self.doc.drop_layout_wrapper(id);
         }
     }
 
@@ -454,9 +481,14 @@ impl DocumentMutator<'_> {
     }
 
     pub fn insert_nodes_before(&mut self, anchor_node_id: usize, new_node_ids: &[usize]) {
-        let parent_id = self.doc.nodes[anchor_node_id].parent.unwrap();
+        let Some(parent_id) = self.doc.get_node(anchor_node_id).and_then(|node| node.parent) else {
+            return;
+        };
         self.add_children_to_parent(parent_id, new_node_ids, &|parent, child_ids| {
-            let node_child_idx = parent.index_of_child(anchor_node_id).unwrap();
+            // The moved nodes are already detached, so the anchor's index is current.
+            let node_child_idx = parent
+                .index_of_child(anchor_node_id)
+                .unwrap_or(parent.children.len());
             parent
                 .children
                 .splice(node_child_idx..node_child_idx, child_ids.iter().copied());
@@ -480,16 +512,16 @@ impl DocumentMutator<'_> {
             }
         }
 
-        insert_children_fn(new_parent, child_ids);
-
+        // Detach every moved node from its old parent before inserting it. Dioxus moves
+        // existing nodes within the same parent when a keyed list is reordered; removing
+        // them afterwards would also drop the copies just inserted, leaving nodes whose
+        // parent does not list them, and the next insert before one of them panicked.
+        let mut was_in_doc = Vec::with_capacity(child_ids.len());
         for child_id in child_ids.iter().copied() {
             let child = &mut self.doc.nodes[child_id];
-            let old_parent_id = child.parent.replace(parent_id);
-
+            let old_parent_id = child.parent.take();
             let child_was_in_doc = child.flags.is_in_document();
-            if new_parent_is_in_doc != child_was_in_doc {
-                self.process_added_subtree(child_id);
-            }
+            was_in_doc.push(child_was_in_doc);
 
             if let Some(old_parent_id) = old_parent_id {
                 let old_parent = &mut self.doc.nodes[old_parent_id];
@@ -507,16 +539,34 @@ impl DocumentMutator<'_> {
             }
         }
 
+        insert_children_fn(&mut self.doc.nodes[parent_id], child_ids);
+
+        for (child_id, child_was_in_doc) in child_ids.iter().copied().zip(was_in_doc) {
+            let child = &mut self.doc.nodes[child_id];
+            child.parent = Some(parent_id);
+            child.flags.remove(NodeFlags::WAS_DETACHED);
+
+            if new_parent_is_in_doc != child_was_in_doc {
+                self.process_added_subtree(child_id);
+            }
+        }
+
         self.maybe_record_node(parent_id);
     }
 
     // Tree mutation methods (that defer to other methods)
     pub fn insert_nodes_after(&mut self, anchor_node_id: usize, new_node_ids: &[usize]) {
-        match self.next_sibling_id(anchor_node_id) {
+        // Skip siblings that are themselves being moved: they are detached first.
+        let mut next = self.next_sibling_id(anchor_node_id);
+        while let Some(id) = next.filter(|id| new_node_ids.contains(id)) {
+            next = self.next_sibling_id(id);
+        }
+        match next {
             Some(id) => self.insert_nodes_before(id, new_node_ids),
             None => {
-                let parent_id = self.parent_id(anchor_node_id).unwrap();
-                self.append_children(parent_id, new_node_ids)
+                if let Some(parent_id) = self.parent_id(anchor_node_id) {
+                    self.append_children(parent_id, new_node_ids)
+                }
             }
         }
     }
@@ -636,18 +686,25 @@ impl<'doc> DocumentMutator<'doc> {
     }
 
     fn process_removed_subtree(&mut self, node_id: usize) {
+        self.doc.clear_interaction_within(node_id);
         self.doc.iter_subtree_mut(node_id, |node_id, doc| {
+            doc.forget_node_animations(node_id);
             if doc.mousedown_node_id == Some(node_id) {
                 doc.mousedown_node_id = None;
             }
             if doc.focus_node_id == Some(node_id) {
                 doc.clear_focus();
             }
+            if doc.scroll_drag.is_some_and(|(id, _)| id == node_id) {
+                doc.scroll_drag = None;
+            }
             let node = &mut doc.nodes[node_id];
             node.flags.set(NodeFlags::IS_IN_DOCUMENT, false);
 
             // If the node has an "id" attribute remove it from the ID map.
-            if let Some(id_attr) = node.attr(local_name!("id")) {
+            if let Some(id_attr) = node.attr(local_name!("id"))
+                && doc.nodes_to_id.get(id_attr) == Some(&node_id)
+            {
                 doc.nodes_to_id.remove(id_attr);
             }
 

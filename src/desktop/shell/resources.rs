@@ -56,6 +56,27 @@ impl Assets {
 enum Route {
     Font,
     Art(art::Key),
+    /// A picture bundled with the app, such as an extension preview.
+    Embedded(&'static [u8]),
+}
+
+/// The bundled picture a `/preview?name=` address names; other addresses are not bundled.
+#[cfg(test)]
+pub(super) fn embedded(url: &Url) -> Option<Bytes> {
+    match route(url)? {
+        Route::Embedded(bytes) => Some(Bytes::from_static(bytes)),
+        _ => None,
+    }
+}
+
+/// The size an artwork address asks for, when the app would fetch it; headless windows serve
+/// a generated photo there, so a size or template the app refuses stays empty in tests too.
+#[cfg(test)]
+pub(super) fn artwork_pixels(url: &Url) -> Option<u32> {
+    match route(url)? {
+        Route::Art(key) => Some(key.pixels),
+        _ => None,
+    }
 }
 
 fn route(url: &Url) -> Option<Route> {
@@ -72,6 +93,14 @@ fn route(url: &Url) -> Option<Route> {
 
     match url.path() {
         "/font" if url.query().is_none() => Some(Route::Font),
+        "/preview" => {
+            let mut pairs = url.query_pairs();
+            let (name, value) = pairs.next()?;
+            if name != "name" || pairs.next().is_some() {
+                return None;
+            }
+            super::super::marketplace::preview(&value).map(Route::Embedded)
+        }
         "/art" => {
             let mut template = None;
             let mut pixels = None;
@@ -83,7 +112,7 @@ fn route(url: &Url) -> Option<Route> {
                 }
             }
             let (template, pixels) = (template?, pixels?);
-            if template.len() > 2_048 || !matches!(pixels, 96 | 128 | 400 | 720 | 1200) {
+            if template.len() > 2_048 || !super::super::media::ART_SIZES.contains(&pixels) {
                 return None;
             }
             catalog::artwork_url(&template, pixels)?;
@@ -148,6 +177,7 @@ impl NetProvider<Resource> for Assets {
                     "../../../assets/Inter.ttf"
                 ))),
                 Route::Art(key) => fetches.artwork(key).await,
+                Route::Embedded(bytes) => Some(Bytes::from_static(bytes)),
             };
             if let Some(bytes) = bytes {
                 let Ok(_slot) = fetches.slots.acquire().await else {
@@ -197,7 +227,26 @@ mod tests {
             )
             .append_pair("size", "128");
         assert!(matches!(route(&art), Some(Route::Art(key)) if key.pixels == 128));
+        // Every size `Cover` asks for is served: the artist portrait's 1600 was refused once.
+        for size in crate::desktop::media::ART_SIZES {
+            let mut sized = parse("http://juniper-media.localhost/art");
+            sized.query_pairs_mut()
+                .append_pair("url", "https://is1-ssl.mzstatic.com/image/thumb/Music/v4/a/b/c/{w}x{h}bb.jpg")
+                .append_pair("size", &size.to_string());
+            assert!(matches!(route(&sized), Some(Route::Art(key)) if key.pixels == size), "{size}");
+        }
+        let mut odd = parse("http://juniper-media.localhost/art");
+        odd.query_pairs_mut()
+            .append_pair("url", "https://is1-ssl.mzstatic.com/image/thumb/Music/v4/a/b/c/{w}x{h}bb.jpg")
+            .append_pair("size", "4000");
+        assert!(route(&odd).is_none());
         art.query_pairs_mut().append_pair("size", "400");
         assert!(route(&art).is_none());
+        assert!(matches!(
+            route(&parse("http://juniper-media.localhost/preview?name=theme-default")),
+            Some(Route::Embedded(_))
+        ));
+        assert!(route(&parse("http://juniper-media.localhost/preview?name=..%2Fsecret")).is_none());
+        assert!(route(&parse("http://juniper-media.localhost/preview?name=theme-default&name=x")).is_none());
     }
 }

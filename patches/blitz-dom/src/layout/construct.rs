@@ -120,7 +120,7 @@ pub(crate) fn collect_layout_children(
 
         #[cfg(feature = "svg")]
         if matches!(tag_name, "svg") {
-            let mut outer_html = doc.get_node(container_node_id).unwrap().outer_html();
+            let mut outer_html = doc.get_node(container_node_id).unwrap().svg_outer_html();
 
             // HACK: usvg fails to parse SVGs that don't have the SVG xmlns set. So inject it
             // if the generated source doesn't have it.
@@ -376,6 +376,7 @@ fn flush_pseudo_elements(doc: &mut BaseDocument, node_id: usize) {
                 match &items[0] {
                     ContentItem::String(owned_str) => {
                         let text_node_id = doc.create_text_node(owned_str);
+                        doc.nodes[text_node_id].parent = Some(new_node_id);
                         doc.nodes[new_node_id].children.push(text_node_id);
                     }
                     _ => {
@@ -480,6 +481,7 @@ fn collect_complex_layout_children(
                 };
                 let node_id =
                     doc.create_node(NodeData::AnonymousBlock(ElementData::new(NAME, Vec::new())));
+                doc.layout_wrappers.insert(node_id);
 
                 // Set style data
                 let parent_style = doc.nodes[container_node_id].primary_styles().unwrap();
@@ -518,8 +520,7 @@ fn collect_complex_layout_children(
             if let Some(anon_id) = *anonymous_block_id {
                 if block_is_only_whitespace(doc, anon_id) {
                     layout_children.pop();
-                    doc.nodes.remove(anon_id);
-                    *anonymous_block_id = None;
+                    doc.drop_layout_wrapper(anon_id);
                 }
             }
 
@@ -532,7 +533,7 @@ fn collect_complex_layout_children(
     if let Some(anon_id) = *anonymous_block_id {
         if block_is_only_whitespace(doc, anon_id) {
             layout_children.pop();
-            doc.nodes.remove(anon_id);
+            doc.drop_layout_wrapper(anon_id);
             *anonymous_block_id = None;
         }
     }

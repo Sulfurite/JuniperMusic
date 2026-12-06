@@ -65,9 +65,10 @@ pub(in crate::desktop) fn LyricsPresentationOptions(has_romanization: bool) -> E
         if background == "dynamic" {
             Switch { label: "Анимировать фон", checked: settings.animate_background, change: move |value| ui.settings(|s| s.extensions.spicy_lyrics.animate_background = value) }
         }
-        if matches!(background, "dynamic" | "artist" | "cover") {
+        // As in Spicy Lyrics, only the still images take a blur; the dynamic one is always soft.
+        if matches!(background, "artist" | "cover") {
             SettingRow { label: "Размытие фона",
-                Slider { label: "Размытие фона", value: settings.background_blur, min: 0.0, max: 48.0, step: 1.0,
+                Slider { label: "Размытие фона", value: settings.background_blur, min: 0.0, max: 67.0, step: 1.0,
                     change: move |value| ui.settings(|s| s.extensions.spicy_lyrics.background_blur = value),
                 }
             }

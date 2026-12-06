@@ -41,9 +41,13 @@ pub(crate) fn handle_mousemove(
             return changed;
         }
 
+        let layout = &node.final_layout;
+        let content_height = layout.size.height
+            - layout.padding.top - layout.padding.bottom - layout.border.top - layout.border.bottom;
         let content_box_offset = taffy::Point {
-            x: node.final_layout.padding.left + node.final_layout.border.left,
-            y: node.final_layout.padding.top + node.final_layout.border.top,
+            x: layout.padding.left + layout.border.left,
+            y: layout.padding.top + layout.border.top
+                + text_input_data.line_offset(content_height, doc.viewport.scale_f64() as f32),
         };
 
         let x = (hit.x - content_box_offset.x) as f64 * doc.viewport.scale_f64();
@@ -79,9 +83,13 @@ pub(crate) fn handle_mousedown(doc: &mut BaseDocument, target: usize, x: f32, y:
     }
 
     if let SpecialElementData::TextInput(ref mut text_input_data) = el.special_data {
+        let layout = &node.final_layout;
+        let content_height = layout.size.height
+            - layout.padding.top - layout.padding.bottom - layout.border.top - layout.border.bottom;
         let content_box_offset = taffy::Point {
-            x: node.final_layout.padding.left + node.final_layout.border.left,
-            y: node.final_layout.padding.top + node.final_layout.border.top,
+            x: layout.padding.left + layout.border.left,
+            y: layout.padding.top + layout.border.top
+                + text_input_data.line_offset(content_height, doc.viewport.scale_f64() as f32),
         };
         let x = (hit.x - content_box_offset.x) as f64 * doc.viewport.scale_f64();
         let y = (hit.y - content_box_offset.y) as f64 * doc.viewport.scale_f64();

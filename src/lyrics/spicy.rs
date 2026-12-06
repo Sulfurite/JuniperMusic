@@ -585,7 +585,7 @@ fn synced_content(rows: impl IntoIterator<Item = (StaticLine, Option<Line>)>) ->
     }
 }
 
-fn decode(bytes: &[u8]) -> Result<Lyrics, Error> {
+pub(super) fn decode(bytes: &[u8]) -> Result<Lyrics, Error> {
     let body = serde_json::from_slice::<Envelope<Body>>(bytes)
         .map_err(|_| Error::InvalidResponse)?
         .body;

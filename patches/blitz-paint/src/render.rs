@@ -487,6 +487,13 @@ impl ElementCx<'_> {
     fn draw_text_input_text(&self, scene: &mut impl PaintScene, pos: Point) {
         // Render the text in text inputs
         if let Some(input_data) = self.text_input {
+            let layout = &self.node.final_layout;
+            let content_height = layout.size.height
+                - layout.padding.top - layout.padding.bottom - layout.border.top - layout.border.bottom;
+            let pos = Point {
+                x: pos.x,
+                y: pos.y + f64::from(input_data.line_offset(content_height, self.scale as f32)),
+            };
             let transform =
                 self.base * Affine::translate((pos.x * self.scale, pos.y * self.scale));
             let text = self.style.clone_color().as_srgb_color();
