@@ -321,6 +321,39 @@ impl Actor {
         resolved: &mpsc::UnboundedSender<Resolved>,
         auth_result: &mpsc::UnboundedSender<Result<(), CoreError>>,
     ) {
+        // Every command is listed, so a new one has to be given a domain.
+        match command {
+            Command::Connect(..)
+            | Command::Authenticate
+            | Command::AuthCredentials { .. }
+            | Command::AuthCode(_)
+            | Command::AuthCancel => self.auth_command(command, auth_result).await,
+            Command::Play { .. }
+            | Command::PlayStation { .. }
+            | Command::Prewarm(_)
+            | Command::Warm(..)
+            | Command::Stop(_)
+            | Command::Toggle
+            | Command::Seek { .. }
+            | Command::Volume(_) => self.playback_command(command, resolved).await,
+            Command::Lyrics(..)
+            | Command::CoverTone(_) => self.lyrics_command(command),
+            Command::Page(..)
+            | Command::Search(..)
+            | Command::CollectionTracks(..)
+            | Command::CheckUpdate
+            | Command::Storefronts
+            | Command::Wave(..)
+            | Command::StationTracks(..)
+            | Command::ArtistData(..)
+            | Command::ReleaseInfo(_)
+            | Command::FavoriteIds(_)
+            | Command::Favorite(..) => self.catalog_command(command),
+        }
+    }
+
+    /// Connecting to Native Core and signing in.
+    async fn auth_command(&mut self, command: Command, auth_result: &mpsc::UnboundedSender<Result<(), CoreError>>) {
         match command {
             Command::Connect(paths, volume, prewarm) => {
                 self.prewarm = prewarm;
@@ -346,142 +379,12 @@ impl Actor {
                     let _ = self.notify_control("authCancel", None).await;
                 }
             }
-            Command::Page(id, query) => {
-                let Some(query) = query else { return };
-                let Some(catalog) = self.catalog.clone() else {
-                    self.events.send(Event::Page(id, Err(ApiError::NoSession)));
-                    return;
-                };
-                let events = self.events.clone();
-                let search = matches!(query, ViewQuery::Search(..));
-                let job = tokio::spawn(async move {
-                    if let Some(cached) = catalog.cached_page(&query).await {
-                        events.send(Event::Page(id, Ok(cached)));
-                    }
-                    if search {
-                        tokio::time::sleep(Duration::from_millis(275)).await;
-                    }
-                    let result = catalog.page(query.clone()).await;
-                    events.send(Event::Page(id, result.clone()));
-                    if let Ok(page) = result
-                        && let Some(updated) = catalog.fill_library_artwork(query, &page).await
-                    {
-                        events.send(Event::Page(id, Ok(updated)));
-                    }
-                });
-                if search {
-                    self.search_page = Some(job);
-                } else {
-                    self.page_jobs.retain(|job| !job.is_finished());
-                    if self.page_jobs.len() >= 3
-                        && let Some(oldest) = self.page_jobs.pop_front()
-                    {
-                        oldest.abort();
-                    }
-                    self.page_jobs.push_back(job);
-                }
-            }
-            Command::Search(id, query) => {
-                abort(&mut self.search_page);
-                let Some(query) = query else { return };
-                let Some(catalog) = self.catalog.clone() else {
-                    self.events.send(Event::Search(id, Err(ApiError::NoSession)));
-                    return;
-                };
-                let events = self.events.clone();
-                self.search_page = Some(tokio::spawn(async move {
-                    if let Some(cached) = catalog.cached_page(&query).await {
-                        events.send(Event::Search(id, Ok(cached)));
-                    }
-                    tokio::time::sleep(Duration::from_millis(225)).await;
-                    events.send(Event::Search(id, catalog.page(query).await));
-                }));
-            }
-            Command::CollectionTracks(id, collection) => {
-                abort(&mut self.collection_tracks);
-                let Some(catalog) = self.catalog.clone() else {
-                    self.events
-                        .send(Event::CollectionTracks(id, Err(ApiError::NoSession)));
-                    return;
-                };
-                let events = self.events.clone();
-                self.collection_tracks = Some(tokio::spawn(async move {
-                    let query = ViewQuery::Collection(collection);
-                    let result = match catalog.cached_page(&query).await {
-                        Some(page) => Ok(page),
-                        None => catalog.page(query).await,
-                    };
-                    events.send(Event::CollectionTracks(id, result));
-                }));
-            }
-            Command::CheckUpdate => {
-                let events = self.events.clone();
-                tokio::spawn(async move { events.send(Event::Update(crate::update::check().await)) });
-            }
-            Command::Storefronts => {
-                abort(&mut self.stores);
-                if let Some(catalog) = self.catalog.clone() {
-                    let events = self.events.clone();
-                    self.stores = Some(tokio::spawn(async move {
-                        events.send(Event::Storefronts(catalog.storefronts().await));
-                    }));
-                }
-            }
-            Command::Wave(id, mode, seed, recent) => {
-                abort(&mut self.wave);
-                let catalog = self.catalog.clone();
-                let events = self.events.clone();
-                self.wave = Some(tokio::spawn(async move {
-                    let result = match catalog {
-                        Some(catalog) => catalog.wave_tracks(mode, &seed, &recent).await,
-                        None => Err(ApiError::NoSession),
-                    };
-                    events.send(Event::Wave(id, mode, result));
-                }));
-            }
-            Command::StationTracks(id, station) => {
-                abort(&mut self.station);
-                let catalog = self.catalog.clone();
-                let events = self.events.clone();
-                self.station = Some(tokio::spawn(async move {
-                    let result = match catalog {
-                        Some(catalog) => catalog.station_tracks(&station).await,
-                        None => Err(ApiError::NoSession),
-                    };
-                    events.send(Event::StationTracks(id, station.id, result));
-                }));
-            }
-            Command::ArtistData(id, provider, lookup) => {
-                if let Some(job) = self.artist_data.remove(&provider) {
-                    job.abort();
-                }
-                if let Some(lookup) = lookup {
-                    let events = self.events.clone();
-                    let job = tokio::spawn(async move {
-                        // The lookup keeps its own time limit, which counts against the source.
-                        let info = artist_data::artist(provider, lookup).await.map(Arc::new);
-                        events.send(Event::ArtistData(id, provider, info));
-                    });
-                    self.artist_data.insert(provider, job);
-                }
-            }
-            Command::ReleaseInfo(track) => {
-                let catalog = self.catalog.clone();
-                let events = self.events.clone();
-                tokio::spawn(async move {
-                    let id = track.id.clone();
-                    let info = match catalog {
-                        Some(catalog) => tokio::time::timeout(
-                            Duration::from_secs(12),
-                            crate::desktop::release_date::fetch(catalog, track),
-                        )
-                        .await
-                        .ok(),
-                        None => None,
-                    };
-                    events.send(Event::ReleaseInfo(id, info));
-                });
-            }
+            _ => unreachable!("only sign-in commands come here"),
+        }
+    }
+    /// Playback: songs, stations, the SDK warm-up, transport and volume.
+    async fn playback_command(&mut self, command: Command, resolved: &mpsc::UnboundedSender<Resolved>) {
+        match command {
             Command::Play {
                 generation,
                 track,
@@ -663,6 +566,12 @@ impl Actor {
                     }
                 }
             }
+            _ => unreachable!("only playback commands come here"),
+        }
+    }
+    /// Lyrics and the artwork colour that tints them.
+    fn lyrics_command(&mut self, command: Command) {
+        match command {
             Command::Lyrics(id, track, mode) => {
                 abort(&mut self.lyrics);
                 if let Some(track) = track {
@@ -700,6 +609,148 @@ impl Actor {
                     events.send(Event::CoverTone(key.template, tone));
                 }));
             }
+            _ => unreachable!("only lyrics commands come here"),
+        }
+    }
+    /// Apple Music catalogue pages, search, stations, favourites and outside data.
+    fn catalog_command(&mut self, command: Command) {
+        match command {
+            Command::Page(id, query) => {
+                let Some(query) = query else { return };
+                let Some(catalog) = self.catalog.clone() else {
+                    self.events.send(Event::Page(id, Err(ApiError::NoSession)));
+                    return;
+                };
+                let events = self.events.clone();
+                let search = matches!(query, ViewQuery::Search(..));
+                let job = tokio::spawn(async move {
+                    if let Some(cached) = catalog.cached_page(&query).await {
+                        events.send(Event::Page(id, Ok(cached)));
+                    }
+                    if search {
+                        tokio::time::sleep(Duration::from_millis(275)).await;
+                    }
+                    let result = catalog.page(query.clone()).await;
+                    events.send(Event::Page(id, result.clone()));
+                    if let Ok(page) = result
+                        && let Some(updated) = catalog.fill_library_artwork(query, &page).await
+                    {
+                        events.send(Event::Page(id, Ok(updated)));
+                    }
+                });
+                if search {
+                    self.search_page = Some(job);
+                } else {
+                    self.page_jobs.retain(|job| !job.is_finished());
+                    if self.page_jobs.len() >= 3
+                        && let Some(oldest) = self.page_jobs.pop_front()
+                    {
+                        oldest.abort();
+                    }
+                    self.page_jobs.push_back(job);
+                }
+            }
+            Command::Search(id, query) => {
+                abort(&mut self.search_page);
+                let Some(query) = query else { return };
+                let Some(catalog) = self.catalog.clone() else {
+                    self.events.send(Event::Search(id, Err(ApiError::NoSession)));
+                    return;
+                };
+                let events = self.events.clone();
+                self.search_page = Some(tokio::spawn(async move {
+                    if let Some(cached) = catalog.cached_page(&query).await {
+                        events.send(Event::Search(id, Ok(cached)));
+                    }
+                    tokio::time::sleep(Duration::from_millis(225)).await;
+                    events.send(Event::Search(id, catalog.page(query).await));
+                }));
+            }
+            Command::CollectionTracks(id, collection) => {
+                abort(&mut self.collection_tracks);
+                let Some(catalog) = self.catalog.clone() else {
+                    self.events
+                        .send(Event::CollectionTracks(id, Err(ApiError::NoSession)));
+                    return;
+                };
+                let events = self.events.clone();
+                self.collection_tracks = Some(tokio::spawn(async move {
+                    let query = ViewQuery::Collection(collection);
+                    let result = match catalog.cached_page(&query).await {
+                        Some(page) => Ok(page),
+                        None => catalog.page(query).await,
+                    };
+                    events.send(Event::CollectionTracks(id, result));
+                }));
+            }
+            Command::CheckUpdate => {
+                let events = self.events.clone();
+                tokio::spawn(async move { events.send(Event::Update(crate::update::check().await)) });
+            }
+            Command::Storefronts => {
+                abort(&mut self.stores);
+                if let Some(catalog) = self.catalog.clone() {
+                    let events = self.events.clone();
+                    self.stores = Some(tokio::spawn(async move {
+                        events.send(Event::Storefronts(catalog.storefronts().await));
+                    }));
+                }
+            }
+            Command::Wave(id, mode, seed, recent) => {
+                abort(&mut self.wave);
+                let catalog = self.catalog.clone();
+                let events = self.events.clone();
+                self.wave = Some(tokio::spawn(async move {
+                    let result = match catalog {
+                        Some(catalog) => catalog.wave_tracks(mode, &seed, &recent).await,
+                        None => Err(ApiError::NoSession),
+                    };
+                    events.send(Event::Wave(id, mode, result));
+                }));
+            }
+            Command::StationTracks(id, station) => {
+                abort(&mut self.station);
+                let catalog = self.catalog.clone();
+                let events = self.events.clone();
+                self.station = Some(tokio::spawn(async move {
+                    let result = match catalog {
+                        Some(catalog) => catalog.station_tracks(&station).await,
+                        None => Err(ApiError::NoSession),
+                    };
+                    events.send(Event::StationTracks(id, station.id, result));
+                }));
+            }
+            Command::ArtistData(id, provider, lookup) => {
+                if let Some(job) = self.artist_data.remove(&provider) {
+                    job.abort();
+                }
+                if let Some(lookup) = lookup {
+                    let events = self.events.clone();
+                    let job = tokio::spawn(async move {
+                        // The lookup keeps its own time limit, which counts against the source.
+                        let info = artist_data::artist(provider, lookup).await.map(Arc::new);
+                        events.send(Event::ArtistData(id, provider, info));
+                    });
+                    self.artist_data.insert(provider, job);
+                }
+            }
+            Command::ReleaseInfo(track) => {
+                let catalog = self.catalog.clone();
+                let events = self.events.clone();
+                tokio::spawn(async move {
+                    let id = track.id.clone();
+                    let info = match catalog {
+                        Some(catalog) => tokio::time::timeout(
+                            Duration::from_secs(12),
+                            crate::desktop::release_date::fetch(catalog, track),
+                        )
+                        .await
+                        .ok(),
+                        None => None,
+                    };
+                    events.send(Event::ReleaseInfo(id, info));
+                });
+            }
             Command::FavoriteIds(playlist) => {
                 abort(&mut self.favorite_index);
                 if let Some(catalog) = self.catalog.clone() {
@@ -724,6 +775,7 @@ impl Actor {
                     events.send(Event::Favorite(key, favorite, result));
                 }));
             }
+            _ => unreachable!("only catalogue commands come here"),
         }
     }
 
