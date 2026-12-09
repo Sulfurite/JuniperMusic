@@ -280,21 +280,9 @@ pub(super) fn MusicVideo(item: Collection) -> Element {
 fn ClipSurface(url: String, run: u64, volume: f64) -> Element {
     let ui = use_context::<Ui>();
     let ended = move |finished: bool| ui.update(|p| p.clip_ended(run, finished));
-    #[cfg(all(feature = "blitz-ui", windows))]
+    #[cfg(windows)]
     return rsx! { super::artwork::PreviewVideo { url, volume, on_end: ended } };
-    #[cfg(all(feature = "dioxus-ui", not(feature = "blitz-ui")))]
-    let _ = volume;
-    #[cfg(all(feature = "dioxus-ui", not(feature = "blitz-ui")))]
-    return rsx! {
-        video { src: "{url}", autoplay: true, controls: true, playsinline: true,
-            onended: move |_| ended(true),
-            onerror: move |_| ended(false),
-        }
-    };
-    #[cfg(not(any(
-        all(feature = "blitz-ui", windows),
-        all(feature = "dioxus-ui", not(feature = "blitz-ui"))
-    )))]
+    #[cfg(not(windows))]
     {
         let _ = (url, volume, ended);
         rsx! {}

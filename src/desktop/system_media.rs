@@ -17,7 +17,7 @@ use crate::{
 };
 use std::time::{Duration, Instant};
 
-#[cfg_attr(not(all(windows, feature = "blitz-ui")), allow(dead_code))]
+#[cfg_attr(not(windows), allow(dead_code))]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum MediaCommand {
     Toggle,
@@ -30,7 +30,7 @@ pub(super) enum MediaCommand {
     Seek(u64),
 }
 
-#[cfg_attr(not(all(windows, feature = "blitz-ui")), allow(dead_code))]
+#[cfg_attr(not(windows), allow(dead_code))]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum Source {
     /// A media key pressed while the window has focus.
@@ -42,7 +42,7 @@ pub(super) enum Source {
 }
 
 /// Runs `command` the way the matching in-app control or media key does.
-#[cfg_attr(not(all(windows, feature = "blitz-ui")), allow(dead_code))]
+#[cfg_attr(not(windows), allow(dead_code))]
 pub(super) fn apply(player: &mut Player, command: MediaCommand) {
     match command {
         MediaCommand::Toggle => player.toggle(),
@@ -69,13 +69,13 @@ pub(super) fn apply(player: &mut Player, command: MediaCommand) {
 
 /// Merges the two copies of one media key press: the one the focused window receives and
 /// the one Windows routes to the media session.
-#[cfg_attr(not(all(windows, feature = "blitz-ui")), allow(dead_code))]
+#[cfg_attr(not(windows), allow(dead_code))]
 #[derive(Default)]
 struct Debounce {
     last: Option<(u8, Source, Instant)>,
 }
 
-#[cfg_attr(not(all(windows, feature = "blitz-ui")), allow(dead_code))]
+#[cfg_attr(not(windows), allow(dead_code))]
 impl Debounce {
     const WINDOW: Duration = Duration::from_millis(600);
 
@@ -102,7 +102,7 @@ impl Debounce {
     }
 }
 
-#[cfg_attr(not(all(windows, feature = "blitz-ui")), allow(dead_code))]
+#[cfg_attr(not(windows), allow(dead_code))]
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 enum Status {
     #[default]
@@ -113,7 +113,7 @@ enum Status {
 }
 
 /// What Windows shows about the player, apart from the position.
-#[cfg_attr(not(all(windows, feature = "blitz-ui")), allow(dead_code))]
+#[cfg_attr(not(windows), allow(dead_code))]
 #[derive(Clone, Debug, Default, PartialEq)]
 struct NowPlaying {
     id: String,
@@ -129,7 +129,7 @@ struct NowPlaying {
     can_next: bool,
 }
 
-#[cfg_attr(not(all(windows, feature = "blitz-ui")), allow(dead_code))]
+#[cfg_attr(not(windows), allow(dead_code))]
 impl NowPlaying {
     /// The same state the transport buttons in the window show.
     fn of(player: &Player) -> Self {
@@ -170,13 +170,13 @@ impl NowPlaying {
 
 /// Decides when the position shown by Windows needs an update: on a new track or state, on a
 /// seek, and every few seconds while playing, never every frame.
-#[cfg_attr(not(all(windows, feature = "blitz-ui")), allow(dead_code))]
+#[cfg_attr(not(windows), allow(dead_code))]
 #[derive(Default)]
 struct Timeline {
     sent: Option<(Instant, u64, bool, u64)>,
 }
 
-#[cfg_attr(not(all(windows, feature = "blitz-ui")), allow(dead_code))]
+#[cfg_attr(not(windows), allow(dead_code))]
 impl Timeline {
     const REFRESH: Duration = Duration::from_secs(5);
     /// Larger drifts from the expected position are seeks.
@@ -210,7 +210,7 @@ impl Timeline {
 }
 
 /// Glyphs of the taskbar buttons.
-#[cfg_attr(not(all(windows, feature = "blitz-ui")), allow(dead_code))]
+#[cfg_attr(not(windows), allow(dead_code))]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Glyph {
     Previous,
@@ -219,7 +219,7 @@ enum Glyph {
     Next,
 }
 
-#[cfg_attr(not(all(windows, feature = "blitz-ui")), allow(dead_code))]
+#[cfg_attr(not(windows), allow(dead_code))]
 impl Glyph {
     fn covers(self, x: f32, y: f32) -> bool {
         let triangle = |[ax, ay]: [f32; 2], [bx, by]: [f32; 2], [cx, cy]: [f32; 2]| {
@@ -271,7 +271,7 @@ impl Glyph {
 
 pub(super) use platform::{set_app_id, update, use_system_media};
 
-#[cfg(all(windows, feature = "blitz-ui"))]
+#[cfg(windows)]
 mod platform {
     use super::{Debounce, Glyph, MediaCommand, NowPlaying, Source, Status, Timeline};
     use crate::desktop::{Ui, player::Player, shell};
@@ -828,7 +828,7 @@ mod platform {
     }
 }
 
-#[cfg(not(all(windows, feature = "blitz-ui")))]
+#[cfg(not(windows))]
 mod platform {
     use crate::desktop::{Ui, player::Player};
 

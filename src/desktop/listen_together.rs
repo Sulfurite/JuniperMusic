@@ -401,7 +401,7 @@ pub(super) fn Panel() -> Element {
     }
 }
 
-#[cfg(all(test, feature = "blitz-ui"))]
+#[cfg(test)]
 mod tests {
     use super::*;
     use crate::listen_together::{Local as SessionLocal, Service, protocol::tests::song};

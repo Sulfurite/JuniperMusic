@@ -448,7 +448,6 @@ fn AccentColor(color: [u8; 3]) -> Element {
         }
         false
     };
-    #[cfg(feature = "blitz-ui")]
     {
         let mut draft = use_signal(|| format_color(color));
         let invalid = !draft().trim().trim_start_matches('#').is_empty()
@@ -476,12 +475,6 @@ fn AccentColor(color: [u8; 3]) -> Element {
                 button { class: "button", disabled: invalid, onclick: move |_| { apply(&draft.peek()); }, {t("Применить")} }
             }
         };
-    }
-    #[cfg(not(feature = "blitz-ui"))]
-    rsx! {
-        input { r#type: "color", "aria-label": t("Цвет акцента"), value: format_color(color),
-            oninput: move |event| { apply(&event.value()); },
-        }
     }
 }
 
@@ -637,7 +630,7 @@ pub(super) fn SecretInput(
     rsx! {
         div { class: "secret-input",
             button { class: "button", disabled: prompting(), onclick: move |_| click(),
-                onkeydown: move |event| if cfg!(feature = "blitz-ui") && activation_key(&event) { keyboard(); },
+                onkeydown: move |event| if true && activation_key(&event) { keyboard(); },
                 "{label}"
             }
             if failed() { small { role: "alert", {t("Не удалось открыть защищённый ввод.")} } }
@@ -699,7 +692,7 @@ pub(super) fn Switch(
             button { class: "toggle-switch", r#type: "button", role: "switch", "aria-checked": checked.to_string(), "aria-label": label,
                 onclick: move |_| change.call(!checked),
                 onkeydown: move |event| {
-                    if cfg!(feature = "blitz-ui") && activation_key(&event) { change.call(!checked); }
+                    if true && activation_key(&event) { change.call(!checked); }
                 },
                 span { class: "switch-knob", "aria-hidden": "true" }
             }
@@ -927,7 +920,7 @@ pub(super) fn SignIn() -> Element {
                 p { class: "subtle", role: "alert", "{error}" }
                 button { class: "button primary", onclick: move |_| ui.update(begin_login), {t("Попробовать ещё раз")} }
             } else if stage == Some(AuthStage::Credentials) {
-                if cfg!(feature = "blitz-ui") {
+                if true {
                     NativeAppleCredentials {}
                 } else { form { class: "login-form", autocomplete: "off",
                     onsubmit: move |event| {
@@ -959,7 +952,7 @@ pub(super) fn SignIn() -> Element {
                     button { class: "button primary", r#type: "submit", {t("Продолжить")} }
                 } }
             } else if stage == Some(AuthStage::Code) {
-                if cfg!(feature = "blitz-ui") {
+                if true {
                     NativeAppleCode {}
                 } else { form { class: "login-form", autocomplete: "off",
                     onsubmit: move |event| {
@@ -1095,7 +1088,6 @@ mod tests {
         assert!(found("нет такого").is_empty());
     }
 
-    #[cfg(all(feature = "blitz-ui", not(feature = "dioxus-ui")))]
     mod window {
         use super::super::*;
         use crate::desktop::{

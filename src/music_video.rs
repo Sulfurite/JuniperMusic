@@ -7,10 +7,7 @@ use crate::catalog::Collection;
 
 /// Whether this build plays catalogue previews inside the app: Media Foundation on
 /// the Windows Blitz renderer, or an HTML `video` element in the WebView fallback.
-pub(crate) const IN_APP_PREVIEW: bool = cfg!(any(
-    all(feature = "blitz-ui", windows),
-    all(feature = "dioxus-ui", not(feature = "blitz-ui"))
-));
+pub(crate) const IN_APP_PREVIEW: bool = cfg!(windows);
 
 /// How a music video opens.
 #[derive(Clone, Debug, PartialEq, Eq)]

@@ -9,11 +9,9 @@
 //! session to a [`Network`] and keeps the room through reconnects; the network is a trait so
 //! the whole thing runs in tests over [`MemoryNetwork`].
 
-#[cfg(feature = "blitz-ui")]
 mod peer;
 pub mod protocol;
 pub mod session;
-#[cfg(feature = "blitz-ui")]
 mod ws;
 
 pub use protocol::{Permissions, Song};
@@ -200,7 +198,7 @@ impl Network for MemoryNetwork {
 }
 
 /// A network that is not there: the WebView build has no WebRTC.
-#[cfg_attr(feature = "blitz-ui", allow(dead_code))]
+#[allow(dead_code)]
 pub struct Unavailable;
 
 impl Network for Unavailable {
@@ -217,10 +215,7 @@ impl Network for Unavailable {
 
 /// The network the app uses: WebRTC over the PeerJS server where it is built in.
 pub fn default_network() -> Box<dyn Network> {
-    #[cfg(feature = "blitz-ui")]
     return Box::new(peer::PeerJs);
-    #[cfg(not(feature = "blitz-ui"))]
-    Box::new(Unavailable)
 }
 
 /// A new room code.

@@ -11,7 +11,6 @@
 //! goes to the package's log.
 
 use super::{Context, Logic};
-#[cfg_attr(not(feature = "blitz-ui"), allow(unused_imports))]
 use crate::i18n::{t, tf};
 use serde_json::Value;
 
@@ -22,7 +21,6 @@ pub(super) const MEMORY: usize = 16 * 1024 * 1024;
 /// The largest string a host call takes.
 const MAX_ARGUMENT: usize = 64 * 1024;
 
-#[cfg(feature = "blitz-ui")]
 mod wasm {
     use super::*;
     use wasmi::{Caller, Config, Engine, Extern, Linker, Memory, Module, Store, StoreLimits, StoreLimitsBuilder, TypedFunc};
@@ -240,13 +238,6 @@ mod wasm {
     }
 }
 
-#[cfg(feature = "blitz-ui")]
 pub(super) fn start(bytes: &[u8]) -> Result<Box<dyn Logic>, String> {
     wasm::start(bytes).map(|wasm| Box::new(wasm) as Box<dyn Logic>)
-}
-
-/// The WebView build has no plugin runtime: packages keep their declarative parts.
-#[cfg(not(feature = "blitz-ui"))]
-pub(super) fn start(_bytes: &[u8]) -> Result<Box<dyn Logic>, String> {
-    Err(t("логика пакетов работает только в основной сборке").into())
 }

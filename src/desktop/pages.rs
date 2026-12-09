@@ -520,7 +520,7 @@ fn Card(
                 onclick: move |_| ui.update(|p| p.open_collection(open.clone())),
                 Cover { art, motion, mosaic: item.mosaic.clone(), pixels: if featured { 720 } else { 400 }, eager: featured }
                 span { class: "card-copy",
-                    if cfg!(feature = "blitz-ui") && featured && view == View::ForYou {
+                    if true && featured && view == View::ForYou {
                         PosterTitle { title }
                     } else {
                         strong { title: "{title}", "{title}" }
@@ -546,7 +546,6 @@ fn Card(
 
 #[component]
 fn PosterTitle(title: String) -> Element {
-    #[cfg(feature = "blitz-ui")]
     {
         use super::shell::{self, WindowEvent};
 
@@ -585,11 +584,8 @@ fn PosterTitle(title: String) -> Element {
         }));
         rsx! { strong { id, title: "{full_title}", "{label}" } }
     }
-    #[cfg(not(feature = "blitz-ui"))]
-    rsx! { strong { title: "{title}", "{title}" } }
 }
 
-#[cfg(feature = "blitz-ui")]
 fn fit_poster_title(title: &str, width: f32) -> String {
     use parley::{FontContext, LayoutContext, StyleProperty};
     use std::cell::RefCell;
@@ -623,7 +619,7 @@ fn fit_poster_title(title: &str, width: f32) -> String {
     })
 }
 
-#[cfg(all(test, feature = "blitz-ui"))]
+#[cfg(test)]
 #[test]
 fn poster_titles_preserve_fitting_text_and_whole_graphemes() {
     use unicode_segmentation::UnicodeSegmentation;
@@ -693,9 +689,8 @@ fn StripStep(target: String, previous: bool) -> Element {
     };
     rsx! {
         button { class: "strip-step {class}", "data-strip-step": "{direction}",
-            "aria-label": label, title: label, hidden: !cfg!(feature = "blitz-ui"),
+            "aria-label": label, title: label, hidden: !true,
             onclick: move |_| {
-                #[cfg(feature = "blitz-ui")]
                 {
                     let window = super::shell::window();
                     let target = target.clone();
@@ -705,8 +700,6 @@ fn StripStep(target: String, previous: bool) -> Element {
                         }
                     });
                 }
-                #[cfg(not(feature = "blitz-ui"))]
-                let _ = &target;
             },
             Glyph { name: icon }
         }
@@ -1095,7 +1088,7 @@ fn ArtistTopTrack(track: Track) -> Element {
     }
 }
 
-#[cfg(all(test, feature = "blitz-ui", not(feature = "dioxus-ui")))]
+#[cfg(test)]
 mod artist_layout {
     use super::*;
     use crate::desktop::{controls, shell::{ElementRect, Headless}};

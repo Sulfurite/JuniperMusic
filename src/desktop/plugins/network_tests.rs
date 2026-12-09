@@ -107,7 +107,6 @@ fn network_calls_follow_the_permission_and_the_list() {
     assert!(context.open_url("https://www.last.fm/").unwrap_err().contains("network"));
 }
 
-#[cfg(feature = "blitz-ui")]
 mod scrobbler {
     use super::*;
     use crate::desktop::plugins::{Logic, runtime, view::ViewNode};

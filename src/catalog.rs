@@ -954,7 +954,6 @@ impl Catalog {
         Ok(self.publish_page(query, Arc::new(Page { groups, collection })))
     }
 
-    #[cfg(feature = "dioxus-app")]
     pub async fn fill_library_artwork(
         self: &Arc<Self>, query: ViewQuery, page: &Arc<Page>,
     ) -> Option<Arc<Page>> {
@@ -1008,7 +1007,6 @@ impl Catalog {
         Some(updated)
     }
 
-    #[cfg(feature = "dioxus-app")]
     async fn library_portrait(&self, item: &Collection) -> Option<String> {
         if let Some(id) = &item.artist_id {
             let page: Envelope = self.get(&["catalog", &self.store, "artists", id], &[]).await.ok()?;
@@ -1023,7 +1021,6 @@ impl Catalog {
         artist.attributes.artwork.as_ref().and_then(|art| artwork_template(&art.url))
     }
 
-    #[cfg(feature = "dioxus-app")]
     async fn playlist_mosaic(&self, id: &str) -> Option<Vec<String>> {
         let tracks: Envelope = self.get(&["me", "library", "playlists", id, "tracks"], &[("limit", "12")]).await.ok()?;
         let mut images = Vec::new();
@@ -1137,7 +1134,6 @@ impl Catalog {
         entries.into_iter().filter_map(|(kind, id)| collections.remove(&(kind.to_owned(), id))).collect()
     }
 
-    #[cfg(feature = "dioxus-app")]
     pub async fn wave_tracks(
         &self, mode: crate::model::WaveMode, seed: &Track, recent: &[String],
     ) -> Result<Vec<Track>, ApiError> {
@@ -1794,7 +1790,6 @@ impl Catalog {
     }
 
     /// An Apple Music API GET decoded into the caller's own types (desktop/release_date.rs).
-    #[cfg(feature = "dioxus-app")]
     pub(crate) async fn fetch<T: serde::de::DeserializeOwned>(
         &self,
         path: &[&str],
@@ -1972,7 +1967,6 @@ pub(crate) fn video_preview_url(raw: &str) -> Option<String> {
 }
 
 /// Music videos in a song lookup (`include=music-videos`), a search, or a direct fetch.
-#[cfg(feature = "dioxus-app")]
 #[derive(Default, Deserialize)]
 #[serde(default)]
 struct VideoLookup {
@@ -1980,7 +1974,6 @@ struct VideoLookup {
     results: HashMap<String, Envelope>,
 }
 
-#[cfg(feature = "dioxus-app")]
 impl VideoLookup {
     fn resources(&self) -> impl Iterator<Item = &Resource> {
         let linked = self.data.iter().flat_map(|item| {
@@ -1997,12 +1990,11 @@ impl VideoLookup {
     }
 }
 
-#[cfg(all(test, feature = "dioxus-app"))]
+#[cfg(test)]
 pub(crate) fn music_videos_in(json: &[u8], store: &str) -> Vec<Collection> {
     serde_json::from_slice::<VideoLookup>(json).unwrap().videos(store)
 }
 
-#[cfg(feature = "dioxus-app")]
 impl Catalog {
     /// The Apple Music clip of a catalogue song: its own `music-videos` relationship
     /// first, then a catalogue search by artist and title.
@@ -2101,7 +2093,7 @@ pub fn artwork_url(raw: &str, size: u32) -> Option<Url> {
 }
 
 /// Runs `json` through what turns Apple Music answers into pages, for the stress tests.
-#[cfg(all(test, feature = "blitz-ui"))]
+#[cfg(test)]
 pub(crate) fn parse_any(json: &str) {
     for library in [false, true] {
         if let Ok(response) = serde_json::from_str::<Mapped<Envelope>>(json) {

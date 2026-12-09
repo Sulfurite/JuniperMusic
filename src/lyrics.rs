@@ -6,7 +6,6 @@ use crate::{
 use serde::{Deserialize, Serialize};
 
 mod romanization;
-#[cfg(any(feature = "dioxus-app", test))]
 pub(crate) mod spicy;
 mod ttml;
 
@@ -68,7 +67,6 @@ pub struct StaticLine {
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Default)]
-#[cfg_attr(not(feature = "dioxus-app"), allow(dead_code))]
 pub enum Provider {
     AppleMusic,
     Lrclib,
@@ -91,7 +89,6 @@ impl Provider {
 }
 
 #[derive(Default)]
-#[cfg_attr(not(feature = "dioxus-app"), allow(dead_code))]
 pub struct Credits {
     pub provider: Provider,
     pub songwriters: Vec<String>,
@@ -100,7 +97,6 @@ pub struct Credits {
     pub via_spicy: bool,
 }
 
-#[cfg_attr(not(feature = "dioxus-app"), allow(dead_code))]
 pub struct Contributor {
     pub name: String,
     pub url: String,
@@ -116,7 +112,6 @@ pub enum SpicyMode {
 }
 
 #[derive(Default)]
-#[cfg_attr(not(feature = "dioxus-app"), allow(dead_code))]
 pub struct Line {
     pub time: u64,
     pub end: Option<u64>,
@@ -129,7 +124,6 @@ pub struct Line {
 }
 
 #[derive(Default)]
-#[cfg_attr(not(feature = "dioxus-app"), allow(dead_code))]
 pub struct VocalGroup {
     pub time: Option<u64>,
     pub end: Option<u64>,
@@ -140,7 +134,6 @@ pub struct VocalGroup {
 }
 
 #[derive(Default)]
-#[cfg_attr(not(feature = "dioxus-app"), allow(dead_code))]
 pub struct Word {
     pub time: u64,
     pub end: Option<u64>,
@@ -193,12 +186,6 @@ pub async fn fetch(
             None => None,
         }
     };
-    #[cfg(not(any(feature = "dioxus-app", test)))]
-    let lyrics = {
-        let _ = mode;
-        apple.await
-    };
-    #[cfg(any(feature = "dioxus-app", test))]
     let lyrics = match mode {
         SpicyMode::Disabled => apple.await,
         SpicyMode::CommunityFirst => {
@@ -230,7 +217,6 @@ pub async fn fetch(
     lrclib(track, catalog).await
 }
 
-#[cfg(any(feature = "dioxus-app", test))]
 fn select_source(apple: Option<Lyrics>, spicy: Option<Lyrics>, mode: SpicyMode) -> Option<Lyrics> {
     match (apple, spicy) {
         (Some(apple), Some(spicy)) => {
@@ -603,7 +589,7 @@ fn timestamp(mark: &str) -> Option<u64> {
 }
 
 /// Runs `source` through every lyrics parser, for the stress tests.
-#[cfg(all(test, feature = "blitz-ui"))]
+#[cfg(test)]
 pub(crate) fn parse_any(source: &[u8]) -> Vec<Lyrics> {
     let text = String::from_utf8_lossy(source);
     let _ = (key(&text), artist_key(&text), album_key(&text), romanize(&text, true), romanize(&text, false));
@@ -615,7 +601,7 @@ pub(crate) fn parse_any(source: &[u8]) -> Vec<Lyrics> {
     parsed
 }
 
-#[cfg(all(test, feature = "blitz-ui", windows))]
+#[cfg(all(test, windows))]
 pub(crate) fn desktop_fixtures() -> [Lyrics; 3] {
     let lrc = "[00:00.00]A line kept in time\n[00:04.00]Another line follows\n[00:12.00]Back to the beginning";
     let ttml = r#"<tt xmlns="http://www.w3.org/ns/ttml" itunes:timing="Word" xmlns:itunes="http://music.apple.com/lyric-ttml-internal">

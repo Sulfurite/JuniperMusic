@@ -5,7 +5,6 @@
 //! `controls::NowProgress` (the playback-time tooltip).
 
 use crate::model::{Palette, Theme};
-#[cfg(feature = "blitz-ui")]
 use dioxus::prelude::*;
 
 const DRIBBBLISH: &str = include_str!("../../assets/third-party/spicetify-themes/Dribbblish.ini");
@@ -171,7 +170,6 @@ fn dribbblish(palette: Palette) -> bool {
 
 /// Dribbblish's playlist-list fade (theme.js): `top` once scrolled to the end, `bottom` at the
 /// start, `full` in between. A list that does not scroll hides nothing and does not fade.
-#[cfg_attr(not(feature = "blitz-ui"), allow(dead_code))]
 pub(super) fn fade_edges(top: f64, range: f64) -> Option<&'static str> {
     if range < 1.0 {
         None
@@ -188,7 +186,6 @@ pub(super) fn fade_edges(top: f64, range: f64) -> Option<&'static str> {
 /// sidebar, after wheel scrolling (Blitz sends no scroll events) and after resizes.
 pub(super) fn use_sidebar_fade(palette: Palette) -> Option<&'static str> {
     let enabled = dribbblish(palette);
-    #[cfg(feature = "blitz-ui")]
     {
         use super::shell::{WindowEvent, use_window, use_window_events};
         let mut fade = use_signal(|| None::<&'static str>);
@@ -218,11 +215,6 @@ pub(super) fn use_sidebar_fade(palette: Palette) -> Option<&'static str> {
             measure.call(());
             return fade();
         }
-        None
-    }
-    #[cfg(not(feature = "blitz-ui"))]
-    {
-        let _ = enabled;
         None
     }
 }
@@ -317,7 +309,7 @@ mod tests {
 
 /// The themes laid out by Blitz with the app's stylesheets. The markup mirrors
 /// `controls::Transport`/`NowProgress` and the shell of `App`.
-#[cfg(all(test, feature = "blitz-ui", not(feature = "dioxus-ui")))]
+#[cfg(test)]
 mod layout {
     use super::*;
     use crate::desktop::shell::Headless;

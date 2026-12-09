@@ -381,7 +381,6 @@ fn saved_package_settings_survive_a_restart() {
 
 /// The example extension's WebAssembly logic (`examples/plugins/now-playing/logic`) and the
 /// limits of the runtime, with modules assembled by hand.
-#[cfg(feature = "blitz-ui")]
 mod wasm {
     use super::*;
 
@@ -600,7 +599,6 @@ mod wasm {
 }
 
 /// The example packages in the whole app, headless.
-#[cfg(all(feature = "blitz-ui", not(feature = "dioxus-ui")))]
 mod whole_app {
     use super::*;
     use crate::desktop::{Ui, shell::Headless};

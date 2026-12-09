@@ -996,7 +996,6 @@ pub(super) mod tests {
         assert_eq!(recents.iter().filter(|term| term.to_lowercase() == "query 5").count(), 1);
     }
 
-    #[cfg(all(feature = "blitz-ui", not(feature = "dioxus-ui")))]
     mod window {
         use super::*;
         use crate::desktop::{controls, shell::Headless};

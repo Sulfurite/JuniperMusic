@@ -5,18 +5,16 @@ edition = "2024"
 rust-version = "1.88"
 
 [dependencies]
-arboard = { version = "3.7", default-features = false, optional = true }
-base64 = { version = "0.22", optional = true }
-blitz-dom = { version = "=0.2.4", default-features = false, features = ["incremental"], optional = true }
-blitz-shell = { version = "=0.2.3", default-features = false, optional = true }
-blitz-traits = { version = "=0.2.0", optional = true }
-dioxus = { version = "=0.7.10", default-features = false, features = ["minimal", "document"], optional = true }
-dioxus-history = { version = "=0.7.10", optional = true }
-eframe = { version = "0.31.1", default-features = false, features = ["default_fonts", "glow"], optional = true }
-egui = { version = "0.31.1", default-features = false, optional = true }
+arboard = { version = "3.7", default-features = false }
+base64 = "0.22"
+blitz-dom = { version = "=0.2.4", default-features = false, features = ["incremental"] }
+blitz-shell = { version = "=0.2.3", default-features = false }
+blitz-traits = "=0.2.0"
+dioxus = { version = "=0.7.10", default-features = false, features = ["minimal", "document", "native"] }
+dioxus-history = "=0.7.10"
 image = { version = "=0.25.6", default-features = false, features = ["jpeg", "png", "webp"] }
-parley = { version = "=0.6.0", default-features = false, optional = true }
-pollster = { version = "0.4", optional = true }
+parley = { version = "=0.6.0", default-features = false }
+pollster = "0.4"
 quick-xml = "0.41"
 rand = "0.9"
 reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls"] }
@@ -25,29 +23,19 @@ serde_json = "1"
 sha2 = "0.10"
 tempfile = "3"
 time = { version = "0.3", features = ["parsing"] }
-unicode-segmentation = { version = "1", optional = true }
-vello = { version = "=0.6.0", default-features = false, optional = true }
+unicode-segmentation = "1"
+vello = { version = "=0.6.0", default-features = false }
 # Sandboxed WebAssembly interpreter for the logic of third-party plugins (desktop::plugins).
-wasmi = { version = "2.0.5", default-features = false, features = ["std", "validate", "stable", "auto-dispatch"], optional = true }
-webbrowser = { version = "1", optional = true }
-wgpu = { version = "=26.0.1", default-features = false, optional = true }
-winit = { version = "=0.30.13", optional = true }
-# Listen Together (blitz-ui): WebRTC data channels and the PeerJS signalling WebSocket.
-tokio-tungstenite = { version = "0.28", default-features = false, optional = true }
-webrtc = { version = "0.21", optional = true }
+wasmi = { version = "2.0.5", default-features = false, features = ["std", "validate", "stable", "auto-dispatch"] }
+webbrowser = "1"
+wgpu = { version = "=26.0.1", default-features = false }
+winit = "=0.30.13"
+# Listen Together: WebRTC data channels and the PeerJS signalling WebSocket.
+tokio-tungstenite = { version = "0.28", default-features = false }
+webrtc = "0.21"
 tokio = { version = "1", features = ["rt-multi-thread", "macros", "process", "io-util", "sync", "time", "net"] }
 zip = { version = "4", default-features = false, features = ["deflate"] }
 zeroize = "1"
-
-[features]
-default = ["legacy-ui"]
-# Shared Dioxus interface code; enabled by one of the two renderers below.
-dioxus-app = ["dep:dioxus", "dep:arboard", "dep:base64", "dep:unicode-segmentation", "dep:webbrowser"]
-# Dioxus Desktop: the main UI in Edge WebView2.
-dioxus-ui = ["dioxus-app", "dioxus/desktop"]
-# Dioxus Native: the main UI rendered by Blitz (Stylo + Taffy + Vello/wgpu), no browser engine.
-blitz-ui = ["dioxus-app", "dioxus/native", "dep:blitz-dom", "dep:blitz-shell", "dep:blitz-traits", "dep:dioxus-history", "dep:parley", "dep:pollster", "dep:vello", "dep:wasmi", "dep:wgpu", "dep:windows", "dep:winit", "dep:webrtc", "dep:tokio-tungstenite"]
-legacy-ui = ["dep:eframe", "dep:egui", "dep:windows"]
 
 [build-dependencies]
 winresource = { version = "0.1.34", default-features = false }
@@ -59,7 +47,7 @@ anyrender_vello_cpu = { version = "=0.8.1", default-features = false }
 blitz-paint = "=0.2.1"
 
 [target.'cfg(windows)'.dependencies]
-windows = { version = "0.62.2", default-features = false, features = ["Foundation", "Media", "Storage_Streams", "Win32_Foundation", "Win32_Graphics_Direct3D", "Win32_Graphics_Direct3D11", "Win32_Graphics_Dxgi", "Win32_Graphics_Dxgi_Common", "Win32_Graphics_Gdi", "Win32_Media_MediaFoundation", "Win32_System_Com", "Win32_System_Registry", "Win32_System_WinRT", "Win32_UI_Shell", "Win32_UI_WindowsAndMessaging"], optional = true }
+windows = { version = "0.62.2", default-features = false, features = ["Foundation", "Media", "Storage_Streams", "Win32_Foundation", "Win32_Graphics_Direct3D", "Win32_Graphics_Direct3D11", "Win32_Graphics_Dxgi", "Win32_Graphics_Dxgi_Common", "Win32_Graphics_Gdi", "Win32_Media_MediaFoundation", "Win32_System_Com", "Win32_System_Registry", "Win32_System_WinRT", "Win32_UI_Shell", "Win32_UI_WindowsAndMessaging"] }
 
 [profile.release]
 # Function names and lines in crash.log; the .pdb stays out of the distribution.

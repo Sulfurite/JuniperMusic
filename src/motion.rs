@@ -1,23 +1,8 @@
 use crate::catalog::limited_body;
-#[cfg(feature = "legacy-ui")]
-use crate::engine::{Event, Events};
-#[cfg(feature = "legacy-ui")]
-use egui::ColorImage;
 use reqwest::{Client, Url};
-#[cfg(feature = "legacy-ui")]
-use std::{collections::VecDeque, sync::Arc};
-#[cfg(feature = "legacy-ui")]
-use tokio::sync::mpsc;
 
-#[cfg(feature = "legacy-ui")]
-pub const FRAME_MS: u64 = 67;
 const MAX_PLAYLIST: usize = 128 * 1024;
 const MAX_VIDEO: usize = 3 * 1024 * 1024;
-
-#[cfg(feature = "legacy-ui")]
-pub struct Clip {
-    pub frames: Vec<Arc<ColorImage>>,
-}
 
 pub fn manifest_url(raw: &str) -> Option<Url> {
     let url = Url::parse(raw).ok()?;
@@ -31,42 +16,6 @@ fn is_media_url(url: &Url) -> bool {
         && url.username().is_empty()
         && url.password().is_none()
         && url.fragment().is_none()
-}
-
-#[cfg(feature = "legacy-ui")]
-pub async fn worker(mut requests: mpsc::Receiver<String>, events: Events) {
-    let Ok(client) = crate::catalog::http_client() else {
-        return;
-    };
-    let mut recent = VecDeque::<(String, Arc<Vec<u8>>)>::new();
-    while let Some(mut url) = requests.recv().await {
-        while let Ok(newest) = requests.try_recv() {
-            url = newest;
-        }
-        let video = match recent.iter().find(|(key, _)| key == &url) {
-            Some((_, video)) => Some(video.clone()),
-            None => match download(&client, &url).await {
-                Some(video) => {
-                    let video = Arc::new(video);
-                    if recent.len() >= 3 {
-                        recent.pop_front();
-                    }
-                    recent.push_back((url.clone(), video.clone()));
-                    Some(video)
-                }
-                None => None,
-            },
-        };
-        let clip = if let Some(video) = video {
-            tokio::task::spawn_blocking(move || decode(&video))
-                .await
-                .ok()
-                .flatten()
-        } else {
-            None
-        };
-        events.send(Event::Motion(url, clip));
-    }
 }
 
 async fn read_playlist(client: &Client, url: Url) -> Option<String> {
@@ -137,54 +86,10 @@ pub(crate) async fn download(client: &Client, raw: &str) -> Option<Vec<u8>> {
     limited_body(response, MAX_VIDEO).await.ok()
 }
 
-#[cfg(all(feature = "legacy-ui", not(windows)))]
-fn decode(_: &[u8]) -> Option<Clip> {
-    None
-}
-
-#[cfg(all(feature = "legacy-ui", windows))]
-fn decode(bytes: &[u8]) -> Option<Clip> {
-    decode_file(&temporary_clip(bytes)?)
-}
-
-#[cfg(all(feature = "legacy-ui", windows))]
-fn decode_file(path: &std::path::Path) -> Option<Clip> {
-    with_media_foundation(path, |path| {
-        let mut reader = FrameReader::open(path, false)?;
-        let mut frames = Vec::new();
-        let mut last = None;
-        for _ in 0..600 {
-            match reader.read()? {
-                Sample::End => break,
-                Sample::Frame(timestamp, sample) if samples_due(last, timestamp) => {
-                    let frame = reader.pixels(&sample)?;
-                    let pixels = frame
-                        .bgra
-                        .as_chunks::<4>()
-                        .0
-                        .iter()
-                        .map(|pixel| egui::Color32::from_rgb(pixel[2], pixel[1], pixel[0]));
-                    let size = [frame.width as usize, frame.height as usize];
-                    frames.push(Arc::new(ColorImage {
-                        size,
-                        pixels: pixels.collect(),
-                    }));
-                    last = Some(timestamp);
-                    if frames.len() >= 160 {
-                        break;
-                    }
-                }
-                _ => {}
-            }
-        }
-        (frames.len() > 1).then_some(Clip { frames })
-    })
-}
-
-#[cfg(all(windows, any(feature = "legacy-ui", feature = "blitz-ui")))]
+#[cfg(windows)]
 use windows::{Win32::Media::MediaFoundation as mf, core::PCWSTR};
 
-#[cfg(all(windows, any(feature = "legacy-ui", feature = "blitz-ui")))]
+#[cfg(windows)]
 fn temporary_clip(bytes: &[u8]) -> Option<tempfile::TempPath> {
     use std::io::Write;
     let mut file = tempfile::Builder::new().suffix(".mp4").tempfile().ok()?;
@@ -193,7 +98,7 @@ fn temporary_clip(bytes: &[u8]) -> Option<tempfile::TempPath> {
     Some(file.into_temp_path())
 }
 
-#[cfg(all(windows, any(feature = "legacy-ui", feature = "blitz-ui")))]
+#[cfg(windows)]
 fn with_media_foundation<T>(
     path: &std::path::Path,
     read: impl FnOnce(PCWSTR) -> Option<T>,
@@ -217,15 +122,15 @@ fn with_media_foundation<T>(
     }
 }
 
-#[cfg(all(windows, any(feature = "legacy-ui", feature = "blitz-ui")))]
+#[cfg(windows)]
 const MIN_SAMPLE_INTERVAL: i64 = 650_000; // Media Foundation uses 100 ns units.
 
-#[cfg(all(windows, any(feature = "legacy-ui", feature = "blitz-ui")))]
+#[cfg(windows)]
 fn samples_due(last: Option<i64>, timestamp: i64) -> bool {
     last.is_none_or(|last| timestamp.saturating_sub(last) >= MIN_SAMPLE_INTERVAL)
 }
 
-#[cfg(all(windows, any(feature = "legacy-ui", feature = "blitz-ui")))]
+#[cfg(windows)]
 struct FrameReader {
     reader: mf::IMFSourceReader,
     video: u32,
@@ -234,21 +139,21 @@ struct FrameReader {
     stride: i32,
 }
 
-#[cfg(all(windows, any(feature = "legacy-ui", feature = "blitz-ui")))]
+#[cfg(windows)]
 enum Sample {
     Empty,
     End,
     Frame(i64, mf::IMFSample),
 }
 
-#[cfg(all(windows, any(feature = "legacy-ui", feature = "blitz-ui")))]
+#[cfg(windows)]
 pub(crate) struct DecodedFrame {
     pub(crate) width: u32,
     pub(crate) height: u32,
     pub(crate) bgra: Vec<u8>,
 }
 
-#[cfg(all(windows, any(feature = "legacy-ui", feature = "blitz-ui")))]
+#[cfg(windows)]
 impl FrameReader {
     fn open(path: PCWSTR, hardware: bool) -> Option<Self> {
         use mf::*;
@@ -259,10 +164,7 @@ impl FrameReader {
             MFCreateAttributes(&mut attributes, 4).ok()?;
             let attributes = attributes?;
             if hardware {
-                #[cfg(feature = "blitz-ui")]
                 configure_hardware(&attributes)?;
-                #[cfg(not(feature = "blitz-ui"))]
-                return None;
             } else {
                 attributes
                     .SetUINT32(&MF_SOURCE_READER_ENABLE_VIDEO_PROCESSING, 1)
@@ -330,7 +232,7 @@ impl FrameReader {
     }
 }
 
-#[cfg(all(feature = "blitz-ui", windows))]
+#[cfg(windows)]
 unsafe fn configure_hardware(attributes: &mf::IMFAttributes) -> Option<()> {
     use mf::*;
     use windows::{
@@ -380,7 +282,7 @@ unsafe fn configure_hardware(attributes: &mf::IMFAttributes) -> Option<()> {
     Some(())
 }
 
-#[cfg(all(feature = "blitz-ui", windows))]
+#[cfg(windows)]
 pub(crate) fn stream_frames(
     bytes: &[u8],
     cancelled: impl Fn() -> bool,
@@ -392,7 +294,7 @@ pub(crate) fn stream_frames(
     stream_file(&file, cancelled, present);
 }
 
-#[cfg(all(feature = "blitz-ui", windows))]
+#[cfg(windows)]
 fn stream_file(
     path: &std::path::Path,
     cancelled: impl Fn() -> bool,
@@ -458,7 +360,7 @@ fn stream_file(
 /// Plays an Apple Music video preview, picture and sound, with the Media Foundation
 /// Media Engine. Each new frame goes to `present`. Returns whether the clip reached
 /// its end; `false` covers cancellation and playback errors.
-#[cfg(all(feature = "blitz-ui", windows))]
+#[cfg(windows)]
 pub(crate) fn play_preview(
     url: &str,
     volume: f64,
@@ -487,7 +389,7 @@ pub(crate) fn play_preview(
     }
 }
 
-#[cfg(all(feature = "blitz-ui", windows))]
+#[cfg(windows)]
 unsafe fn run_preview(
     url: &str,
     volume: f64,
@@ -607,7 +509,7 @@ unsafe fn run_preview(
     }
 }
 
-#[cfg(all(feature = "blitz-ui", windows))]
+#[cfg(windows)]
 unsafe fn preview_textures(
     device: &windows::Win32::Graphics::Direct3D11::ID3D11Device,
     width: u32,
@@ -651,7 +553,7 @@ unsafe fn preview_textures(
     }
 }
 
-#[cfg(all(feature = "blitz-ui", windows))]
+#[cfg(windows)]
 unsafe fn preview_frame(
     engine: &mf::IMFMediaEngine,
     context: &windows::Win32::Graphics::Direct3D11::ID3D11DeviceContext,
@@ -692,7 +594,7 @@ unsafe fn preview_frame(
 
 /// The Media Engine requires a notification callback. Juniper polls the engine
 /// instead, so one stateless static object serves every engine.
-#[cfg(all(feature = "blitz-ui", windows))]
+#[cfg(windows)]
 mod engine_notify {
     use std::ffi::c_void;
     use windows::{
@@ -751,7 +653,7 @@ mod engine_notify {
     }
 }
 
-#[cfg(all(windows, any(feature = "legacy-ui", feature = "blitz-ui")))]
+#[cfg(windows)]
 fn sample_pixels(
     sample: &mf::IMFSample,
     width: usize,
@@ -808,7 +710,7 @@ fn sample_pixels(
     }
 }
 
-#[cfg(all(windows, any(feature = "legacy-ui", feature = "blitz-ui")))]
+#[cfg(windows)]
 fn linear_stride(width: usize, height: usize, reported: i32, length: usize) -> i32 {
     // The software AVC decoder may return padded macroblocks in a linear buffer.
     let padded_pitch = width.next_multiple_of(16) * 4;
@@ -820,7 +722,7 @@ fn linear_stride(width: usize, height: usize, reported: i32, length: usize) -> i
     }
 }
 
-#[cfg(all(windows, any(feature = "legacy-ui", feature = "blitz-ui")))]
+#[cfg(windows)]
 fn bgra_frame(
     bytes: &[u8],
     width: usize,
@@ -845,7 +747,7 @@ fn bgra_frame(
     })
 }
 
-#[cfg(all(test, windows, any(feature = "legacy-ui", feature = "blitz-ui")))]
+#[cfg(all(test, windows))]
 mod tests {
     #[test]
     fn padded_rows_follow_the_reported_scanline_and_pitch() {
@@ -859,17 +761,4 @@ mod tests {
         assert!(super::bgra_frame(&bgra, 1, 3, 8, -8).is_none());
     }
 
-    #[cfg(feature = "legacy-ui")]
-    #[test]
-    #[ignore = "requires an Apple motion MP4 and Windows Media Foundation"]
-    fn apple_motion_mp4_decodes_distinct_frames() {
-        let file = std::env::var_os("JUNIPER_MOTION_TEST_FILE").expect("Apple motion MP4");
-        let clip = super::decode_file(std::path::Path::new(&file)).expect("decode AVC motion");
-        assert!(clip.frames.len() >= 60);
-        assert!(
-            clip.frames
-                .windows(2)
-                .any(|pair| pair[0].pixels != pair[1].pixels)
-        );
-    }
 }

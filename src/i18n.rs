@@ -159,7 +159,7 @@ pub fn system_language() -> Language {
     if cfg!(test) {
         return Language::Russian;
     }
-    #[cfg(all(windows, any(feature = "blitz-ui", feature = "legacy-ui")))]
+    #[cfg(windows)]
     if let Some(language) = windows_language() {
         return language;
     }
@@ -174,7 +174,7 @@ pub fn system_language() -> Language {
 
 /// The Windows display language from the user's registry hive: the chosen
 /// display language, the machine's, then the regional format.
-#[cfg(all(windows, any(feature = "blitz-ui", feature = "legacy-ui")))]
+#[cfg(windows)]
 fn windows_language() -> Option<Language> {
     use windows::{
         Win32::System::Registry::{HKEY_CURRENT_USER, REG_ROUTINE_FLAGS, RRF_RT_REG_MULTI_SZ, RRF_RT_REG_SZ, RegGetValueW},

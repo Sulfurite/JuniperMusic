@@ -572,7 +572,6 @@ impl Player {
                 }
                 self.lyrics = Some(result);
             }
-            #[cfg(feature = "dioxus-app")]
             Event::MusicVideo(lookup, result) => self.music_video_found(lookup, result),
             Event::Notice(message) => self.notice(message),
             Event::AuthStage(stage) => self.login.stage(stage),

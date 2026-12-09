@@ -4,11 +4,9 @@
 //! AGPL-3.0; see assets/third-party/spicy-lyrics/LICENSE.
 
 mod animation;
-#[cfg(feature = "blitz-ui")]
 mod background;
-#[cfg(feature = "blitz-ui")]
 mod gpu;
-#[cfg(all(test, feature = "blitz-ui"))]
+#[cfg(test)]
 pub(super) use gpu::painted_lines;
 mod preferences;
 
@@ -36,14 +34,10 @@ pub(super) use preferences::{Attribution, LyricsBackdrop, TrackOffset, static_ly
 const IDLE: Duration = Duration::from_millis(100);
 /// `USER_SCROLL_COOLDOWN` of Spicy Lyrics: following resumes 750 ms after the last manual
 /// scroll, but only while the active line is still on screen.
-#[cfg(feature = "blitz-ui")]
 const MANUAL_SCROLL_HOLD: Duration = Duration::from_millis(750);
-#[cfg(not(feature = "blitz-ui"))]
-const MANUAL_SCROLL_HOLD: Duration = Duration::from_millis(4500);
 const SETTLE_MILLIS: u64 = 550;
 pub(super) const SCROLL_ID: &str = "juniper-lyric-scroll";
 
-#[cfg(feature = "blitz-ui")]
 fn checked_gpu<T>(device: &wgpu::Device, paint: impl FnOnce() -> T) -> Option<T> {
     device.push_error_scope(wgpu::ErrorFilter::OutOfMemory);
     device.push_error_scope(wgpu::ErrorFilter::Internal);
@@ -206,7 +200,6 @@ struct Clock {
     wake: Signal<u64>,
     row_position: Signal<u64>,
     follow_index: Signal<Option<usize>>,
-    #[cfg(feature = "blitz-ui")]
     manual_scroll: Signal<bool>,
 }
 
@@ -260,10 +253,8 @@ pub(super) fn TimedLines(
     if *live_options.peek() != options {
         live_options.set(options);
     }
-    #[cfg(feature = "blitz-ui")]
     let window = super::shell::use_window();
 
-    #[cfg(feature = "blitz-ui")]
     super::shell::use_window_events({
         let window = window.clone();
         move |event| {
@@ -287,14 +278,11 @@ pub(super) fn TimedLines(
         wake,
         row_position,
         follow_index,
-        #[cfg(feature = "blitz-ui")]
         manual_scroll,
     };
-    #[cfg(feature = "blitz-ui")]
     let redraw_window = window.clone();
     use_future(move || {
         let frame = frame.clone();
-        #[cfg(feature = "blitz-ui")]
         let window = redraw_window.clone();
         async move {
             let mut last_time = Instant::now();
@@ -314,9 +302,7 @@ pub(super) fn TimedLines(
                 };
                 let now = Instant::now();
                 let elapsed = now.duration_since(last_time);
-                #[cfg_attr(not(feature = "blitz-ui"), allow(unused_mut))]
                 let mut held = manual_until.peek().is_some_and(|until| now < until);
-                #[cfg(feature = "blitz-ui")]
                 if !held && *manual_scroll.peek() && following {
                     let active = Cursor::at(&rows.peek(), position).started;
                     if let Some(index) = active
@@ -367,7 +353,6 @@ pub(super) fn TimedLines(
                     {
                         row_position.set(position);
                     }
-                    #[cfg(feature = "blitz-ui")]
                     if options.spicy && window.is_visible() {
                         window.redraw();
                     }
@@ -398,7 +383,7 @@ pub(super) fn TimedLines(
             "data-manual-scroll": follow_back.to_string(),
             "data-duet": duet.to_string(), "data-renderer": renderer,
             "data-highlight": options.highlight_on_hover.to_string(),
-            "data-gpu": (cfg!(feature = "blitz-ui") && options.spicy).to_string(),
+            "data-gpu": (true && options.spicy).to_string(),
             onwheel: move |_| mark_manual(manual_until),
             for (index, entry) in entries.iter().copied().enumerate() {
                 LyricLine { key: "{index}", lyrics: lyrics.clone(), index, entries: entries.clone(), entry, options, clock: clock.clone() }
@@ -424,33 +409,12 @@ fn LyricLine(
 ) -> Element {
     let ui = use_context::<Ui>();
     let id = line_id(index);
-    #[cfg(feature = "dioxus-ui")]
-    let mut element = use_signal(|| None::<Rc<MountedData>>);
-    #[cfg(feature = "blitz-ui")]
     let window = super::shell::use_window();
     let follow_index = clock.follow_index;
     let follow = use_memo(move || follow_index() == Some(index));
     use_effect(move || {
         if follow() {
-            #[cfg(feature = "blitz-ui")]
             window.scroll_into_view(SCROLL_ID, &line_id(index), options.animate);
-            #[cfg(feature = "dioxus-ui")]
-            if let Some(element) = element() {
-                spawn(async move {
-                    use dioxus::html::{ScrollBehavior, ScrollLogicalPosition, ScrollToOptions};
-                    let _ = element
-                        .scroll_to_with_options(ScrollToOptions {
-                            behavior: if options.animate {
-                                ScrollBehavior::Smooth
-                            } else {
-                                ScrollBehavior::Instant
-                            },
-                            vertical: ScrollLogicalPosition::Center,
-                            horizontal: ScrollLogicalPosition::Nearest,
-                        })
-                        .await;
-                });
-            }
         }
     });
     let row_position = clock.row_position;
@@ -466,8 +430,6 @@ fn LyricLine(
         distance,
     } = state;
     let mounted = move |_event: MountedEvent| {
-        #[cfg(feature = "dioxus-ui")]
-        element.set(Some(_event.data()));
     };
     let Some(line_index) = entry.line else {
         return rsx! {
@@ -740,13 +702,11 @@ fn Vocal(
     scale: f32,
 ) -> Element {
     let live = state.active || state.settling && options.spicy;
-    #[cfg(feature = "blitz-ui")]
     if options.spicy && scale < 0.75 {
         return rsx! { span { class: "lyric-vocal", "{visual.0.text}" } };
     }
     // Every Spicy vocal stays on the same painter, so crossing a line boundary changes only its
     // state; the painter draws straight into the window scene and Blitz skips rows out of view.
-    #[cfg(feature = "blitz-ui")]
     if options.spicy {
         return rsx! { gpu::NativeVocal { visual, options, clock, state, opposite, scale } };
     }

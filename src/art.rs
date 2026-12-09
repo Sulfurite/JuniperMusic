@@ -1,10 +1,4 @@
-#[cfg(feature = "legacy-ui")]
-use crate::catalog::http_client;
 use crate::catalog::{artwork_url, limited_body};
-#[cfg(feature = "legacy-ui")]
-use egui::ColorImage;
-#[cfg(feature = "legacy-ui")]
-use std::{io::Cursor, time::Duration};
 use sha2::{Digest, Sha256};
 use std::{
     fs,
@@ -21,61 +15,6 @@ pub struct Key {
     pub template: String,
     pub pixels: u32,
     pub blur: bool,
-}
-
-#[cfg(feature = "legacy-ui")]
-pub struct Art {
-    pub image: ColorImage,
-    pub accent: Option<[u8; 3]>,
-}
-
-#[cfg(feature = "legacy-ui")]
-pub async fn fetch(client: &reqwest::Client, key: &Key) -> Option<Art> {
-    let url = artwork_url(&key.template, key.pixels)?;
-    let path = crate::model::app_data()
-        .join("artwork")
-        .join(format!("{:x}.img", Sha256::digest(url.as_str().as_bytes())));
-    let pixels = key.pixels;
-    let blur = key.blur;
-    let cached_path = path.clone();
-    if let Some(art) = tokio::task::spawn_blocking(move || {
-        let file = fs::File::open(&cached_path).ok()?;
-        let mut bytes = Vec::new();
-        (&file)
-            .take((MAX_IMAGE_BYTES + 1) as u64)
-            .read_to_end(&mut bytes)
-            .ok()?;
-        if bytes.len() > MAX_IMAGE_BYTES {
-            return None;
-        }
-        let art = decode(&bytes, pixels, blur)?;
-        if file
-            .metadata()
-            .and_then(|meta| meta.modified())
-            .is_ok_and(|time| {
-                time.elapsed()
-                    .is_ok_and(|age| age > Duration::from_secs(3600))
-            })
-            && let Ok(handle) = fs::OpenOptions::new().write(true).open(&cached_path)
-        {
-            let _ = handle.set_times(fs::FileTimes::new().set_modified(SystemTime::now()));
-        }
-        Some(art)
-    })
-    .await
-    .ok()?
-    {
-        return Some(art);
-    }
-    let response = client.get(url).send().await.ok()?.error_for_status().ok()?;
-    let bytes = limited_body(response, MAX_IMAGE_BYTES).await.ok()?;
-    tokio::task::spawn_blocking(move || {
-        let art = decode(&bytes, pixels, blur)?;
-        let _ = write_image(&path, &bytes);
-        Some(art)
-    })
-    .await
-    .ok()?
 }
 
 fn write_image(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
@@ -124,74 +63,10 @@ fn write_image(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
     Ok(())
 }
 
-#[cfg(feature = "legacy-ui")]
-fn decode(bytes: &[u8], pixels: u32, blur: bool) -> Option<Art> {
-    let mut reader = image::ImageReader::new(Cursor::new(bytes))
-        .with_guessed_format()
-        .ok()?;
-    let mut limits = image::Limits::default();
-    limits.max_image_width = Some(1536);
-    limits.max_image_height = Some(1536);
-    limits.max_alloc = Some(30 * 1024 * 1024);
-    reader.limits(limits);
-    let image = reader.decode().ok()?.thumbnail(pixels, pixels).into_rgba8();
-    let mut sum = [0_u64; 3];
-    let mut weight = 0;
-    for pixel in image.pixels().step_by(17) {
-        let [r, g, b, a] = pixel.0.map(u64::from);
-        let maximum = r.max(g).max(b);
-        let saturation = maximum - r.min(g).min(b);
-        if a > 128 && saturation > 24 && maximum > 38 {
-            for (total, value) in sum.iter_mut().zip([r, g, b]) {
-                *total += value * saturation;
-            }
-            weight += saturation;
-        }
-    }
-    let accent = (weight > 0).then(|| sum.map(|value| (value / weight) as u8));
-    let image = if blur {
-        let sample = image::imageops::thumbnail(&image, 160, 160);
-        image::imageops::blur(&sample, 9.0)
-    } else {
-        image
-    };
-    Some(Art {
-        image: ColorImage::from_rgba_unmultiplied(
-            [image.width() as usize, image.height() as usize],
-            image.as_raw(),
-        ),
-        accent,
-    })
-}
-
-#[cfg(feature = "legacy-ui")]
-pub async fn worker(mut requests: tokio::sync::mpsc::Receiver<Key>, events: crate::engine::Events) {
-    let client = http_client().ok();
-    let mut pending = tokio::task::JoinSet::new();
-    loop {
-        tokio::select! {
-            Some(_) = pending.join_next(), if !pending.is_empty() => {},
-            request = requests.recv(), if pending.len() < 6 => {
-                let Some(key) = request else { break };
-                let client = client.clone();
-                let events = events.clone();
-                pending.spawn(async move {
-                    let art = match &client {
-                        Some(client) => fetch(client, &key).await,
-                        None => None,
-                    };
-                    events.send(crate::engine::Event::Artwork(key, art));
-                });
-            }
-        }
-    }
-}
-
 /// The artwork's dominant colour, weighted toward saturated pixels.
 ///
 /// Samples a 20×20 thumbnail; each opaque pixel counts `12 + max - min` times, so
 /// vivid colours lead and greyscale art still yields its average tone.
-#[cfg(feature = "dioxus-app")]
 pub(crate) fn cover_tone(bytes: &[u8]) -> Option<[u8; 3]> {
     let image = image::load_from_memory(bytes).ok()?.thumbnail_exact(20, 20).into_rgba8();
     let mut sum = [0_u64; 3];
@@ -210,7 +85,6 @@ pub(crate) fn cover_tone(bytes: &[u8]) -> Option<[u8; 3]> {
     (weight > 0).then(|| sum.map(|value| ((value + weight / 2) / weight) as u8))
 }
 
-#[cfg(feature = "dioxus-app")]
 pub(crate) async fn browser_bytes(client: &reqwest::Client, key: &Key) -> Option<Vec<u8>> {
     let url = artwork_url(&key.template, key.pixels)?;
     let path = crate::model::app_data().join("artwork")
@@ -233,7 +107,7 @@ pub(crate) async fn browser_bytes(client: &reqwest::Client, key: &Key) -> Option
     }).await.ok()?
 }
 
-#[cfg(all(test, feature = "dioxus-app"))]
+#[cfg(test)]
 mod tone_tests {
     use super::cover_tone;
     use image::{ImageFormat, Rgba, RgbaImage};

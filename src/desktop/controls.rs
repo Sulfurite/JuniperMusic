@@ -19,7 +19,6 @@ use dioxus::{
     prelude::*,
 };
 
-#[cfg(feature = "blitz-ui")]
 #[derive(Clone, Copy)]
 struct NativeControls {
     overlay: Signal<Option<(u64, Element)>>,
@@ -29,7 +28,6 @@ struct NativeControls {
 }
 
 pub(super) fn use_overlay() {
-    #[cfg(feature = "blitz-ui")]
     use_context_provider(|| NativeControls {
         overlay: Signal::new(None),
         nested: Signal::new(None),
@@ -39,7 +37,6 @@ pub(super) fn use_overlay() {
 
 #[component]
 pub(super) fn Overlay() -> Element {
-    #[cfg(feature = "blitz-ui")]
     {
         let ui = use_context::<Ui>();
         let controls = use_context::<NativeControls>();
@@ -58,7 +55,6 @@ pub(super) fn Overlay() -> Element {
     rsx! {}
 }
 
-#[cfg(feature = "blitz-ui")]
 fn use_native_overlay(id: u64, panel: Option<Element>) {
     let ui = use_context::<Ui>();
     let NativeControls { mut overlay, .. } = use_context();
@@ -93,7 +89,7 @@ fn use_native_overlay(id: u64, panel: Option<Element>) {
 /// the input's place, under the transparent field, while the value is empty.
 #[component]
 pub(super) fn Placeholder(text: &'static str, shown: bool) -> Element {
-    if cfg!(feature = "blitz-ui") && shown {
+    if true && shown {
         rsx! { span { class: "native-placeholder", "aria-hidden": "true", "{text}" } }
     } else {
         rsx! {}
@@ -232,7 +228,7 @@ impl MenuScope {
     pub(super) fn on_context(self, ui: Ui) -> impl FnMut(MouseEvent) + 'static {
         move |event: MouseEvent| {
             event.prevent_default();
-            if !cfg!(feature = "blitz-ui") {
+            if !true {
                 event.stop_propagation();
                 let point = event.client_coordinates();
                 self.open_at(ui, point.x, point.y, false);
@@ -243,7 +239,7 @@ impl MenuScope {
     /// Blitz emits secondary mousedown instead of a dedicated context-menu event.
     pub(super) fn on_context_down(self, ui: Ui) -> impl FnMut(MouseEvent) + 'static {
         move |event: MouseEvent| {
-            if !cfg!(feature = "blitz-ui") || event.trigger_button() != Some(MouseButton::Secondary)
+            if !true || event.trigger_button() != Some(MouseButton::Secondary)
             {
                 return;
             }
@@ -254,18 +250,15 @@ impl MenuScope {
         }
     }
 
-    #[cfg(feature = "blitz-ui")]
     fn anchor_id(self) -> String {
         format!("native-menu-trigger-{}", self.id)
     }
 
-    #[cfg(feature = "blitz-ui")]
     fn open_from_trigger(self, ui: Ui, window: shell::Window, event: MouseEvent, flyout: bool) {
         let point = event.client_coordinates();
         self.open_measured(ui, window, (point.x, point.y + 5.0, !flyout), flyout);
     }
 
-    #[cfg(feature = "blitz-ui")]
     fn open_measured(
         mut self,
         ui: Ui,
@@ -319,7 +312,6 @@ pub(super) fn ContextMenu(
     let flyout = class.contains("library-flyout");
     let panel = open
         .then(|| rsx! { MenuLayer { label, origin: scope.origin, anchored: !flyout, {children} } });
-    #[cfg(feature = "blitz-ui")]
     {
         use_native_overlay(scope.id, panel);
         return rsx! {
@@ -340,37 +332,6 @@ pub(super) fn ContextMenu(
             }
         };
     }
-    #[cfg(not(feature = "blitz-ui"))]
-    let mut trigger = use_signal(|| None::<std::rc::Rc<MountedData>>);
-    #[cfg(not(feature = "blitz-ui"))]
-    rsx! {
-        div { class: "context-anchor {class}",
-            button {
-                class: "icon-button", "aria-label": label, title: label,
-                "aria-expanded": open.to_string(), "aria-haspopup": "menu",
-                onmounted: move |event| trigger.set(Some(event.data())),
-                onclick: move |event| {
-                    event.stop_propagation();
-                    if open {
-                        close_menu(ui);
-                        return;
-                    }
-                    let Some(element) = trigger.peek().clone() else { return };
-                    spawn(async move {
-                        if let Ok(rect) = element.get_client_rect().await {
-                            if flyout {
-                                scope.open_at(ui, rect.max_x() + 8.0, rect.min_y(), false);
-                            } else {
-                                scope.open_at(ui, rect.max_x(), rect.max_y() + 5.0, true);
-                            }
-                        }
-                    });
-                },
-                Glyph { name: icon }
-            }
-            if let Some(panel) = panel { {panel} }
-        }
-    }
 }
 
 pub(super) fn close_menu(ui: Ui) {
@@ -383,7 +344,6 @@ pub(super) fn close_menu(ui: Ui) {
 #[component]
 fn MenuShade() -> Element {
     let ui = use_context::<Ui>();
-    #[cfg(feature = "blitz-ui")]
     {
         return rsx! {
             div { class: "menu-shade",
@@ -396,14 +356,6 @@ fn MenuShade() -> Element {
                 onclick: move |event| { event.stop_propagation(); close_menu(ui); },
             }
         };
-    }
-    #[cfg(not(feature = "blitz-ui"))]
-    rsx! {
-        div { class: "menu-shade",
-            onmousedown: move |event| { event.stop_propagation(); close_menu(ui); },
-            oncontextmenu: move |event| { event.prevent_default(); event.stop_propagation(); close_menu(ui); },
-            onwheel: move |_| close_menu(ui),
-        }
     }
 }
 
@@ -435,7 +387,6 @@ fn MenuLayer(
         (format!("top:{:.0}px;", y.max(EDGE)), height - y - EDGE)
     };
     let max_height = room.max(1.0);
-    #[cfg(feature = "blitz-ui")]
     return rsx! {
         MenuShade {}
         div { class: "context-menu", role: "menu", "aria-label": label,
@@ -444,25 +395,6 @@ fn MenuLayer(
             {children}
         }
     };
-    #[cfg(not(feature = "blitz-ui"))]
-    rsx! {
-        MenuShade {}
-        div { class: "context-menu", role: "menu", "aria-label": label,
-            style: "{horizontal}{vertical}max-height:{max_height:.0}px",
-            onmounted: move |event| { spawn(async move { let _ = event.data().set_focus(true).await; }); },
-            tabindex: "-1",
-            // Item buttons run first; the click then bubbles here and closes the menu.
-            onclick: move |_| close_menu(ui),
-            onkeydown: move |event| {
-                if event.key() == Key::Escape {
-                    event.prevent_default();
-                    event.stop_propagation();
-                    close_menu(ui);
-                }
-            },
-            {children}
-        }
-    }
 }
 
 /// A nested group inside a context menu, expanded in place.
@@ -492,7 +424,6 @@ pub(super) fn Popover(
     let ui = use_context::<Ui>();
     let own = use_hook(MenuScope::new);
     let open = (ui.menu)() == Some(own.id);
-    #[cfg(feature = "blitz-ui")]
     {
         let window = shell::use_window();
         use_native_overlay(
@@ -518,25 +449,8 @@ pub(super) fn Popover(
             }
         };
     }
-    #[cfg(not(feature = "blitz-ui"))]
-    rsx! {
-        div { class: "popover {class}", "data-open": open.to_string(),
-            button { class: "icon-button", title: label, "aria-label": label, "aria-expanded": open.to_string(),
-                onclick: move |_| if open { close_menu(ui) } else { own.open_at(ui, 0.0, 0.0, true) },
-                Glyph { name: icon }
-            }
-            if open {
-                MenuShade {}
-                div { class: "popover-body {body}",
-                    onkeydown: move |event| if event.key() == Key::Escape { close_menu(ui) },
-                    {children}
-                }
-            }
-        }
-    }
 }
 
-#[cfg(feature = "blitz-ui")]
 #[component]
 fn NativePopover(
     body: &'static str,
@@ -564,11 +478,9 @@ fn NativePopover(
     }
 }
 
-#[cfg(feature = "blitz-ui")]
 #[derive(Clone, Copy)]
 struct InPopover(Signal<Option<u64>>);
 
-#[cfg(feature = "blitz-ui")]
 fn use_nested_list(id: u64, list: Option<Element>) {
     let NativeControls { mut nested, .. } = use_context();
     use_effect(use_reactive((&list,), move |(list,)| {
@@ -587,7 +499,6 @@ fn use_nested_list(id: u64, list: Option<Element>) {
 
 /// The option list of a dropdown, placed under (or above) its select like the WebView's
 /// `select` list. Inside a popover it closes on its own and leaves the popover open.
-#[cfg(feature = "blitz-ui")]
 #[component]
 fn DropdownList(
     label: &'static str,
@@ -673,7 +584,6 @@ pub(super) fn Dropdown(
     change: EventHandler<String>,
     #[props(default)] disabled: bool,
 ) -> Element {
-    #[cfg(feature = "blitz-ui")]
     {
         let ui = use_context::<Ui>();
         let scope = use_hook(MenuScope::new);
@@ -795,15 +705,6 @@ pub(super) fn Dropdown(
             }
         };
     }
-    #[cfg(not(feature = "blitz-ui"))]
-    rsx! {
-        select { "aria-label": label, value, disabled,
-            onchange: move |event| change.call(event.value()),
-            for item in options {
-                option { key: "{item.value}", value: "{item.value}", disabled: item.disabled, "{item.label}" }
-            }
-        }
-    }
 }
 
 pub(super) fn activation_key(event: &KeyboardEvent) -> bool {
@@ -913,10 +814,7 @@ pub(super) fn Transport() -> Element {
     };
     let mini_window = window.clone();
     let expansion_window = window.clone();
-    #[cfg(feature = "blitz-ui")]
     let title_drag = use_native_window_drag(ui, window.clone());
-    #[cfg(not(feature = "blitz-ui"))]
-    let title_drag = |_: MouseEvent| {};
     let expansion_label = if player.mini_expanded {
         t("Компактный мини-плеер")
     } else {
@@ -927,7 +825,7 @@ pub(super) fn Transport() -> Element {
             if mini && player.mini_expanded {
                 Cover { art: player.radio.as_ref().map_or_else(|| player.settings.queue.current.as_ref().and_then(|track| track.art.clone()), |station| station.art.clone()), pixels: 720, class: "mini-backdrop" }
             }
-            if !cfg!(feature = "blitz-ui") {
+            if !true {
                 WindowDrag { class: "titlebar-drag" }
                 WindowDrag { class: "window-drag-band" }
             }
@@ -1024,32 +922,12 @@ fn WindowButtons(mini: bool) -> Element {
 pub(super) fn WindowDrag(class: &'static str) -> Element {
     let ui = use_context::<Ui>();
     let window = shell::use_window();
-    #[cfg(feature = "blitz-ui")]
     {
         let drag = use_native_window_drag(ui, window);
         return rsx! { div { class, title: t("Перетащить окно"), onmousedown: drag } };
     }
-    #[cfg(not(feature = "blitz-ui"))]
-    let maximize = window.clone();
-    #[cfg(not(feature = "blitz-ui"))]
-    rsx! {
-        div { class, title: t("Перетащить окно"),
-            onmousedown: move |event| {
-                if event.trigger_button() == Some(MouseButton::Primary) {
-                    event.prevent_default();
-                    shell::later(window.clone(), |window| window.drag());
-                }
-            },
-            ondoubleclick: move |_| {
-                if !ui.player.peek().settings.mini {
-                    shell::later(maximize.clone(), |window| window.toggle_maximized());
-                }
-            },
-        }
-    }
 }
 
-#[cfg(feature = "blitz-ui")]
 fn use_native_window_drag(ui: Ui, window: shell::Window) -> impl FnMut(MouseEvent) + 'static {
     let mut previous = use_signal(|| None::<(std::time::Instant, f64, f64)>);
     move |event: MouseEvent| {
@@ -1076,7 +954,7 @@ fn use_native_window_drag(ui: Ui, window: shell::Window) -> impl FnMut(MouseEven
 }
 
 fn stop_window_drag(event: MouseEvent) {
-    if cfg!(feature = "blitz-ui") && event.trigger_button() == Some(MouseButton::Primary) {
+    if true && event.trigger_button() == Some(MouseButton::Primary) {
         event.stop_propagation();
     }
 }
@@ -1136,7 +1014,6 @@ pub(super) fn Slider(
     } else {
         0.0
     };
-    #[cfg(feature = "blitz-ui")]
     {
         let slider_id = use_hook(next_control_id);
         let id = format!("native-slider-{slider_id}");
@@ -1207,18 +1084,8 @@ pub(super) fn Slider(
             }
         };
     }
-    #[cfg(not(feature = "blitz-ui"))]
-    rsx! {
-        input {
-            class: "slider {class}", r#type: "range", min: "{min}", max: "{max}", step: "{step}", value: "{value}",
-            disabled, style: "--level:{percent:.4}%", "aria-label": label, "aria-valuetext": value_text,
-            oninput: move |event| if let Ok(value) = event.value().parse() { change.call(value); },
-            onchange: move |event| if let Some(commit) = commit && let Ok(value) = event.value().parse() { commit.call(value); },
-        }
-    }
 }
 
-#[cfg(feature = "blitz-ui")]
 struct SliderDrag {
     slider_id: u64,
     sequence: u64,
@@ -1233,7 +1100,6 @@ struct SliderDrag {
     commit: Option<EventHandler<f64>>,
 }
 
-#[cfg(feature = "blitz-ui")]
 fn update_slider_drag(mut drag: CopyValue<Option<SliderDrag>>) {
     let (value, change, commit) = {
         let mut state = drag.write();
@@ -1258,7 +1124,6 @@ fn update_slider_drag(mut drag: CopyValue<Option<SliderDrag>>) {
     }
 }
 
-#[cfg(any(feature = "blitz-ui", test))]
 fn slider_value(x: f64, left: f64, width: f64, min: f64, max: f64, step: f64) -> f64 {
     let portion = ((x - left) / width).clamp(0.0, 1.0);
     if portion == 1.0 {
@@ -1274,7 +1139,6 @@ fn slider_value(x: f64, left: f64, width: f64, min: f64, max: f64, step: f64) ->
 }
 
 pub(super) fn native_slider_move(event: MouseEvent) {
-    #[cfg(feature = "blitz-ui")]
     if let Some(NativeControls { mut drag, .. }) = try_consume_context() {
         let active = drag.peek().as_ref().is_some_and(|active| !active.released);
         if !active {
@@ -1289,12 +1153,9 @@ pub(super) fn native_slider_move(event: MouseEvent) {
         }
         update_slider_drag(drag);
     }
-    #[cfg(not(feature = "blitz-ui"))]
-    let _ = event;
 }
 
 pub(super) fn native_slider_end(event: MouseEvent) {
-    #[cfg(feature = "blitz-ui")]
     if event.trigger_button() == Some(MouseButton::Primary)
         && let Some(NativeControls { mut drag, .. }) = try_consume_context()
     {
@@ -1308,8 +1169,6 @@ pub(super) fn native_slider_end(event: MouseEvent) {
         }
         update_slider_drag(drag);
     }
-    #[cfg(not(feature = "blitz-ui"))]
-    let _ = event;
 }
 
 #[component]
@@ -1569,31 +1428,7 @@ fn toggle_mini(ui: Ui, window: &shell::Window) {
     }
 }
 
-#[cfg(not(feature = "blitz-ui"))]
-pub(super) fn shortcut(event: KeyboardEvent, ui: Ui) {
-    if run_shortcut(ui, latin_key(&event), event.modifiers()) {
-        event.prevent_default();
-    }
-}
-
 /// A letter shortcut names its physical key on layouts without Latin letters.
-#[cfg(not(feature = "blitz-ui"))]
-fn latin_key(event: &KeyboardEvent) -> Key {
-    let key = event.key();
-    if !matches!(&key, Key::Character(text) if !text.is_ascii()) {
-        return key;
-    }
-    let letter = match event.code() {
-        Code::KeyF => "f",
-        Code::KeyK => "k",
-        Code::KeyL => "l",
-        Code::KeyM => "m",
-        Code::Comma => ",",
-        Code::Period => ".",
-        _ => return key,
-    };
-    Key::Character(letter.into())
-}
 
 #[cfg(test)]
 mod tests {
@@ -1614,7 +1449,6 @@ mod tests {
     }
 }
 
-#[cfg(feature = "blitz-ui")]
 pub(super) fn native_shortcut(ui: Ui, key: Key, modifiers: Modifiers) {
     run_shortcut(ui, key, modifiers);
 }

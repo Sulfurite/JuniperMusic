@@ -1,4 +1,4 @@
-#[cfg(all(feature = "blitz-ui", windows))]
+#[cfg(windows)]
 mod artwork;
 mod controls;
 mod listen_together;
@@ -10,16 +10,15 @@ mod player;
 mod plugins;
 mod preferences;
 pub(crate) mod release_date;
-#[cfg(all(test, feature = "blitz-ui", windows))]
+#[cfg(all(test, windows))]
 mod qa;
 mod radio;
 mod search;
 mod shell;
 mod system_media;
-#[cfg(feature = "blitz-ui")]
 mod starfield;
-#[cfg(all(test, feature = "blitz-ui", not(feature = "dioxus-ui")))] mod stress;
-#[cfg(all(test, feature = "blitz-ui", not(feature = "dioxus-ui")))]
+#[cfg(test)] mod stress;
+#[cfg(test)]
 mod i18n_tests;
 mod themes;
 mod video;
@@ -63,7 +62,6 @@ fn window_sizes(settings: &Settings) -> ([f32; 2], [f32; 2]) {
 const MINI_MIN_SIZE: [f32; 2] = [470.0, 92.0];
 const FULL_MIN_SIZE: [f32; 2] = [650.0, 500.0];
 
-#[cfg(feature = "blitz-ui")]
 fn native_content_width(outer: f64, rail: f64, lyrics: bool, queue: bool, artist: bool) -> (f64, f64) {
     let panel = if lyrics {
         (outer * 0.34).clamp(274.0, 420.0)
@@ -185,11 +183,11 @@ fn App() -> Element {
     let plugin_wake = wake.clone();
     let together_wake = wake.clone();
     let player = use_hook(|| {
-        #[cfg(all(test, feature = "blitz-ui", not(feature = "dioxus-ui")))]
+        #[cfg(test)]
         if let Some(player) = stress::fixture_player() {
             return CopyValue::new(player);
         }
-        #[cfg(all(test, feature = "blitz-ui", not(feature = "dioxus-ui")))]
+        #[cfg(test)]
         if let Some(player) = plugins::tests::fixture_player() {
             return CopyValue::new(player);
         }
@@ -303,10 +301,8 @@ fn App() -> Element {
     });
 
     let window = shell::use_window();
-    #[cfg(feature = "blitz-ui")]
     let mut viewport = use_signal(|| window.viewport());
     shell::use_window_events(move |event| {
-        #[cfg(feature = "blitz-ui")]
         match event {
             shell::WindowEvent::Shortcut { key, modifiers } => {
                 if key == Key::F9 {
@@ -365,7 +361,6 @@ fn App() -> Element {
         });
     let css =
         format!("--rail-width:{width}px;--user-accent:rgb({r} {g} {b});{cover_tone}{theme_tokens}");
-    #[cfg(feature = "blitz-ui")]
     let (css, breakpoints) = {
         let mut css = css;
         let [outer, height] = viewport();
@@ -385,13 +380,11 @@ fn App() -> Element {
             .join(" ");
         (css, breakpoints)
     };
-    #[cfg(not(feature = "blitz-ui"))]
-    let breakpoints = "";
     // Keyed by the interface language, so a new language mounts every component afresh
     // instead of leaving a memoized one with the old text.
     let language = crate::i18n::current().code();
     rsx! {
-        if cfg!(feature = "blitz-ui") {
+        if true {
             NativeBackground { enabled: settings.extensions.cosmic_sky, animated: animations, motion: settings.extensions.cosmic_motion, resizing: rail.is_some() }
         }
         plugins::ui::Styles {}
@@ -402,7 +395,7 @@ fn App() -> Element {
             lang: language,
             class: if mini { "app mini" } else { "app" },
             "data-theme": theme,
-            "data-renderer": if cfg!(feature = "blitz-ui") { "native" } else { "webview" },
+            "data-renderer": "native",
             "data-content-width": breakpoints.clone(),
             "data-palette": settings.palette.key(),
             "data-plugin-theme": plugin_theme.map(|plugin| plugin.manifest.id.as_str()),
@@ -462,7 +455,7 @@ fn dump_layout() -> bool {
     let Some(folder) = std::env::var_os("JUNIPER_LAYOUT_DUMP") else {
         return false;
     };
-    let name = if cfg!(feature = "blitz-ui") { "native.tsv" } else { "webview.tsv" };
+    let name = "native.tsv";
     shell::window().dump_layout(std::path::Path::new(&folder).join(name));
     true
 }
@@ -471,9 +464,6 @@ fn root_key(event: KeyboardEvent, ui: Ui) {
     if event.key() == Key::F9 && dump_layout() {
         return;
     }
-    #[cfg(not(feature = "blitz-ui"))]
-    controls::shortcut(event, ui);
-    #[cfg(feature = "blitz-ui")]
     if event.key() == Key::Escape && ui.menu.peek().is_some() {
         controls::native_shortcut(ui, Key::Escape, event.modifiers());
         event.prevent_default();
@@ -482,13 +472,7 @@ fn root_key(event: KeyboardEvent, ui: Ui) {
 
 #[component]
 fn NativeBackground(enabled: bool, animated: bool, motion: bool, resizing: bool) -> Element {
-    #[cfg(feature = "blitz-ui")]
     return rsx! { starfield::CosmicSky { enabled, animated, motion, resizing } };
-    #[cfg(not(feature = "blitz-ui"))]
-    {
-        let _ = (enabled, animated, motion, resizing);
-        rsx! {}
-    }
 }
 
 #[component]

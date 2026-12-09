@@ -581,7 +581,7 @@ pub(super) enum Placement {
 }
 
 fn stop_window_drag(event: MouseEvent) {
-    if cfg!(feature = "blitz-ui") && event.trigger_button() == Some(MouseButton::Primary) {
+    if true && event.trigger_button() == Some(MouseButton::Primary) {
         event.stop_propagation();
     }
 }
@@ -1003,7 +1003,6 @@ mod tests {
         let _ = std::fs::remove_dir_all(folder);
     }
 
-    #[cfg(all(feature = "blitz-ui", not(feature = "dioxus-ui")))]
     mod window {
         use super::*;
         use crate::desktop::{controls, search::Search, shell::{ElementRect, Headless}};

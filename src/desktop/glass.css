@@ -1,6 +1,5 @@
-/* Liquid Glass. Both renderers honour backdrop-filter; Blitz adds the refracting edge and the
-   highlight of rounded glass in patches/anyrender_vello/src/glass.wgsl, so the rim of a panel
-   is drawn here only for the WebView. */
+/* Liquid Glass. Blitz honours backdrop-filter and adds the refracting edge and the highlight of
+   rounded glass in patches/anyrender_vello/src/glass.wgsl. */
 .app {
     --glass: color-mix(in srgb, var(--raised) 46%, transparent);
     --glass-strong: color-mix(in srgb, var(--surface) 62%, transparent);
@@ -85,10 +84,6 @@
     background: var(--glass);
     backdrop-filter: var(--glass-filter);
     box-shadow: var(--glass-shadow);
-}
-.app[data-glass="true"][data-renderer="webview"] :is(.context-menu, .popover-body, .modal, .toast) {
-    border-color: var(--glass-edge);
-    box-shadow: var(--glass-shine), var(--glass-shadow);
 }
 
 /* The queue and lyrics float beside the page. */

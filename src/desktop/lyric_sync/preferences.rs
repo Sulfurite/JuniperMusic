@@ -199,18 +199,7 @@ pub(in crate::desktop) fn LyricsBackdrop(
     }) else {
         return rsx! {};
     };
-    #[cfg(feature = "blitz-ui")]
     {
         rsx! { super::background::NativeBackdrop { source, dynamic: mode == LyricsBackground::Dynamic, animated, blur, fps } }
-    }
-    #[cfg(not(feature = "blitz-ui"))]
-    {
-        let _ = fps;
-        rsx! {
-            div { class: "lyric-backdrop", "aria-hidden": "true", "data-animated": (mode == LyricsBackground::Dynamic && animated).to_string(),
-                style: "--backdrop-blur:{blur}px",
-                super::super::media::Cover { key: "{source}", art: Some(source), pixels: 400, eager: true }
-            }
-        }
     }
 }

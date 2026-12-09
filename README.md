@@ -8,7 +8,7 @@ Juniper Music is an independent Apple Music desktop player for Windows 11 x64. T
 2. Open **Settings → Connections** and sign in to Apple Music. Juniper reuses the saved session on the next launch.
 3. Use an active Apple Music subscription for full-track playback. The core downloads its required runtime files during the first setup.
 
-Edge WebView2 Runtime is required for the fallback desktop interface. Session storage requires a Windows installation and NTFS volume that support EFS. Juniper creates and protects the session directory during setup.
+Session storage requires a Windows installation and NTFS volume that support EFS. Juniper creates and protects the session directory during setup.
 
 ## Features
 
@@ -48,21 +48,20 @@ Edge WebView2 Runtime is required for the fallback desktop interface. Session st
 Install Rust for `x86_64-pc-windows-msvc`, Visual Studio C++ Build Tools, the Windows SDK, and Python 3 for Stylo. Set `PYTHON3` to the real Python executable if the Windows Store alias takes precedence on PATH.
 
 ```powershell
-cargo build --release --locked --no-default-features --features blitz-ui
-cargo build --release --locked --no-default-features --features dioxus-ui
+cargo build --release --locked
 ```
 
-The executable is `target\release\juniper-music.exe`. To use an existing portable installation, place the executable in its app directory beside `native-core`. The `legacy-ui` feature builds the alternative egui interface.
+The executable is `target\release\juniper-music.exe`. To use an existing portable installation, place the executable in its app directory beside `native-core`.
 
 ### Package with Native Core
 
 Install Go, Python, Git, and MinGW-w64 UCRT with `gcc`, `g++`, and `ar` on `PATH`. Pass the extracted Windows x64 distribution of Apple Music Native Core 0.2.0 to the packager.
 
 ```powershell
-.\scripts\package.ps1 -CoreDirectory 'C:\path\to\apple-music-native-core' -Ui blitz-ui -OutputDirectory '.\dist\blitz-package'
+.\scripts\package.ps1 -CoreDirectory 'C:\path\to\apple-music-native-core' -OutputDirectory '.\dist\package'
 ```
 
-The script builds the Dioxus player and patches the core from its corresponding-source archive. It creates `dist\JuniperMusic-windows-x64.zip` with both executables, runtime libraries, source patches, and third-party notices. Pass `-Ui legacy-ui` to package the egui version.
+The script builds the player and patches the core from its corresponding-source archive. It creates `dist\JuniperMusic-windows-x64.zip` with both executables, runtime libraries, source patches, and third-party notices.
 
 ## Local data and services
 

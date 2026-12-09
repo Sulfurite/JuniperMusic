@@ -183,7 +183,6 @@ impl Queue {
         });
     }
 
-    #[cfg(feature = "dioxus-app")]
     pub fn play_count(&self, track: &Track) -> Option<u32> {
         track.playable().then(|| {
             self.play_counts
@@ -284,7 +283,6 @@ pub enum Palette {
     SharkBlue,
 }
 
-#[cfg(feature = "dioxus-app")]
 impl Palette {
     pub const CHOICES: [(Self, &'static str, &'static str); 6] = [
         (Self::Default, crate::i18n::n_("Оригинальная"), "default"),
@@ -315,7 +313,6 @@ pub enum LyricsStyle {
     Spicy,
 }
 
-#[cfg(feature = "dioxus-app")]
 impl LyricsStyle {
     pub fn key(self) -> &'static str {
         match self {
@@ -362,7 +359,6 @@ pub enum ArtistListenersSource {
     BothSeparate,
 }
 
-#[cfg(feature = "dioxus-app")]
 impl ArtistListenersSource {
     pub const CHOICES: [(Self, &str, &str); 5] = [
         (Self::Yandex, "yandex", crate::i18n::n_("Яндекс Музыка")),
@@ -756,7 +752,6 @@ impl Settings {
             .and_then(|contents| serde_json::from_slice(contents).ok())
             .unwrap_or_default();
         // Older versions kept a YouTube Data API key here; rewrite the file without it.
-        #[cfg(feature = "dioxus-app")]
         let legacy_key = contents.as_ref().is_some_and(|contents| {
             #[derive(Deserialize)]
             struct Legacy {
@@ -779,7 +774,6 @@ impl Settings {
         settings.lyrics_size = settings.lyrics_size.clamp(16.0, 36.0);
         settings.lyrics_offset_ms = settings.lyrics_offset_ms.clamp(-5000, 5000);
         settings.queue.restore_play_counts();
-        #[cfg(feature = "dioxus-app")]
         if legacy_key {
             let _ = settings.save(path);
         }

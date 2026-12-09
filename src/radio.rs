@@ -119,7 +119,6 @@ impl Station {
 
     /// A stand-in track for integrations that describe the current song (Discord).
     /// Its id is not numeric, so it is never counted as a played catalog song.
-    #[cfg(feature = "dioxus-app")]
     pub fn as_track(&self) -> crate::model::Track {
         crate::model::Track {
             id: self.id.clone(),

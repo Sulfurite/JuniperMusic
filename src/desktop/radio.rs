@@ -394,7 +394,6 @@ mod tests {
     }
 
     /// Headless Blitz renders of the radio components with a fixture player.
-    #[cfg(feature = "blitz-ui")]
     mod rendering {
         use super::*;
         use dioxus::native::{DioxusDocument, DocumentConfig};
