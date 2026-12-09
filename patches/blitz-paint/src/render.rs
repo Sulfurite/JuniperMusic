@@ -741,10 +741,18 @@ impl ElementCx<'_> {
         if !matches!(self.style.get_box().overflow_y, Overflow::Auto | Overflow::Scroll) {
             return;
         }
+        // Stylo leaves `scrollbar-width` to Gecko; `--scrollbar: none` hides the thumb (the
+        // box still scrolls with the wheel and the keyboard), `--scrollbar: hover` shows it only
+        // while the pointer is over the box, like an overlay scrollbar.
+        let hovered = self.node.scrollbar_active();
+        match self.scrollbar_mode().as_deref() {
+            Some("none") => return,
+            Some("hover") if !hovered => return,
+            _ => {}
+        }
         let Some(thumb) = self.node.scrollbar_thumb() else {
             return;
         };
-        let hovered = self.node.scrollbar_active();
         let mut color = self.style.clone_color().as_srgb_color();
         color.components[3] *= if hovered { 0.42 } else { 0.2 };
         let rect = Rect::new(
@@ -758,6 +766,13 @@ impl ElementCx<'_> {
         let transform = self.base * Affine::translate((self.pos.to_vec2() + self.node_scroll()) * self.scale);
         let radius = rect.width() / 2.0;
         scene.fill(Fill::NonZero, transform, color, None, &rect.to_rounded_rect(radius));
+    }
+
+    fn scrollbar_mode(&self) -> Option<String> {
+        let name = style::Atom::from("scrollbar");
+        let properties = self.style.custom_properties();
+        let value = properties.inherited.get(&name).or_else(|| properties.non_inherited.get(&name))?;
+        Some(value.as_universal()?.css.trim().to_owned())
     }
 
     fn node_scroll(&self) -> Vec2 {

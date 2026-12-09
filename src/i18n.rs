@@ -318,6 +318,14 @@ fn fill(template: &str, n: Option<u64>, args: &[&dyn Display]) -> String {
 
 /// An integer with the current language's thousands separator: a narrow
 /// no-break space in Russian, a comma in English.
+/// A percentage: «25 %» in Russian, "25%" in English.
+pub fn percent(n: u32) -> String {
+    match current() {
+        Language::English => format!("{n}%"),
+        _ => format!("{n} %"),
+    }
+}
+
 pub fn number(n: impl Into<u128>) -> String {
     let digits = n.into().to_string();
     let separator = match current() {

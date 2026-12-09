@@ -990,7 +990,11 @@ impl Actor {
             radio: play.station,
         };
         self.starting_audio = Some(tokio::spawn(async move {
-            let result = rpc.call(method, Some(params)).await;
+            let result = if method == "playRadio" {
+                rpc.call_within(method, Some(params), RADIO_START_TIMEOUT).await
+            } else {
+                rpc.call(method, Some(params)).await
+            };
             StartedAudio { playback, result }
         }));
     }
@@ -1184,6 +1188,10 @@ impl Actor {
         }
     }
 }
+
+/// How long the core may take to reach a live broadcast before `playRadio` answers: its own
+/// budget is 15 s.
+const RADIO_START_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(25);
 
 /// The `playRadio` parameters for `station`, or why the connected core cannot play it.
 fn radio_request(

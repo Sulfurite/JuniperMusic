@@ -268,14 +268,21 @@ pub(in crate::desktop) fn Details(plugin: &'static Plugin, installed: bool) -> E
                     for permission in manifest.permissions.iter() {
                         if *permission == Permission::Network {
                             span { key: "{permission.key()}", class: "plugin-permission", "data-permission": permission.key(),
+                                span { class: "plugin-bullet", "aria-hidden": "true", "•" }
                                 "{permission.label()}: {hosts}"
                             }
                         } else {
-                            span { key: "{permission.key()}", class: "plugin-permission", "data-permission": permission.key(), "{permission.label()}" }
+                            span { key: "{permission.key()}", class: "plugin-permission", "data-permission": permission.key(),
+                                span { class: "plugin-bullet", "aria-hidden": "true", "•" }
+                                "{permission.label()}"
+                            }
                         }
                     }
                     for feature in manifest.contributes.features.iter() {
-                        span { key: "{feature.key()}", class: "plugin-permission", "data-feature": feature.key(), "{feature.label()}" }
+                        span { key: "{feature.key()}", class: "plugin-permission", "data-feature": feature.key(),
+                            span { class: "plugin-bullet", "aria-hidden": "true", "•" }
+                            "{feature.label()}"
+                        }
                     }
                 }
             }

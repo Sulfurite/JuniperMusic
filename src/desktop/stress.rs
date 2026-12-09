@@ -1849,7 +1849,7 @@ mod whole_app {
             assert_eq!(names(&doc)[0], "Слушать вместе");
             click(&mut doc, ".market-sort .native-select");
             click(&mut doc, ".dropdown-item:nth-child(2)");
-            assert_eq!(doc.text(".market-sort .native-select-value").as_deref(), Some("по названию"));
+            assert_eq!(doc.text(".market-sort .native-select-value").as_deref(), Some("По названию"));
             let sorted = names(&doc);
             let mut expected = sorted.clone();
             expected.sort_by_key(|name| name.to_lowercase());

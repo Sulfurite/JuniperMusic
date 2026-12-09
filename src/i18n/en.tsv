@@ -154,9 +154,6 @@ SDK не обновил сессию Apple Music. Войдите заново в
 Установить {}	Install {}
 Установленное	Installed
 Установлено сейчас	Installed now
-по названию	by name
-сначала недавно обновлённые	recently updated first
-сначала установленные	installed first
 сторонний	third-party
 ✓ Установлено	✓ Installed
 # Window
@@ -440,7 +437,6 @@ discord статус presence активность профиль	discord status
 Быстродействие	Performance
 Ввести пароль	Enter password
 Версия {}	Version {}
-Вид размытого фона Spicy Lyrics задаётся в его настройках.	The look of the Spicy Lyrics blurred background is set in its settings.
 Видеообложки	Video artwork
 Внешний вид	Appearance
 Во весь экран	Full screen
@@ -449,7 +445,7 @@ discord статус presence активность профиль	discord status
 Воспроизведение / пауза	Play / pause
 Встроенный	Built-in
 Вход в Apple Music	Sign in to Apple Music
-Вход внутри приложения доступен с ядром из сборки Juniper Music.	In-app sign-in is available with the core from the Juniper Music build.
+Вход внутри приложения доступен с ядром из сборки Juniper Music.	In-app sign-in needs the Native Core that ships with Juniper Music.
 Выход из приложения	Quitting the app
 Громкость, качество потока и быстрый старт.	Volume, stream quality and quick start.
 Действует со следующего трека или после перемотки.	Applies from the next track or after seeking.
@@ -534,7 +530,6 @@ discord статус presence активность профиль	discord status
 Публикуемый ключ	Publishable key
 Разделы настроек	Settings sections
 Размер текста	Text size
-Размытая обложка	Blurred artwork
 Расширения и темы	Extensions & Themes
 Регион аккаунта · {}	Account region · {}
 Регион обзора	Browse region
@@ -579,7 +574,7 @@ discord статус presence активность профиль	discord status
 Цвет темы	Theme color
 Цвета	Colors
 Цвета, акцент и плотность интерфейса.	Colors, accent and interface density.
-Чей каталог показывать в «Обзоре».	Whose catalog to show in “Browse”.
+Чей каталог показывать в «Обзоре».	Which region’s catalog Browse shows.
 Что вы слушаете — в вашем профиле Discord.	What you're listening to, in your Discord profile.
 Что открывается после старта приложения.	What opens when the app starts.
 Шестизначный код с доверенного устройства	Six-digit code from a trusted device
@@ -649,7 +644,7 @@ Apple Music не вернул радиостанции для этого рег�
 Стиль	Style
 Тип релиза	Release type
 Тире (-)	Dash (-)
-Точка (•)	Dot (•)
+Точка (•)	Bullet (•)
 Формат даты	Date format
 Цвет даты	Date color
 Цвет текста	Text color
@@ -816,3 +811,8 @@ id занят	id taken
 Полоса прогресса	Progress bar
 Ничего	Nothing
 экранирование «\» в CSS запрещено: пишите символы как есть	“\” escapes aren't allowed in CSS: write characters as they are
+Из обложки	From artwork
+Вид фона — в настройках Spicy Lyrics.	The background style is in the Spicy Lyrics settings.
+По дате обновления	Recently updated
+По названию	By name
+Сначала установленные	Installed first

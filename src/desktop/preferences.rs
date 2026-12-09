@@ -425,26 +425,26 @@ pub(super) fn LyricStageOptions() -> Element {
                 ].into(),
             }
         }
-        Switch { label: t("Размывать дальние строки"),
-            hint: if spicy { t("Чем дальше строка от текущей, тем сильнее она размыта.") } else { t("Работает со стилем Spicy Lyrics.") },
-            checked: options.blur_lines, disabled: !spicy,
-            change: move |checked| ui.settings(|s| s.extensions.lyric_stage_options.blur_lines = checked) }
-        Switch { label: t("Зерно плёнки"), hint: t("Мелкое зерно поверх размытой обложки."),
-            checked: options.grain, disabled: options.background != LyricStageBackground::Artwork,
-            change: move |checked| ui.settings(|s| s.extensions.lyric_stage_options.grain = checked) }
         SettingRow { label: t("Фон"),
-            hint: if spicy { Some(t("Вид размытого фона Spicy Lyrics задаётся в его настройках.").to_owned()) } else { None },
+            hint: if spicy { Some(t("Вид фона — в настройках Spicy Lyrics.").to_owned()) } else { None },
             dropdown: true,
             Dropdown { label: t("Фон на весь экран"),
                 value: match options.background { LyricStageBackground::Artwork => "artwork", LyricStageBackground::Theme => "theme" },
                 change: move |value: String| ui.settings(|s| s.extensions.lyric_stage_options.background =
                     if value == "theme" { LyricStageBackground::Theme } else { LyricStageBackground::Artwork }),
                 options: [
-                    DropdownOption::new("artwork", t("Размытая обложка")),
+                    DropdownOption::new("artwork", t("Из обложки")),
                     DropdownOption::new("theme", t("Цвет темы")),
                 ].into(),
             }
         }
+        Switch { label: t("Зерно плёнки"), hint: t("Мелкое зерно поверх размытой обложки."),
+            checked: options.grain, disabled: options.background != LyricStageBackground::Artwork,
+            change: move |checked| ui.settings(|s| s.extensions.lyric_stage_options.grain = checked) }
+        Switch { label: t("Размывать дальние строки"),
+            hint: if spicy { t("Чем дальше строка от текущей, тем сильнее она размыта.") } else { t("Работает со стилем Spicy Lyrics.") },
+            checked: options.blur_lines, disabled: !spicy,
+            change: move |checked| ui.settings(|s| s.extensions.lyric_stage_options.blur_lines = checked) }
     }
 }
 
@@ -743,12 +743,13 @@ fn AudioSettings() -> Element {
     let player = ui.player.peek();
     let supports_aac = !matches!(player.connection, Connection::Ready { aac: false, .. });
     let volume = player.effective_volume();
+    let percent = crate::i18n::percent(volume.round() as u32);
     rsx! {
         Group { title: t("Звук"),
             SettingRow { label: t("Громкость"),
-                span { class: "setting-value", "{volume:.0} %" }
+                span { class: "setting-value", "{percent}" }
                 Slider { min: 0.0, max: 100.0, step: 1.0, value: f64::from(volume), label: t("Громкость"),
-                    value_text: Some(format!("{volume:.0} %")),
+                    value_text: Some(percent.clone()),
                     change: move |volume| {
                         let mut state = ui.player;
                         state.write().set_volume(volume as f32);
@@ -825,7 +826,7 @@ fn Connections() -> Element {
         Group { title: "Apple Music", note: login_note.map(String::from),
             SettingRow {
                 label: player.connection_message().to_string(),
-                hint: (!account_region.is_empty()).then(|| tf("Регион аккаунта · {}", &[&account_region])),
+                hint: (!account_region.is_empty()).then(|| tf("Регион аккаунта · {}", &[&account_region.to_uppercase()])),
                 if connecting { super::controls::Loading { label: "", inline: true } }
                 if embedded_auth {
                     button { class: "button primary", onclick: move |_| ui.update(begin_login), {t("Войти")} }

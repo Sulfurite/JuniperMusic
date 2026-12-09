@@ -390,7 +390,7 @@ time { font-variant-numeric: tabular-nums; }
     position: relative; display: flex; flex-direction: column; justify-content: space-between;
     min-width: 0; padding: 10px 8px; background: var(--rail); border-inline-end: 1px solid var(--border);
 }
-.sidebar nav { display: grid; gap: 9px; overflow-y: auto; scrollbar-width: none; min-height: 0; }
+.sidebar nav { display: grid; gap: 9px; overflow-y: auto; scrollbar-width: none; --scrollbar: none; min-height: 0; }
 .sidebar-foot { padding-top: 10px; }
 .nav-group + .nav-group { border-top: 1px solid var(--border); padding-top: 9px; }
 .nav-group, .library-links { display: grid; gap: 2px; }
@@ -588,9 +588,12 @@ time { font-variant-numeric: tabular-nums; }
 [data-compact="true"] .track-list { --row-height: 37px; }
 [data-compact="true"] .song-table { --row-height: 30px; }
 .track-grid {
-    display: grid; grid-template-columns: 24px minmax(0, 1.9fr) 45px minmax(0, 1fr) minmax(0, 1.1fr) 28px;
+    display: grid; grid-template-columns: 24px minmax(0, 1.9fr) 58px minmax(0, 1fr) minmax(0, 1.1fr) 28px;
     align-items: center; min-width: 0; gap: 8px; padding-inline: 6px;
 }
+/* The time ends a little before the artist, as in Apple Music's lists, so the two never read
+   as one caption. */
+.track-list:not(.album-tracks, .song-table) .track-duration { text-align: right; padding-right: 14px; }
 .song-table .track-grid { grid-template-columns: 24px minmax(0, 1.9fr) 48px minmax(0, 1fr) minmax(0, 1fr) minmax(79px, .8fr) minmax(0, .7fr) minmax(80px, .7fr) 28px; }
 .album-tracks .track-grid { grid-template-columns: 24px minmax(0, 1fr) 45px 42px 28px; }
 .track-badges { display: flex; justify-content: flex-end; gap: 4px; color: var(--accent-text); }
@@ -752,7 +755,8 @@ time { font-variant-numeric: tabular-nums; }
     border-radius: 9px; background: color-mix(in srgb, var(--surface) 78%, transparent);
 }
 .lyrics-stage-lines .lyric-text { font-size: clamp(21px, calc(var(--lyric-size) * 1.38), 54px); }
-.lyrics-stage .lyric-scroll { scrollbar-width: none; }
+/* The patched Blitz reads `--scrollbar` (Stylo has no `scrollbar-width` outside Gecko). */
+.lyrics-stage .lyric-scroll { --scrollbar: none; }
 .lyrics-stage .lyric-credits { padding: 14px 12px 28px; font-size: var(--type-body); line-height: var(--line-body); }
 .lyrics-stage-now {
     grid-area: 2 / 1; position: relative; align-self: end; min-width: 0; display: grid; gap: 10px;
@@ -876,6 +880,7 @@ select, input:not([type="range"], [type="checkbox"], [type="search"]) {
 @container (max-width: 515px) {
     .featured-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
     .track-list:not(.album-tracks, .song-table) .track-grid { grid-template-columns: 20px minmax(0, 1.5fr) 36px minmax(0, 1fr) 28px; gap: 5px; }
+    .track-list:not(.album-tracks, .song-table) .track-duration { padding-right: 0; }
     .song-table .track-grid { grid-template-columns: 17px minmax(0, 1.4fr) 34px minmax(0, 1fr) 73px 57px 27px; gap: 5px; }
     .track-grid :is(.column-3, .track-album) { display: none; }
 }

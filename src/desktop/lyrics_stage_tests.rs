@@ -330,6 +330,12 @@ fn every_style_has_the_stage_settings() {
         let labels = doc.texts(".popover-body .setting-row");
         assert!(labels.iter().any(|label| label.contains("Следующий трек")), "{style:?}: {labels:?}");
         assert!(labels.iter().any(|label| label.contains("Название песни слева внизу")), "{style:?}: {labels:?}");
+        // The menu uses the window's height: every option fits without a scrollbar (Spicy
+        // Lyrics adds its own options, which scroll).
+        if style == LyricsStyle::Spicy { continue; }
+        let body = doc.rect(".lyrics-options-body").expect("the menu");
+        let last = *doc.rects(".lyrics-options-body > .setting-row").last().expect("rows");
+        assert!(last.y + last.height <= body.y + body.height + 0.5, "{style:?}: the menu cuts its options at {body:?}, last row {last:?}");
     }
 }
 
@@ -418,3 +424,4 @@ fn stage_options_under_random_changes() {
     // Debug builds of the app itself are slow; this only catches work that grows out of hand.
     assert!(median < Duration::from_millis(250), "a playback tick takes {median:?}");
 }
+

@@ -267,6 +267,19 @@ impl Rpc {
         serde_json::from_value(value).map_err(|_| CoreError::Protocol)
     }
 
+    /// A call the core answers only after network work of its own: `playRadio` reaches the
+    /// broadcast (four requests, with a retry) before it replies, which takes longer than the
+    /// usual deadline on a slow link, and a missed deadline counts as a lost core.
+    pub async fn call_within<T: DeserializeOwned>(
+        &self,
+        method: &str,
+        params: Option<Value>,
+        deadline: Duration,
+    ) -> Result<T, CoreError> {
+        let value = self.0.exchange(method, params.as_ref(), deadline).await?;
+        serde_json::from_value(value).map_err(|_| CoreError::Protocol)
+    }
+
     pub async fn slow(&self, method: &str) -> Result<(), CoreError> {
         self.0
             .exchange::<Value>(method, None, Duration::from_secs(495))

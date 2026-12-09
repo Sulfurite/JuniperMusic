@@ -46,6 +46,10 @@ fn lyrics() -> Arc<Lyrics> {
 
 fn playing() -> Player {
     let mut player = app_player();
+    player.settings.language = match crate::i18n::current() {
+        crate::i18n::Language::English => crate::i18n::LanguageChoice::English,
+        _ => crate::i18n::LanguageChoice::Russian,
+    };
     let mut current = track(1, "Огни большого города");
     current.artist = "Северное сияние".into();
     current.album = "Ночные улицы".into();
@@ -91,6 +95,8 @@ fn qa_matrix_snapshots() {
     let lang = env("QA_LANG").unwrap_or_else(|| "ru".into());
     crate::i18n::set(crate::i18n::Language::from_tag(&lang).unwrap_or_default());
     let lang = crate::i18n::current().code();
+    // The settings choose the language too: «как в системе» would switch back on the first update.
+    let language = if lang == "en" { crate::i18n::LanguageChoice::English } else { crate::i18n::LanguageChoice::Russian };
     let dir = out();
     for width in widths {
         let height = if width >= 1400 { 900 } else { 700 };
@@ -118,6 +124,7 @@ fn qa_matrix_snapshots() {
                             s.glass = glass;
                             s.extensions.cosmic_sky = stars;
                             s.extensions.lyric_stage = true;
+                            s.language = language;
                         })
                     });
                     let variant = format!("{}{}", if glass { "glass" } else { "flat" }, if stars { "-sky" } else { "" });

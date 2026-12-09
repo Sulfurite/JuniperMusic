@@ -15,6 +15,8 @@
     z-index: 61;
     top: auto;
     overflow: auto;
+    /* An overlay thumb that shows only under the pointer, as in macOS menus. */
+    --scrollbar: hover;
     width: min(320px, calc(100vw - 16px));
     min-width: 0;
 }

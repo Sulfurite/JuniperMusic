@@ -930,6 +930,7 @@ fn ArtistHighlights(
         .map(track_count_text);
     let has_release = upcoming.is_some() || latest_release.is_some();
     let top = ArtistSection::TopSongs.title();
+    let top_label = t(top);
     rsx! {
         div { class: "artist-highlights",
             if has_release {
@@ -960,18 +961,18 @@ fn ArtistHighlights(
             }
             section { class: "artist-top",
                 h2 {
-                    if tracks_empty { "{top}" }
+                    if tracks_empty { "{top_label}" }
                     else {
                         button { class: "section-link",
                             onclick: move |_| ui.update(|p| p.open_section(artist.clone(), ArtistSection::TopSongs)),
-                            "{top}" Glyph { name: "forward" }
+                            "{top_label}" Glyph { name: "forward" }
                         }
                     }
                 }
                 if tracks_empty {
                     p { class: "artist-missing", {t("Нет данных о популярных песнях.")} }
                 } else {
-                    div { id: ARTIST_TOP_GRID, class: "artist-top-grid", role: "list", "aria-label": "{top}",
+                    div { id: ARTIST_TOP_GRID, class: "artist-top-grid", role: "list", "aria-label": "{top_label}",
                         for (index, track) in tracks.into_iter().take(ARTIST_TOP_SONGS).enumerate() {
                             ArtistTopTrack { key: "{index}-{track.id}", track }
                         }

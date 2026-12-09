@@ -112,8 +112,9 @@
 .market-options { display: flex; flex-direction: column; gap: 12px; }
 .market-options > * { flex-shrink: 0; }
 .plugin-permissions .setting-text { display: flex; flex-direction: column; gap: 4px; padding: 12px 0; }
-.plugin-permission { color: var(--muted); font-size: 12.5px; }
-.plugin-permission::before { content: "•"; margin-right: 6px; color: var(--accent-text); }
+.plugin-permission { position: relative; padding-left: 15px; color: var(--muted); font-size: 12.5px; }
+/* A hanging bullet in the padding (Blitz draws no positioned ::before). */
+.plugin-bullet { position: absolute; left: 3px; top: 0; color: var(--accent-text); }
 .plugin-error { color: #ff6b6b; font-size: 12.5px; line-height: 1.45; }
 .app[data-theme="light"] .plugin-error { color: #c4232b; }
 .plugin-log {

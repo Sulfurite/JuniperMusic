@@ -730,7 +730,7 @@ mod whole_app {
         click(&mut doc, &format!("{card} .market-open"));
         let permissions = doc.texts(".plugin-permission");
         assert_eq!(permissions.len(), 4, "{permissions:?}");
-        assert!(permissions.contains(&Permission::PlaybackControl.label().to_owned()));
+        assert!(permissions.iter().any(|text| text.trim_start_matches('•') == Permission::PlaybackControl.label()), "{permissions:?}");
         assert!(doc.rect(".plugin-settings .toggle-switch").is_some(), "the extension's settings are shown");
         snapshot(&mut doc, "plugin-details");
         click(&mut doc, ".plugin-settings .toggle-switch");
