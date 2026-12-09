@@ -112,7 +112,7 @@ mod platform {
         }
         // SAFETY: CredReadW returned an owned allocation, released with
         // CredFree after copying and clearing its credential data.
-        let result = unsafe {
+        unsafe {
             let entry = &mut *credential;
             let result = if entry.blob_size == 0 || entry.blob.is_null() {
                 Ok(None)
@@ -126,8 +126,7 @@ mod platform {
             };
             CredFree(credential.cast());
             result
-        };
-        result
+        }
     }
 
     pub(crate) fn save(service: Service, value: &str) -> io::Result<()> {

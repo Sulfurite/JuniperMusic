@@ -190,7 +190,10 @@ impl Window {
     /// The Win32 window handle, for `system_media` (taskbar buttons and media session).
     #[cfg(windows)]
     pub(in crate::desktop) fn hwnd(&self) -> Option<isize> {
-        use winit::raw_window_handle::{HasWindowHandle, RawWindowHandle};
+        // Tests' stand-in window has its own `window_handle`; the real one needs the trait.
+        #[cfg(not(test))]
+        use winit::raw_window_handle::HasWindowHandle;
+        use winit::raw_window_handle::RawWindowHandle;
         match self.native.window_handle().ok()?.as_raw() {
             RawWindowHandle::Win32(handle) => Some(handle.hwnd.get()),
             _ => None,

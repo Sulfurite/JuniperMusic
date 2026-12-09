@@ -55,12 +55,13 @@ pub(super) fn system_animations_enabled() -> bool {
     {
         #[link(name = "user32")]
         unsafe extern "system" {
-            fn SystemParametersInfoW(action: u32, param: u32, data: *mut i32, flags: u32) -> i32;
+            // The same signature as `native::input::wheel_lines` declares, or the two clash.
+            fn SystemParametersInfoW(action: u32, param: u32, value: *mut core::ffi::c_void, ini: u32) -> i32;
         }
         const SPI_GETCLIENTAREAANIMATION: u32 = 0x1042;
-        let mut enabled = 1;
+        let mut enabled: i32 = 1;
         // SAFETY: SPI_GETCLIENTAREAANIMATION writes a single BOOL to `enabled`.
-        unsafe { SystemParametersInfoW(SPI_GETCLIENTAREAANIMATION, 0, &mut enabled, 0) };
+        unsafe { SystemParametersInfoW(SPI_GETCLIENTAREAANIMATION, 0, (&raw mut enabled).cast(), 0) };
         enabled != 0
     }
     #[cfg(not(windows))]
