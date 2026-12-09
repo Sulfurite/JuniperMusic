@@ -74,7 +74,7 @@ body:has(#juniper[data-stars="true"]) { background: #050505; }
     box-shadow: none;
 }
 #juniper[data-stars="true"]:not([data-lyrics-style="spicy"]) :is(.lyrics-panel, .lyrics-stage, .lyrics-stage-lines) {
-    background: transparent;
+    --stage-fade: #05060a; background: transparent;
 }
 #juniper[data-stars="true"] .artist-hero { --artist-floor: transparent; }
 /* Pages coloured by the cover or the theme (the header stripes upstream removes) stay black. */

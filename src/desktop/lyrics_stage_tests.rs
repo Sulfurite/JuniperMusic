@@ -280,6 +280,43 @@ fn stage_options_show_and_hide_their_parts() {
     }
 }
 
+/// The poster and «only the progress» options: the artwork fills the left from top to bottom,
+/// the corner keeps the title with a seekable bar and its times, and the lines stay clear of both.
+#[test]
+fn poster_and_progress_only() {
+    use crate::model::{LyricStageArtwork, LyricStageBackground};
+    let runtime = runtime();
+    let _runtime = runtime.enter();
+    for style in STYLES {
+        let (mut doc, ui) = stage_in(style, [1280, 720]);
+        doc.update(|| ui.settings(|s| {
+            s.extensions.lyric_stage_options.artwork = LyricStageArtwork::Poster;
+            s.extensions.lyric_stage_options.controls = crate::model::LyricStageControls::Progress;
+        }));
+        assert!(doc.rect(".lyrics-stage[data-artwork=\"poster\"]").is_some(), "{style:?}");
+        assert!(doc.rect(".lyrics-stage-cover").is_none(), "{style:?}: no small cover beside the poster");
+        assert!(doc.rect(".player-controls").is_none(), "{style:?}: no buttons, only the progress");
+        let bar = doc.rect(".lyrics-stage-now .now-progress .native-slider").expect("the progress bar");
+        let times = doc.rect(".lyrics-stage-now .now-times").expect("the times");
+        let title = doc.rect(".lyrics-stage-title").expect("title");
+        assert!(bar.width >= 300.0 && bar.y > title.y + title.height - 0.5, "{style:?}: {bar:?} under {title:?}");
+        assert!(times.y >= bar.y + bar.height - 0.5, "{style:?}: the times under the bar, {times:?} {bar:?}");
+        let lines = doc.rect(".lyrics-stage-lines").expect("lines");
+        assert!(lines.x >= 1280.0 * 0.4, "{style:?}: the lines on the right, {lines:?}");
+        assert!(!overlap(&bar, &lines) && !overlap(&title, &lines), "{style:?}");
+        // Over the theme's colour the poster is a picture faded into it.
+        doc.update(|| ui.settings(|s| s.extensions.lyric_stage_options.background = LyricStageBackground::Theme));
+        let poster = doc.rect(".lyrics-stage-poster").expect("the poster picture");
+        assert!(poster.x <= 0.5 && poster.height >= 719.0 && poster.width <= 1280.0 * 0.62 + 0.5, "{style:?}: {poster:?}");
+        doc.update(|| ui.settings(|s| s.extensions.lyric_stage_options.controls = crate::model::LyricStageControls::Hidden));
+        assert!(doc.rect(".player-controls").is_none() && doc.rect(".now-progress").is_none(), "{style:?}: nothing but the title");
+        assert!(doc.rect(".lyrics-stage-title").is_some(), "{style:?}");
+        doc.update(|| ui.settings(|s| s.extensions.lyric_stage_options.controls = crate::model::LyricStageControls::Buttons));
+        assert!(doc.rect(".lyrics-stage-now .player-controls").is_some(), "{style:?}: the buttons are back");
+        doc.assert_tree_consistent();
+    }
+}
+
 /// Every style has the stage's settings menu, which holds the stage's options.
 #[test]
 fn every_style_has_the_stage_settings() {
@@ -309,6 +346,12 @@ fn stage_snapshots() {
             doc.screenshot(&format!("stage-{style:?}-{width}x{height}"));
             doc.update(|| ui.settings(|s| s.extensions.lyric_stage_options.artwork = crate::model::LyricStageArtwork::Hidden));
             doc.screenshot(&format!("stage-{style:?}-{width}x{height}-no-artwork"));
+            doc.update(|| ui.settings(|s| {
+                s.extensions.lyric_stage_options.artwork = crate::model::LyricStageArtwork::Poster;
+                s.extensions.lyric_stage_options.background = crate::model::LyricStageBackground::Theme;
+                s.extensions.lyric_stage_options.controls = crate::model::LyricStageControls::Progress;
+            }));
+            doc.screenshot(&format!("stage-{style:?}-{width}x{height}-poster"));
         }
     }
 }

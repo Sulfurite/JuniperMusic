@@ -137,13 +137,11 @@ enum Kind {
     Artist,
     Album,
     Playlist,
-    Video,
     Station,
 }
 
 impl Kind {
-    const ALL: [Self; 6] =
-        [Self::Song, Self::Artist, Self::Album, Self::Playlist, Self::Video, Self::Station];
+    const ALL: [Self; 5] = [Self::Song, Self::Artist, Self::Album, Self::Playlist, Self::Station];
 
     fn title(self) -> &'static str {
         match self {
@@ -151,7 +149,6 @@ impl Kind {
             Self::Artist => t("Артисты"),
             Self::Album => t("Альбомы"),
             Self::Playlist => t("Плейлисты"),
-            Self::Video => t("Видеоклипы"),
             Self::Station => t(crate::radio::SEARCH_GROUP),
         }
     }
@@ -162,7 +159,6 @@ impl Kind {
             Self::Artist => t("Артист"),
             Self::Album => t("Альбом"),
             Self::Playlist => t("Плейлист"),
-            Self::Video => t("Видеоклип"),
             Self::Station => t("Радиостанция"),
         }
     }
@@ -247,7 +243,7 @@ impl Entry {
                 Some("albums") => Kind::Album,
                 Some("playlists") => Kind::Playlist,
                 Some("stations") => Kind::Station,
-                _ => Kind::Video,
+                _ => return None,
             }),
             _ => None,
         }
@@ -802,7 +798,6 @@ fn Hit(entry: Entry, top: bool) -> Element {
     let kind = entry.kind();
     let class = match kind {
         Some(Kind::Artist) => "search-cover round",
-        Some(Kind::Video) => "search-cover wide",
         _ => "search-cover",
     };
     let label = kind.map_or("", Kind::single);

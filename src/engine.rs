@@ -44,11 +44,11 @@ pub enum Event {
     Search(u64, Result<Arc<Page>, ApiError>),
     CollectionTracks(u64, Result<Arc<Page>, ApiError>),
     Wave(u64, crate::model::WaveMode, Result<Vec<Track>, ApiError>),
+    /// The next songs of a song-sequence station, answering `Command::StationTracks`.
+    StationTracks(u64, String, Result<Vec<Track>, ApiError>),
     ArtistData(u64, Provider, Option<Arc<ArtistInfo>>),
     /// Beautiful Release Date data of a song id; `None` when the lookup timed out.
     ReleaseInfo(String, Option<crate::desktop::release_date::ReleaseInfo>),
-    /// The Apple Music clip of a song, answering `Command::MusicVideo`.
-    MusicVideo(u64, Result<Option<Box<crate::catalog::Collection>>, ApiError>),
     Storefronts(Result<Vec<Storefront>, ApiError>),
     Playback(u64, State),
     PlayFailed(u64, &'static str),
@@ -79,10 +79,10 @@ pub enum Command {
     Search(u64, Option<ViewQuery>),
     CollectionTracks(u64, Box<crate::catalog::Collection>),
     Wave(u64, crate::model::WaveMode, Track, Vec<String>),
+    StationTracks(u64, Box<crate::radio::Station>),
     ArtistData(u64, Provider, Option<Lookup>),
     /// Original release date, release type and label of a song, answered with `Event::ReleaseInfo`.
     ReleaseInfo(Track),
-    MusicVideo(u64, Box<Track>),
     Storefronts,
     Play {
         generation: u64,
@@ -167,6 +167,7 @@ impl Engine {
                         page_jobs: VecDeque::new(),
                         collection_tracks: None,
                         wave: None,
+                        station: None,
                         artist_data: Default::default(),
                         library_prefetch: None,
                         resolve: None,
@@ -253,6 +254,7 @@ struct Actor {
     page_jobs: VecDeque<JoinHandle<()>>,
     collection_tracks: Option<JoinHandle<()>>,
     wave: Option<JoinHandle<()>>,
+    station: Option<JoinHandle<()>>,
     artist_data: std::collections::HashMap<Provider, JoinHandle<()>>,
     library_prefetch: Option<JoinHandle<()>>,
     resolve: Option<JoinHandle<()>>,
@@ -429,6 +431,18 @@ impl Actor {
                     events.send(Event::Wave(id, mode, result));
                 }));
             }
+            Command::StationTracks(id, station) => {
+                abort(&mut self.station);
+                let catalog = self.catalog.clone();
+                let events = self.events.clone();
+                self.station = Some(tokio::spawn(async move {
+                    let result = match catalog {
+                        Some(catalog) => catalog.station_tracks(&station).await,
+                        None => Err(ApiError::NoSession),
+                    };
+                    events.send(Event::StationTracks(id, station.id, result));
+                }));
+            }
             Command::ArtistData(id, provider, lookup) => {
                 if let Some(job) = self.artist_data.remove(&provider) {
                     job.abort();
@@ -464,17 +478,6 @@ impl Actor {
                         None => None,
                     };
                     events.send(Event::ReleaseInfo(id, info));
-                });
-            }
-            Command::MusicVideo(id, track) => {
-                let catalog = self.catalog.clone();
-                let events = self.events.clone();
-                tokio::spawn(async move {
-                    let result = match catalog {
-                        Some(catalog) => catalog.music_video(&track).await.map(|video| video.map(Box::new)),
-                        None => Err(ApiError::NoSession),
-                    };
-                    events.send(Event::MusicVideo(id, result));
                 });
             }
             Command::Play {
@@ -1153,6 +1156,7 @@ impl Actor {
         abort(&mut self.favorite_index);
         {
             abort(&mut self.wave);
+            abort(&mut self.station);
             for (_, job) in self.artist_data.drain() {
                 job.abort();
             }

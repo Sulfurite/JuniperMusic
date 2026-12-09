@@ -1342,11 +1342,6 @@ mod whole_app {
         include!("lyrics_stage_tests.rs");
     }
 
-    /// Apple Music clips: the song menu, the video page and the preview (music_video_tests.rs).
-    mod music_video {
-        include!("music_video_tests.rs");
-    }
-
     /// Settings → Extensions, the catalogue of extensions and themes (`marketplace.rs`): its
     /// tabs, search, sorting, buttons and settings dialog in the whole app, and the generator of
     /// its card previews, rendered from the app itself: `cargo test --locked

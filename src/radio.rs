@@ -21,7 +21,7 @@ pub const RECENT_GROUP: &str = n_("Недавние станции");
 pub const SEARCH_GROUP: &str = n_("Станции");
 
 /// Shown when the connected Native Core reports `"liveRadio": false` (no AAC decoder).
-pub const UNSUPPORTED: &str = n_("Это ядро не умеет играть радио: эфир Apple Music идёт в AAC, а в Native Core нет декодера AAC. Обновите ядро или установите кодек AAC.");
+pub const UNSUPPORTED: &str = n_("Это ядро не умеет играть прямой эфир: он идёт в AAC, а в этой сборке Native Core нет декодера AAC. Станции из песен работают; для эфира соберите ядро с AAC.");
 /// Shown when a card carries no usable station id.
 pub const INVALID: &str = n_("Apple Music вернул станцию без идентификатора.");
 
@@ -111,7 +111,6 @@ impl Station {
             motion_tall: None,
             motion_wide: None,
             name_logo: None,
-            preview_url: None,
             url: self.url.clone(),
             live: self.live,
         }

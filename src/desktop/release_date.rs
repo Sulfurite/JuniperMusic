@@ -581,7 +581,7 @@ pub(super) enum Placement {
 }
 
 fn stop_window_drag(event: MouseEvent) {
-    if true && event.trigger_button() == Some(MouseButton::Primary) {
+    if event.trigger_button() == Some(MouseButton::Primary) {
         event.stop_propagation();
     }
 }

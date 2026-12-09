@@ -427,7 +427,7 @@ url() в CSS пакета — только data:image/…	url() in a package's C
 текст длиннее {} символов	text is longer than {} characters
 у кнопки нет подписи	the button has no label
 # Settings
-Apple Music, регион, клипы и версия.	Apple Music, region, music videos and version.
+Apple Music, регион и версия.	Apple Music, region and version.
 Discord не запущен	Discord isn't running
 Discord не принял ID	Discord rejected the ID
 ID приложения	Application ID
@@ -743,7 +743,7 @@ Apple Music вернул станцию без идентификатора.	App
 Радио Apple Music	Apple Music Radio
 Станции	Stations
 Станция Apple Music	Apple Music station
-Это ядро не умеет играть радио: эфир Apple Music идёт в AAC, а в Native Core нет декодера AAC. Обновите ядро или установите кодек AAC.	This core can't play radio: Apple Music broadcasts in AAC, and Native Core has no AAC decoder. Update the core or install an AAC codec.
+Это ядро не умеет играть прямой эфир: он идёт в AAC, а в этой сборке Native Core нет декодера AAC. Станции из песен работают; для эфира соберите ядро с AAC.	This core cannot play live broadcasts: they are AAC, and this Native Core build has no AAC decoder. Song stations work; build the core with AAC for live radio.
 # Package UI
 Журнал расширения	Extension log
 Не загрузились:	Failed to load:
@@ -824,3 +824,15 @@ id занят	id taken
 соединение прервалось	the connection dropped
 Хост не разрешил гостю управлять воспроизведением.	The host doesn't let the guest control playback.
 сервер ответил {}	the server answered {}
+Постер во всю высоту	Full-height poster
+Размывать дальние строки	Blur distant lines
+Чем дальше строка от текущей, тем сильнее она размыта.	The further a line is from the current one, the more it is blurred.
+Работает со стилем Spicy Lyrics.	Works with the Spicy Lyrics style.
+Зерно плёнки	Film grain
+Мелкое зерно поверх размытой обложки.	Fine grain over the blurred artwork.
+Подбираем песни станции…	Picking the station’s songs…
+Станция не прислала песен.	The station sent no songs.
+Управление на весь экран	Full-screen controls
+Кнопки	Buttons
+Полоса прогресса	Progress bar
+Ничего	Nothing

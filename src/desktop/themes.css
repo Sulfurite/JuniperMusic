@@ -381,7 +381,7 @@
     color: color-mix(in srgb, var(--text) 30%, transparent);
 }
 /* In the light schemes the stage stays on the dark base the artwork and Spicy styles draw their light text on. */
-#juniper:is([data-palette="nord-dark"], [data-palette="catppuccin-mocha"]):not([data-stars="true"], [data-theme="light"]) .lyrics-stage { background-color: var(--spice-main); }
+#juniper:is([data-palette="nord-dark"], [data-palette="catppuccin-mocha"]):not([data-stars="true"], [data-theme="light"]) .lyrics-stage { --stage-bg: var(--spice-main); background-color: var(--stage-bg); }
 
 /* ---------- Sleek: Cherry, Deep ---------- */
 /* Sidebar: a gradient from sidebar to player, nav-active behind the current page. */

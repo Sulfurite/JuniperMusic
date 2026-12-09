@@ -21,7 +21,6 @@ mod starfield;
 #[cfg(test)]
 mod i18n_tests;
 mod themes;
-mod video;
 
 use crate::{
     engine::{Engine, Event as CoreEvent},
@@ -268,9 +267,6 @@ fn App() -> Element {
                 playback |= together_playback;
                 queue |= together_playback;
                 structural |= player.poll_settings_write();
-                let clip_changed = player.poll_clip();
-                structural |= clip_changed;
-                playback |= clip_changed;
                 if player
                     .dirty
                     .is_some_and(|time| time.elapsed() >= Duration::from_millis(400))
@@ -384,9 +380,7 @@ fn App() -> Element {
     // instead of leaving a memoized one with the old text.
     let language = crate::i18n::current().code();
     rsx! {
-        if true {
-            NativeBackground { enabled: settings.extensions.cosmic_sky, animated: animations, motion: settings.extensions.cosmic_motion, resizing: rail.is_some() }
-        }
+        NativeBackground { enabled: settings.extensions.cosmic_sky, animated: animations, motion: settings.extensions.cosmic_motion, resizing: rail.is_some() }
         plugins::ui::Styles {}
         for language in [language] {
         div {
@@ -675,7 +669,6 @@ fn save_window(ui: Ui, window: &shell::Window) {
 fn finish_close(ui: Ui, window: &shell::Window) {
     save_window(ui, window);
     let mut state = ui.player;
-    state.write().video.stop();
     state.write().flush_settings();
     window.close();
 }

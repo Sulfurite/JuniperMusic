@@ -443,6 +443,12 @@ pub struct LyricStageSettings {
     pub up_next: bool,
     pub artwork: LyricStageArtwork,
     pub background: LyricStageBackground,
+    /// Lines further from the sung one are blurred more (Spicy Lyrics).
+    pub blur_lines: bool,
+    /// Fine film grain over the blurred artwork.
+    pub grain: bool,
+    /// What the stage shows for playback: the buttons, only a progress bar, or nothing.
+    pub controls: LyricStageControls,
 }
 
 impl Default for LyricStageSettings {
@@ -452,6 +458,9 @@ impl Default for LyricStageSettings {
             up_next: true,
             artwork: LyricStageArtwork::default(),
             background: LyricStageBackground::default(),
+            blur_lines: true,
+            grain: false,
+            controls: LyricStageControls::default(),
         }
     }
 }
@@ -461,6 +470,20 @@ impl Default for LyricStageSettings {
 pub enum LyricStageArtwork {
     #[default]
     Left,
+    /// The artwork fills the left of the window from top to bottom and fades into the background.
+    Poster,
+    Hidden,
+}
+
+/// The playback controls of the full-screen lyrics.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum LyricStageControls {
+    /// Shuffle, previous, play, next and repeat (under the artwork or the title).
+    #[default]
+    Buttons,
+    /// A thin seekable bar with the times, under the title.
+    Progress,
+    /// Nothing: only the title, as on a stage.
     Hidden,
 }
 

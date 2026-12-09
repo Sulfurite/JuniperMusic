@@ -311,8 +311,6 @@ fn PageBody(page: VisiblePage, view: View, tab: LibraryTab) -> Element {
                 h1 { {t("Исполнители песни")} }
                 p { class: "subtle", "{item.name}" }
                 if page.empty() { p { class: "empty", {t("В каталоге Apple Music не удалось найти исполнителя этой песни.")} } }
-            } else if let Some(item) = data.filter(|item| item.kind == "music-videos").cloned() {
-                super::video::MusicVideo { item }
             } else if let Some(item) = data.cloned() {
                 CollectionHeader { item, tracks: collection_tracks.cloned().collect::<Vec<_>>() }
             }
@@ -339,12 +337,11 @@ fn PageBody(page: VisiblePage, view: View, tab: LibraryTab) -> Element {
                     }).collect::<Vec<_>>();
                     let artist_section = artist.and_then(|_| [
                         ArtistSection::TopSongs, ArtistSection::Albums, ArtistSection::Singles,
-                        ArtistSection::MusicVideos, ArtistSection::AppearsOn, ArtistSection::SimilarArtists,
+                        ArtistSection::AppearsOn, ArtistSection::SimilarArtists,
                     ].into_iter().find(|section| section.title() == group.title));
                     // Artist pages show every section as one shelf that pages sideways.
                     let one_row = recent_home || artist_section.is_some();
                     let release_year = matches!(artist_section, Some(ArtistSection::Albums | ArtistSection::Singles));
-                    let videos = collections.iter().all(|item| item.kind == "music-videos");
                     let artist_link = artist.cloned();
                     let more_by_artist = album && group.title.starts_with(crate::catalog::MORE_BY);
                     let album_shelf = album && (more_by_artist || group.title == crate::catalog::YOU_MIGHT_LIKE);
@@ -368,13 +365,13 @@ fn PageBody(page: VisiblePage, view: View, tab: LibraryTab) -> Element {
                             }
                             if !collections.is_empty() {
                                 if one_row {
-                                    CardStrip { label: title.clone(), videos,
+                                    CardStrip { label: title.clone(),
                                         for item in collections.into_iter().take(if recent_home { 20 } else { usize::MAX }) {
                                             Card { key: "{item.kind}-{item.id}", item: item.clone(), release_year }
                                         }
                                     }
                                 } else {
-                                    div { class: "cards", class: if videos { "video-cards" },
+                                    div { class: "cards",
                                         for item in collections {
                                             Card {
                                                 key: "{item.kind}-{item.id}", item: item.clone(),
@@ -473,7 +470,6 @@ fn Card(
     let ui = use_context::<Ui>();
     let menu = super::controls::use_menu_scope();
     let artist = is_artist(&item);
-    let video = item.kind == "music-videos";
     let view = ui.player.peek().view;
     let art = item.art.clone();
     let motion = animated
@@ -497,12 +493,6 @@ fn Card(
     let title = item.name.clone();
     let subtitle = if release_year && !item.year.is_empty() {
         item.year.clone()
-    } else if video && !item.year.is_empty() {
-        if item.artist.is_empty() {
-            item.year.clone()
-        } else {
-            format!("{} · {}", item.artist, item.year)
-        }
     } else {
         item.artist.clone()
     };
@@ -515,12 +505,12 @@ fn Card(
     let open = item.clone();
     let play = item.clone();
     rsx! {
-        article { class: "card-tile", class: if featured { "featured" }, class: if artist { "artist-card" }, class: if video { "video-card" }, onmousedown: menu.on_context_down(ui), oncontextmenu: menu.on_context(ui),
+        article { class: "card-tile", class: if featured { "featured" }, class: if artist { "artist-card" }, onmousedown: menu.on_context_down(ui), oncontextmenu: menu.on_context(ui),
             button { class: "music-card",
                 onclick: move |_| ui.update(|p| p.open_collection(open.clone())),
                 Cover { art, motion, mosaic: item.mosaic.clone(), pixels: if featured { 720 } else { 400 }, eager: featured }
                 span { class: "card-copy",
-                    if true && featured && view == View::ForYou {
+                    if featured && view == View::ForYou {
                         PosterTitle { title }
                     } else {
                         strong { title: "{title}", "{title}" }
@@ -664,13 +654,13 @@ fn AlbumShelf(title: String, items: Vec<Collection>, artist: Option<Collection>)
 }
 
 #[component]
-fn CardStrip(label: String, #[props(default)] videos: bool, children: Element) -> Element {
+fn CardStrip(label: String, children: Element) -> Element {
     use std::sync::atomic::{AtomicU64, Ordering};
     static NEXT_STRIP: AtomicU64 = AtomicU64::new(0);
     let id = use_hook(|| format!("card-strip-{}", NEXT_STRIP.fetch_add(1, Ordering::Relaxed)));
     rsx! {
-        div { class: "card-strip", "data-kind": if videos { "video" } else { "music" },
-            div { id: "{id}", class: "cards one-row", class: if videos { "video-cards" },
+        div { class: "card-strip",
+            div { id: "{id}", class: "cards one-row",
                 tabindex: "0", role: "region", "aria-label": "{label}",
                 {children}
             }
@@ -689,7 +679,7 @@ fn StripStep(target: String, previous: bool) -> Element {
     };
     rsx! {
         button { class: "strip-step {class}", "data-strip-step": "{direction}",
-            "aria-label": label, title: label, hidden: !true,
+            "aria-label": label, title: label,
             onclick: move |_| {
                 {
                     let window = super::shell::window();
@@ -1827,6 +1817,10 @@ pub(super) fn LyricsStage() -> Element {
     let track = player.settings.queue.current.as_ref();
     let options = &player.settings.extensions.lyric_stage_options;
     let artwork = options.artwork == crate::model::LyricStageArtwork::Left;
+    let poster = options.artwork == crate::model::LyricStageArtwork::Poster;
+    let controls = options.controls;
+    let buttons = controls == crate::model::LyricStageControls::Buttons;
+    let progress = controls == crate::model::LyricStageControls::Progress;
     let backdrop = StageBackdrop::of(&player);
     let has_backdrop = backdrop.is_some();
     // The song that plays after this one: radio picks its own, so it has none to show.
@@ -1836,23 +1830,38 @@ pub(super) fn LyricsStage() -> Element {
     let now = options.now_playing.then_some(track).flatten();
     rsx! {
         main { class: "lyrics-stage", "aria-label": t("Текст на весь экран"),
-            "data-artwork": if artwork { "left" } else { "hidden" },
+            "data-artwork": if artwork { "left" } else if poster { "poster" } else { "hidden" },
             "data-background": if has_backdrop { "artwork" } else { "theme" },
+            "data-controls": match controls {
+                crate::model::LyricStageControls::Buttons => "buttons",
+                crate::model::LyricStageControls::Progress => "progress",
+                crate::model::LyricStageControls::Hidden => "hidden",
+            },
+            "data-next": next.is_some().to_string(),
             if let Some(backdrop) = backdrop {
                 super::lyric_sync::LyricsBackdrop { mode: backdrop.mode, art: track.and_then(|track| track.art.clone()),
-                    artist: backdrop.artist, animated: backdrop.animated, blur: backdrop.blur, fps: backdrop.fps }
+                    artist: backdrop.artist, animated: backdrop.animated, blur: backdrop.blur, fps: backdrop.fps,
+                    grain: backdrop.grain, poster: poster.then(|| track.and_then(|track| track.art.clone())).flatten() }
+            }
+            // Over the artwork background the shader draws the poster; over the theme's colour
+            // it is a picture whose edge a gradient fades into that colour.
+            if poster && !has_backdrop {
+                div { class: "lyrics-stage-poster", "aria-hidden": "true",
+                    Cover { art: track.and_then(|track| track.art.clone()), pixels: 1200, eager: true }
+                    div { class: "lyrics-stage-poster-fade" }
+                }
             }
             super::controls::WindowDrag { class: "lyrics-window-drag" }
             if artwork {
                 div { class: "lyrics-stage-cover",
                     div { class: "lyrics-stage-stack",
                         Cover { art: track.and_then(|track| track.art.clone()), pixels: 720, eager: true }
-                        super::controls::PlayerControls {}
+                        if buttons { super::controls::PlayerControls {} }
                     }
                 }
             }
             section { class: "lyrics-stage-lines", LyricsPanel { stage: true } }
-            if now.is_some() || !artwork {
+            if now.is_some() || (!artwork && buttons) || progress {
                 div { class: "lyrics-stage-now",
                     if let Some(track) = now {
                         div { class: "lyrics-stage-title",
@@ -1862,8 +1871,12 @@ pub(super) fn LyricsStage() -> Element {
                             }
                         }
                     }
-                    // Without the artwork column, the controls sit under the title.
-                    if !artwork { super::controls::PlayerControls {} }
+                    if progress {
+                        super::controls::NowProgress {}
+                    } else if !artwork && buttons {
+                        // Without the artwork column, the controls sit under the title.
+                        super::controls::PlayerControls {}
+                    }
                 }
             }
             if let Some(next) = next {
@@ -1888,6 +1901,7 @@ struct StageBackdrop {
     animated: bool,
     blur: f64,
     fps: u8,
+    grain: bool,
 }
 
 impl StageBackdrop {
@@ -1898,8 +1912,9 @@ impl StageBackdrop {
             return None;
         }
         let animate = settings.animations && super::shell::system_animations_enabled();
+        let grain = settings.extensions.lyric_stage_options.grain;
         if settings.extensions.lyrics_style != LyricsStyle::Spicy {
-            return Some(Self { mode: LyricsBackground::Dynamic, artist: None, animated: animate, blur: 0.0, fps: 30 });
+            return Some(Self { mode: LyricsBackground::Dynamic, artist: None, animated: animate, blur: 0.0, fps: 30, grain });
         }
         // Spicy Lyrics keeps its own choice of background, now under the whole stage.
         let spicy = &settings.extensions.spicy_lyrics;
@@ -1920,6 +1935,7 @@ impl StageBackdrop {
             animated: animate && spicy.animate_background,
             blur: spicy.background_blur.clamp(0.0, 67.0),
             fps: spicy.frame_rate,
+            grain,
         })
     }
 }
@@ -2024,6 +2040,7 @@ fn LyricsPanel(#[props(default)] stage: bool) -> Element {
         frame_rate: options.frame_rate,
         simple: options.simple,
         minimal: stage && spicy && options.minimal,
+        blur: !stage || player.settings.extensions.lyric_stage_options.blur_lines,
         font_size: if stage {
             (size * if spicy { 1.65 } else { 1.38 }).clamp(21.0, 56.0)
         } else {

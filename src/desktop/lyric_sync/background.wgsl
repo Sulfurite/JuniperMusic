@@ -5,14 +5,17 @@
 struct Params {
     // time, transition progress, dynamic (1) or still image (0), output aspect
     frame: vec4<f32>,
-    // current and previous image aspects, previous is black (1), unused
+    // current and previous image aspects, previous is black (1), film grain strength
     aspects: vec4<f32>,
+    // poster opacity (0 without one), poster aspect, widest share of the window, unused
+    poster: vec4<f32>,
 }
 
 @group(0) @binding(0) var photo: texture_2d<f32>;
 @group(0) @binding(1) var old_photo: texture_2d<f32>;
 @group(0) @binding(2) var linear_sampler: sampler;
 @group(0) @binding(3) var<uniform> params: Params;
+@group(0) @binding(4) var poster: texture_2d<f32>;
 
 struct Varying {
     @builtin(position) position: vec4<f32>,
@@ -38,6 +41,22 @@ fn css_saturate(color: vec3<f32>, amount: f32) -> vec3<f32> {
 
 fn noise(pixel: vec2<f32>) -> f32 {
     return fract(sin(dot(pixel, vec2<f32>(12.9898, 78.233))) * 43758.5453);
+}
+
+// PCG hash of an integer pixel: an even, pattern-free value in [0, 1) on every GPU.
+fn hash(pixel: vec2<f32>) -> f32 {
+    var v = u32(pixel.x) * 1973u + u32(pixel.y) * 9277u + 26699u;
+    v = v * 747796405u + 2891336453u;
+    v = ((v >> ((v >> 28u) + 4u)) ^ v) * 277803737u;
+    return f32((v >> 22u) ^ v) / 4294967295.0;
+}
+
+// Film grain: still noise, stronger in the mid-tones as on film, so it adds no motion
+// and no cost to an unchanged frame.
+fn grain(color: vec3<f32>, pixel: vec2<f32>, strength: f32) -> vec3<f32> {
+    let luma = dot(color, vec3<f32>(0.2126, 0.7152, 0.0722));
+    let weight = 0.35 + 0.65 * (1.0 - abs(luma * 2.0 - 1.0));
+    return color + (hash(pixel) - 0.5) * strength * weight;
 }
 
 @fragment
@@ -75,6 +94,26 @@ fn fragment(in: Varying) -> @location(0) vec4<f32> {
         let base = select(outgoing, incoming, zoomed.x >= 1.0 - progress);
         let graded = clamp((base * 0.55 - 0.5) * 1.05 + 0.5, vec3<f32>(0.0), vec3<f32>(1.0));
         color = css_saturate(graded, 1.7);
+    }
+    // The poster: the sharp artwork over the left of the window, full height, dissolving into
+    // the background towards its right edge (Blitz has no mask-image, so it is drawn here).
+    if (params.poster.x > 0.0) {
+        let stage = params.frame.w;
+        let image = params.poster.y;
+        let box = min(image / stage, params.poster.z);
+        let box_aspect = box * stage;
+        var p = vec2<f32>(in.uv.x / box, in.uv.y);
+        if (image > box_aspect) {
+            p.x = 0.5 + (p.x - 0.5) * box_aspect / image;
+        } else {
+            p.y = 0.5 + (p.y - 0.5) * image / box_aspect;
+        }
+        let sharp = textureSampleLevel(poster, linear_sampler, p, 0.0).rgb;
+        let edge = 1.0 - smoothstep(box * 0.38, box, in.uv.x);
+        color = mix(color, sharp, edge * edge * params.poster.x);
+    }
+    if (params.aspects.w > 0.0) {
+        color = grain(color, in.position.xy, params.aspects.w);
     }
     return vec4<f32>(clamp(color, vec3<f32>(0.0), vec3<f32>(1.0)), 1.0);
 }

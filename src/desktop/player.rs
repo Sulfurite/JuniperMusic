@@ -178,7 +178,6 @@ pub(super) struct Player {
     pub(super) engine: Option<Engine>,
     pub(super) connection: Connection,
     pub(super) settings: Settings,
-    pub(super) video: super::video::VideoState,
     pub(super) file: PathBuf,
     pub(super) dirty: Option<Instant>,
     settings_write: Option<std::sync::mpsc::Receiver<bool>>,
@@ -233,6 +232,8 @@ pub(super) struct Player {
     pub(super) plugins: super::plugins::Host,
     /// The station on air; `None` while songs from the queue play.
     pub(super) radio: Option<crate::radio::Station>,
+    /// A song-sequence station (personal, artist, genre) whose songs fill the queue.
+    pub(super) station_flow: Option<super::radio::StationFlow>,
     /// Listen Together: the room and what it changed in the queue.
     pub(super) together: super::listen_together::Together,
 }
@@ -254,7 +255,6 @@ impl Player {
             engine,
             connection,
             settings,
-            video: super::video::VideoState::default(),
             file,
             dirty: None,
             settings_write: None,
@@ -301,6 +301,7 @@ impl Player {
             collection_request: 0,
             pending_collection: None,
             radio: None,
+            station_flow: None,
             cover_tone: None,
             tone_requested: None,
             plugins: Default::default(),
@@ -522,6 +523,7 @@ impl Player {
                 });
                 self.favorite_index = Some(ids);
             }
+            Event::StationTracks(id, station, result) => self.station_tracks(id, &station, result),
             Event::Wave(id, mode, result) if id == self.generation && self.wave_pending => {
                 self.wave_pending = false;
                 if self.settings.extensions.wave_mode != mode
@@ -572,7 +574,6 @@ impl Player {
                 }
                 self.lyrics = Some(result);
             }
-            Event::MusicVideo(lookup, result) => self.music_video_found(lookup, result),
             Event::Notice(message) => self.notice(message),
             Event::AuthStage(stage) => self.login.stage(stage),
             Event::AuthFinished(result) => self.login.finish(result),
@@ -647,7 +648,6 @@ impl Player {
             motion_tall: None,
             motion_wide: None,
             name_logo: None,
-            preview_url: None,
             url: None,
             live: false,
         });
@@ -897,8 +897,11 @@ impl Player {
     }
 
     pub(super) fn launch_at(&mut self, track: Track, position: u64) {
-        self.video.stop();
         self.radio = None;
+        // Any song but the station's own ends a song station.
+        if self.station_flow.as_ref().is_some_and(|flow| !flow.plays(&track.id)) {
+            self.station_flow = None;
+        }
         self.pending_collection = None;
         self.deferred_lyric_seek = None;
         self.wave_pending = false;
@@ -936,11 +939,6 @@ impl Player {
             self.notice(t("Подключите Apple Music в настройках."));
             return;
         }
-        let pending_pause = self.video.was_waiting() && self.playback_running();
-        self.video.stop();
-        if pending_pause {
-            return;
-        }
         match self.state.status {
             Playback::Playing | Playback::Paused | Playback::Buffering => {
                 self.send(Command::Toggle)
@@ -965,6 +963,9 @@ impl Player {
                     .next(ended, self.settings.repeat, self.settings.shuffle)
         {
             self.launch(track);
+            self.continue_station();
+        } else if self.playable() && self.continue_station() {
+            // The station's next songs arrive with `Event::StationTracks`.
         } else if self.playable()
             && self.settings.extensions.wave_mode != WaveMode::Off
             && !self.wave_pending
@@ -1374,7 +1375,6 @@ impl Player {
     }
 
     pub(super) fn seek_to(&mut self, position: u64) {
-        self.video.suppress_resume();
         let position = position.min(self.duration());
         self.state.position = position;
         self.synced = Instant::now();

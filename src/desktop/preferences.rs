@@ -63,7 +63,7 @@ impl Category {
             Self::Lyrics => t("Синхронизация, размер и источники текстов."),
             Self::Extensions => t("Каталог расширений и тем: установка, удаление и настройки."),
             Self::Discord => t("Что вы слушаете — в вашем профиле Discord."),
-            Self::Account => t("Apple Music, регион, клипы и версия."),
+            Self::Account => t("Apple Music, регион и версия."),
         }
     }
 
@@ -374,7 +374,7 @@ fn LyricsSettings() -> Element {
 /// What the full-screen lyrics show beside the lines: in the settings and in the stage's menu.
 #[component]
 pub(super) fn LyricStageOptions() -> Element {
-    use crate::model::{LyricStageArtwork, LyricStageBackground};
+    use crate::model::{LyricStageArtwork, LyricStageBackground, LyricStageControls};
     let ui = use_context::<Ui>();
     let _ = ui.structure.read();
     let player = ui.player.peek();
@@ -389,15 +389,49 @@ pub(super) fn LyricStageOptions() -> Element {
             change: move |checked| ui.settings(|s| s.extensions.lyric_stage_options.up_next = checked) }
         SettingRow { label: t("Обложка"), dropdown: true,
             Dropdown { label: t("Обложка на весь экран"),
-                value: match options.artwork { LyricStageArtwork::Left => "left", LyricStageArtwork::Hidden => "hidden" },
-                change: move |value: String| ui.settings(|s| s.extensions.lyric_stage_options.artwork =
-                    if value == "hidden" { LyricStageArtwork::Hidden } else { LyricStageArtwork::Left }),
+                value: match options.artwork {
+                    LyricStageArtwork::Left => "left",
+                    LyricStageArtwork::Poster => "poster",
+                    LyricStageArtwork::Hidden => "hidden",
+                },
+                change: move |value: String| ui.settings(|s| s.extensions.lyric_stage_options.artwork = match value.as_str() {
+                    "poster" => LyricStageArtwork::Poster,
+                    "hidden" => LyricStageArtwork::Hidden,
+                    _ => LyricStageArtwork::Left,
+                }),
                 options: [
                     DropdownOption::new("left", t("Слева")),
+                    DropdownOption::new("poster", t("Постер во всю высоту")),
                     DropdownOption::new("hidden", t("Скрыта")),
                 ].into(),
             }
         }
+        SettingRow { label: t("Управление"), dropdown: true,
+            Dropdown { label: t("Управление на весь экран"),
+                value: match options.controls {
+                    LyricStageControls::Buttons => "buttons",
+                    LyricStageControls::Progress => "progress",
+                    LyricStageControls::Hidden => "hidden",
+                },
+                change: move |value: String| ui.settings(|s| s.extensions.lyric_stage_options.controls = match value.as_str() {
+                    "progress" => LyricStageControls::Progress,
+                    "hidden" => LyricStageControls::Hidden,
+                    _ => LyricStageControls::Buttons,
+                }),
+                options: [
+                    DropdownOption::new("buttons", t("Кнопки")),
+                    DropdownOption::new("progress", t("Полоса прогресса")),
+                    DropdownOption::new("hidden", t("Ничего")),
+                ].into(),
+            }
+        }
+        Switch { label: t("Размывать дальние строки"),
+            hint: if spicy { t("Чем дальше строка от текущей, тем сильнее она размыта.") } else { t("Работает со стилем Spicy Lyrics.") },
+            checked: options.blur_lines, disabled: !spicy,
+            change: move |checked| ui.settings(|s| s.extensions.lyric_stage_options.blur_lines = checked) }
+        Switch { label: t("Зерно плёнки"), hint: t("Мелкое зерно поверх размытой обложки."),
+            checked: options.grain, disabled: options.background != LyricStageBackground::Artwork,
+            change: move |checked| ui.settings(|s| s.extensions.lyric_stage_options.grain = checked) }
         SettingRow { label: t("Фон"),
             hint: if spicy { Some(t("Вид размытого фона Spicy Lyrics задаётся в его настройках.").to_owned()) } else { None },
             dropdown: true,
@@ -630,7 +664,7 @@ pub(super) fn SecretInput(
     rsx! {
         div { class: "secret-input",
             button { class: "button", disabled: prompting(), onclick: move |_| click(),
-                onkeydown: move |event| if true && activation_key(&event) { keyboard(); },
+                onkeydown: move |event| if activation_key(&event) { keyboard(); },
                 "{label}"
             }
             if failed() { small { role: "alert", {t("Не удалось открыть защищённый ввод.")} } }
@@ -684,15 +718,17 @@ pub(super) fn Switch(
     label: &'static str,
     #[props(into)] hint: Option<String>,
     checked: bool,
+    #[props(default)] disabled: bool,
     change: EventHandler<bool>,
 ) -> Element {
     rsx! {
-        div { class: "setting-row",
+        div { class: "setting-row", "data-disabled": disabled.to_string(),
             SettingText { label, hint }
             button { class: "toggle-switch", r#type: "button", role: "switch", "aria-checked": checked.to_string(), "aria-label": label,
-                onclick: move |_| change.call(!checked),
+                disabled,
+                onclick: move |_| if !disabled { change.call(!checked) },
                 onkeydown: move |event| {
-                    if true && activation_key(&event) { change.call(!checked); }
+                    if !disabled && activation_key(&event) { change.call(!checked); }
                 },
                 span { class: "switch-knob", "aria-hidden": "true" }
             }
@@ -920,56 +956,9 @@ pub(super) fn SignIn() -> Element {
                 p { class: "subtle", role: "alert", "{error}" }
                 button { class: "button primary", onclick: move |_| ui.update(begin_login), {t("Попробовать ещё раз")} }
             } else if stage == Some(AuthStage::Credentials) {
-                if true {
-                    NativeAppleCredentials {}
-                } else { form { class: "login-form", autocomplete: "off",
-                    onsubmit: move |event| {
-                        event.prevent_default();
-                        let mut username = Zeroizing::new(String::new());
-                        let mut password = Zeroizing::new(String::new());
-                        for (name, field) in event.values() {
-                            if let dioxus::html::FormValue::Text(text) = field {
-                                match name.as_str() {
-                                    "account" => username = Zeroizing::new(text),
-                                    "pass" => password = Zeroizing::new(text),
-                                    _ => {}
-                                }
-                            }
-                        }
-                        if !username.trim().is_empty() && !password.is_empty() {
-                            ui.update(|p| {
-                                p.login.stage = Some(AuthStage::Working);
-                                p.send(Command::AuthCredentials { username, password });
-                            });
-                        }
-                    },
-                    label { {t("Почта или телефон")},
-                        input { r#type: "text", name: "account", autofocus: true, required: true, maxlength: "256", autocomplete: "off" }
-                    }
-                    label { {t("Пароль")},
-                        input { r#type: "password", name: "pass", required: true, maxlength: "512", autocomplete: "new-password" }
-                    }
-                    button { class: "button primary", r#type: "submit", {t("Продолжить")} }
-                } }
+                NativeAppleCredentials {}
             } else if stage == Some(AuthStage::Code) {
-                if true {
-                    NativeAppleCode {}
-                } else { form { class: "login-form", autocomplete: "off",
-                    onsubmit: move |event| {
-                        event.prevent_default();
-                        if let Some(dioxus::html::FormValue::Text(code)) = event.get_first("code") {
-                            let code = Zeroizing::new(code);
-                            if code.len() == 6 && code.bytes().all(|byte| byte.is_ascii_digit()) {
-                                ui.update(|p| { p.login.stage = Some(AuthStage::Working); p.send(Command::AuthCode(code)); });
-                            }
-                        }
-                    },
-                    label { {t("Шестизначный код с доверенного устройства")},
-                        input { r#type: "text", name: "code", inputmode: "numeric", pattern: "[0-9]{6}",
-                            autocomplete: "off", autofocus: true, required: true, maxlength: "6" }
-                    }
-                    button { class: "button primary", r#type: "submit", {t("Подтвердить")} }
-                } }
+                NativeAppleCode {}
             } else {
                 super::controls::Loading {
                     label: match stage {

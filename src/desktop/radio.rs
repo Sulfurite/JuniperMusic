@@ -12,19 +12,51 @@ use super::{
 };
 use crate::{
     i18n::{n_, t, tf},
-    catalog::{Collection, Page},
+    catalog::{ApiError, Collection, Page},
     engine::{Command, Connection},
-    model::{Playback, State},
+    model::{Playback, State, Track},
     radio::{self, Station},
 };
 use dioxus::prelude::*;
-use std::{sync::Arc, time::Instant};
+use std::{collections::HashSet, sync::Arc, time::Instant};
+
+/// Songs left in the queue when the next ones of a station are asked for, so the station
+/// plays on without a gap.
+const STATION_PREFETCH: usize = 2;
+/// The songs of a station the player remembers to tell them from songs the user queued.
+const STATION_MEMORY: usize = 400;
+
+/// A song-sequence station playing through the queue: Apple Music sends its songs ten at a
+/// time, and the player asks for more while the station's own songs play.
+#[derive(Clone, Debug, PartialEq)]
+pub(in crate::desktop) struct StationFlow {
+    pub(in crate::desktop) station: Station,
+    songs: HashSet<String>,
+    pub(in crate::desktop) request: u64,
+    pub(in crate::desktop) pending: bool,
+    started: bool,
+}
+
+impl StationFlow {
+    pub(in crate::desktop) fn plays(&self, id: &str) -> bool {
+        self.songs.contains(id)
+    }
+}
 
 impl Player {
-    /// Tunes in to `station`; the queue stays as it is and resumes with the next song played.
+    /// Tunes in to `station`. A live broadcast plays through the core and the queue resumes
+    /// with the next song played; a song station replaces what comes next with its songs.
     pub(super) fn play_station(&mut self, station: Station) {
         if !self.playable() {
             self.notice(t("Подключите Apple Music в настройках."));
+            return;
+        }
+        if !station.playable() {
+            self.notice(radio::INVALID);
+            return;
+        }
+        if !station.live {
+            self.start_station_flow(station);
             return;
         }
         if !self.radio_supported() {
@@ -35,7 +67,6 @@ impl Player {
             self.notice(radio::INVALID);
             return;
         }
-        self.video.stop();
         self.pending_collection = None;
         self.wave_pending = false;
         self.generation += 1;
@@ -51,6 +82,83 @@ impl Player {
             generation: self.generation,
             station,
         });
+    }
+
+    fn start_station_flow(&mut self, station: Station) {
+        let request = self.station_flow.as_ref().map_or(1, |flow| flow.request + 1);
+        self.pending_collection = None;
+        self.wave_pending = false;
+        self.station_flow = Some(StationFlow { station: station.clone(), songs: HashSet::new(), request, pending: true, started: false });
+        self.notice(t("Подбираем песни станции…"));
+        self.send(Command::StationTracks(request, Box::new(station)));
+    }
+
+    /// Asks for the station's next songs while one of its own songs plays and the queue runs
+    /// low. Returns whether a request is on its way.
+    pub(super) fn continue_station(&mut self) -> bool {
+        let current = self.settings.queue.current.as_ref().map(|track| track.id.clone());
+        let upcoming = self.settings.queue.upcoming.len();
+        let Some(flow) = self.station_flow.as_mut() else { return false };
+        if !current.is_some_and(|id| flow.songs.contains(&id)) {
+            // The user chose other music: the station has stopped.
+            self.station_flow = None;
+            return false;
+        }
+        if flow.pending {
+            return true;
+        }
+        if upcoming > STATION_PREFETCH {
+            return false;
+        }
+        flow.pending = true;
+        flow.request += 1;
+        let (request, station) = (flow.request, flow.station.clone());
+        self.send(Command::StationTracks(request, Box::new(station)));
+        true
+    }
+
+    /// The next songs of the station: the first ones start it, later ones extend the queue.
+    pub(super) fn station_tracks(&mut self, request: u64, station: &str, result: Result<Vec<Track>, ApiError>) {
+        let Some(flow) = self.station_flow.as_mut() else { return };
+        if flow.request != request || flow.station.id != station {
+            return;
+        }
+        flow.pending = false;
+        let tracks = match result {
+            Ok(tracks) if !tracks.is_empty() => tracks,
+            Ok(_) => {
+                self.station_flow = None;
+                self.notice(t("Станция не прислала песен."));
+                return;
+            }
+            Err(error) => {
+                self.station_flow = None;
+                self.notice(error.message());
+                return;
+            }
+        };
+        if flow.songs.len() > STATION_MEMORY {
+            flow.songs.clear();
+            if let Some(current) = &self.settings.queue.current {
+                flow.songs.insert(current.id.clone());
+            }
+        }
+        flow.songs.extend(tracks.iter().map(|track| track.id.clone()));
+        let starting = !flow.started;
+        flow.started = true;
+        if starting {
+            self.notice = None;
+            self.settings.queue.upcoming = tracks;
+            self.next(false);
+        } else {
+            let idle = matches!(self.state.status, Playback::Idle | Playback::Ended)
+                && self.settings.queue.upcoming.is_empty();
+            self.settings.queue.upcoming.extend(tracks);
+            if idle {
+                self.next(false);
+            }
+        }
+        self.changed();
     }
 
     /// The core reports AAC (and with it `liveRadio`) once it is connected.
@@ -69,8 +177,14 @@ impl Player {
     }
 
     fn on_air(&self, station: &Station) -> bool {
-        self.radio.as_ref().is_some_and(|current| current.id == station.id)
-            && !matches!(self.state.status, Playback::Idle | Playback::Ended | Playback::Error)
+        let tuned = self.radio.as_ref().is_some_and(|current| current.id == station.id)
+            || self.station_flow.as_ref().is_some_and(|flow| flow.station.id == station.id);
+        tuned && !matches!(self.state.status, Playback::Idle | Playback::Ended | Playback::Error)
+    }
+
+    /// A station can start: live broadcasts need the core's AAC decoder, song stations do not.
+    pub(super) fn can_play_station(&self, station: &Station) -> bool {
+        self.playable() && station.playable() && (!station.live || self.radio_supported())
     }
 }
 
@@ -120,7 +234,7 @@ pub(super) fn RadioNav() -> Element {
 pub(super) fn StationMenu(station: Station) -> Element {
     let ui = use_context::<Ui>();
     let player = ui.player.peek();
-    let can_play = player.playable() && player.radio_supported() && station.playable();
+    let can_play = player.can_play_station(&station);
     rsx! {
         if can_play {
             button { onclick: move |_| ui.update(|p| p.play_station(station.clone())), {t("Слушать станцию")} }
@@ -185,7 +299,7 @@ pub(super) fn RadioPage(page: RadioData) -> Element {
         }
         for (title, stations) in shelves {
             section { key: "{title}", class: "shelf",
-                h2 { "{title}" }
+                h2 { {t(title)} }
                 div { class: "cards",
                     for station in stations {
                         StationCard { key: "{station.id}", station }
@@ -203,7 +317,7 @@ pub(super) fn StationCard(station: Station, #[props(default)] featured: bool) ->
     let _ = ui.playback.read();
     let player = ui.player.peek();
     let on_air = player.on_air(&station);
-    let can_play = player.playable() && player.radio_supported() && station.playable();
+    let can_play = player.can_play_station(&station);
     let subtitle = station.subtitle();
     let editorial = station.notes.clone().filter(|_| featured);
     let (icon, label) = if on_air && player.playback_running() {
@@ -369,6 +483,61 @@ mod tests {
         assert_eq!(player.generation, generation + 3);
     }
 
+    fn songs(from: u32, count: u32) -> Vec<Track> {
+        (from..from + count)
+            .map(|n| Track { id: n.to_string(), store: "us".into(), title: format!("Song {n}"), duration: 200_000, ..Track::default() })
+            .collect()
+    }
+
+    /// A personal station plays its songs through the queue, asks for more before the queue
+    /// runs dry, and stops once the user plays other music. It needs no AAC decoder.
+    #[test]
+    fn a_song_station_fills_the_queue_and_keeps_going() {
+        let mut player = ready(false);
+        let personal = station("ra.u-6f0b1c2d", "Станция Ивана", false);
+        assert!(player.can_play_station(&personal), "song stations play without AAC");
+        player.settings.queue.upcoming = songs(900, 3);
+        player.play_station(personal.clone());
+        assert!(player.radio.is_none(), "not a live broadcast");
+        let flow = player.station_flow.clone().expect("the station is tuned");
+        player.receive(Event::StationTracks(flow.request, personal.id.clone(), Ok(songs(1, 4))));
+        assert_eq!(player.settings.queue.current.as_ref().map(|t| t.id.as_str()), Some("1"));
+        assert_eq!(player.settings.queue.upcoming.len(), 3, "the station replaced what came next");
+        assert!(player.on_air(&personal) || player.state.status == Playback::Buffering);
+
+        // Two songs left: the next ones are asked for while the second plays.
+        player.next(false);
+        let flow = player.station_flow.clone().unwrap();
+        assert!(flow.pending, "asked for more before the queue ran dry");
+        player.next(false);
+        assert_eq!(player.station_flow.as_ref().unwrap().request, flow.request, "asked once");
+        player.receive(Event::StationTracks(flow.request, personal.id.clone(), Ok(songs(5, 4))));
+        assert_eq!(player.settings.queue.upcoming.len(), 5);
+        // An old answer is ignored.
+        player.receive(Event::StationTracks(flow.request - 1, personal.id.clone(), Ok(songs(50, 4))));
+        assert_eq!(player.settings.queue.upcoming.len(), 5);
+
+        // The user plays something else: the station is over.
+        player.launch(songs(700, 1).remove(0));
+        player.next(false);
+        assert!(player.station_flow.is_none());
+    }
+
+    #[test]
+    fn a_song_station_that_fails_says_why_and_stops() {
+        let mut player = ready(true);
+        let personal = station("ra.u-1", "Станция", false);
+        player.play_station(personal.clone());
+        let request = player.station_flow.as_ref().unwrap().request;
+        player.receive(Event::StationTracks(request, personal.id.clone(), Ok(Vec::new())));
+        assert!(player.station_flow.is_none());
+        assert!(player.notice.is_some_and(|(text, _)| text.contains("не прислала")));
+        player.play_station(personal.clone());
+        let request = player.station_flow.as_ref().unwrap().request;
+        player.receive(Event::StationTracks(request, personal.id, Err(ApiError::Authorization)));
+        assert!(player.station_flow.is_none());
+    }
+
     #[test]
     fn the_radio_page_is_a_reserved_collection_in_history() {
         let mut player = ready(true);
@@ -494,7 +663,8 @@ mod tests {
             let doc = render(ready(false), RadioFixture);
             assert!(text(&doc, ".radio-note").contains("нет декодера AAC"));
             assert_eq!(count(&doc, ".station-card"), 5);
-            assert_eq!(count(&doc, ".station-card .card-play"), 0);
+            // Song stations play without AAC; only the live broadcasts wait for it.
+            assert_eq!(count(&doc, ".station-card .card-play"), 2);
         }
 
         #[allow(non_snake_case)]

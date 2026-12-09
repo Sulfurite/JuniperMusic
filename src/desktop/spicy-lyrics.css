@@ -55,14 +55,14 @@
     color: #f5f6fb;
 }
 [data-lyrics-style="spicy"] .lyrics-stage {
-    background-color: #05060a;
+    --stage-bg: #05060a; background-color: var(--stage-bg);
     color: #f5f6fb;
 }
 [data-lyrics-style="spicy"][data-spicy-artwork="true"] :is(.lyrics-stage, .lyrics-panel) {
     background-image: radial-gradient(ellipse at 45% 88%, color-mix(in srgb, var(--cover-tone, #284271) 17%, transparent), transparent 68%);
 }
 [data-lyrics-style="spicy"] .lyrics-stage-lines { background: transparent; }
-[data-stars="true"][data-lyrics-style="spicy"] :is(.lyrics-stage, .lyrics-panel) { background-color: #05060a84; }
+[data-stars="true"][data-lyrics-style="spicy"] :is(.lyrics-stage, .lyrics-panel) { --stage-bg: #05060a84; --stage-fade: #05060a; background-color: var(--stage-bg); }
 [data-lyrics-style="spicy"] .lyrics-stage-lines .lyric-text { font-size: clamp(24px, calc(var(--lyric-size) * 1.65), 56px); }
 .lyrics-options .popover-body { width: min(278px, 86vw); max-height: 65dvh; overflow-y: auto; }
 .lyrics-head .lyrics-options .popover-body { right: -65px; }

@@ -89,7 +89,7 @@ fn use_native_overlay(id: u64, panel: Option<Element>) {
 /// the input's place, under the transparent field, while the value is empty.
 #[component]
 pub(super) fn Placeholder(text: &'static str, shown: bool) -> Element {
-    if true && shown {
+    if shown {
         rsx! { span { class: "native-placeholder", "aria-hidden": "true", "{text}" } }
     } else {
         rsx! {}
@@ -225,21 +225,16 @@ impl MenuScope {
     }
 
     /// The WebView emits a dedicated context-menu event (including keyboard activation).
-    pub(super) fn on_context(self, ui: Ui) -> impl FnMut(MouseEvent) + 'static {
+    pub(super) fn on_context(self, _ui: Ui) -> impl FnMut(MouseEvent) + 'static {
         move |event: MouseEvent| {
             event.prevent_default();
-            if !true {
-                event.stop_propagation();
-                let point = event.client_coordinates();
-                self.open_at(ui, point.x, point.y, false);
-            }
         }
     }
 
     /// Blitz emits secondary mousedown instead of a dedicated context-menu event.
     pub(super) fn on_context_down(self, ui: Ui) -> impl FnMut(MouseEvent) + 'static {
         move |event: MouseEvent| {
-            if !true || event.trigger_button() != Some(MouseButton::Secondary)
+            if event.trigger_button() != Some(MouseButton::Secondary)
             {
                 return;
             }
@@ -825,10 +820,6 @@ pub(super) fn Transport() -> Element {
             if mini && player.mini_expanded {
                 Cover { art: player.radio.as_ref().map_or_else(|| player.settings.queue.current.as_ref().and_then(|track| track.art.clone()), |station| station.art.clone()), pixels: 720, class: "mini-backdrop" }
             }
-            if !true {
-                WindowDrag { class: "titlebar-drag" }
-                WindowDrag { class: "window-drag-band" }
-            }
             if mini { NowPlaying {} }
             div { class: "transport-start",
                 if !mini {
@@ -954,7 +945,7 @@ fn use_native_window_drag(ui: Ui, window: shell::Window) -> impl FnMut(MouseEven
 }
 
 fn stop_window_drag(event: MouseEvent) {
-    if true && event.trigger_button() == Some(MouseButton::Primary) {
+    if event.trigger_button() == Some(MouseButton::Primary) {
         event.stop_propagation();
     }
 }
@@ -1368,8 +1359,6 @@ pub(super) fn TrackMenu(
     if let Some(index) = queue_index {
         options.push((TrackAction::Remove(index), t("Убрать из очереди"), true));
     }
-    let clip =
-        (!track.artist.trim().is_empty() && !track.title.trim().is_empty()).then(|| track.clone());
     rsx! {
         for (action, label, enabled) in options {
             {
@@ -1402,9 +1391,6 @@ pub(super) fn TrackMenu(
                     }
                 }
             }
-        }
-        if let Some(track) = clip {
-            super::video::ClipMenuItem { track }
         }
         super::plugins::ui::TrackMenuItems { track: track.clone() }
     }

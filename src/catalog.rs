@@ -98,8 +98,6 @@ pub struct Collection {
     /// The artist's own lettering of their name (a transparent PNG wordmark), when Apple has one.
     #[serde(default)]
     pub name_logo: Option<String>,
-    #[serde(default)]
-    pub preview_url: Option<String>,
     pub url: Option<String>,
     /// A live radio broadcast (only on `stations`).
     #[serde(default)]
@@ -231,7 +229,6 @@ pub enum ArtistSection {
     TopSongs,
     Albums,
     Singles,
-    MusicVideos,
     AppearsOn,
     SimilarArtists,
 }
@@ -242,7 +239,6 @@ impl ArtistSection {
             Self::TopSongs => n_("Популярные песни"),
             Self::Albums => n_("Альбомы"),
             Self::Singles => n_("Синглы и EP"),
-            Self::MusicVideos => n_("Видеоклипы"),
             Self::AppearsOn => n_("Участие в релизах"),
             Self::SimilarArtists => n_("Похожие артисты"),
         }
@@ -253,7 +249,6 @@ impl ArtistSection {
             Self::TopSongs => "top-songs",
             Self::Albums => "full-albums",
             Self::Singles => "singles",
-            Self::MusicVideos => "top-music-videos",
             Self::AppearsOn => "appears-on-albums",
             Self::SimilarArtists => "similar-artists",
         }
@@ -352,7 +347,6 @@ struct Attributes {
     in_favorites: Option<bool>,
     play_count: Option<u32>,
     date_added: Option<String>,
-    previews: Vec<VideoPreview>,
     is_live: bool,
     station_provider_name: String,
 }
@@ -371,12 +365,6 @@ struct EditorialVideo {
     motion_tall_video: Option<MotionAsset>,
     #[serde(alias = "motionArtistFullScreen", alias = "motionDetailWide", alias = "motionArtist16x9")]
     motion_artist_fullscreen: Option<MotionAsset>,
-}
-
-#[derive(Default, Deserialize)]
-#[serde(default, rename_all = "camelCase")]
-struct VideoPreview {
-    url: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -555,8 +543,7 @@ impl Resource {
             return self.station(store).map(|station| station.collection());
         }
         match self.kind.as_str() {
-            "albums" | "artists" | "library-artists" | "playlists" | "library-albums" | "library-playlists"
-            | "music-videos" => {}
+            "albums" | "artists" | "library-artists" | "playlists" | "library-albums" | "library-playlists" => {}
             _ => return None,
         }
         let attributes = &self.attributes;
@@ -625,9 +612,6 @@ impl Resource {
                 .and_then(|video| video.motion_artist_fullscreen.as_ref())
                 .and_then(MotionAsset::manifest),
             live: false,
-            preview_url: (self.kind == "music-videos").then(|| {
-                attributes.previews.iter().filter_map(|item| item.url.as_deref()).find_map(video_preview_url)
-            }).flatten(),
             wide_art: artwork.and_then(Artwork::aspect_ratio)
                 .is_some_and(|ratio| ratio >= 1.25),
             portrait_art: is_artist.then(|| {
@@ -676,7 +660,6 @@ fn search_kinds(library: bool) -> &'static [(&'static str, &'static str)] {
         ("artists", n_("Артисты")),
         ("albums", n_("Альбомы")),
         ("playlists", n_("Плейлисты")),
-        ("music-videos", n_("Видеоклипы")),
         (crate::radio::KIND, crate::radio::SEARCH_GROUP),
     ];
     if library { LIBRARY } else { CATALOG }
@@ -1353,7 +1336,7 @@ impl Catalog {
                 let path = ["catalog", store, "artists", id];
                 let views = (
                     "views",
-                    "top-songs,latest-release,full-albums,singles,top-music-videos,appears-on-albums,similar-artists",
+                    "top-songs,latest-release,full-albums,singles,appears-on-albums,similar-artists",
                 );
                 let mut url = endpoint(&path)?;
                 url.set_host(Some(MEDIA_CATALOG_HOST))
@@ -1388,10 +1371,6 @@ impl Catalog {
                     (
                         ArtistSection::Singles.api_view(),
                         ArtistSection::Singles.title(),
-                    ),
-                    (
-                        ArtistSection::MusicVideos.api_view(),
-                        ArtistSection::MusicVideos.title(),
                     ),
                     (
                         ArtistSection::AppearsOn.api_view(),
@@ -1475,12 +1454,6 @@ impl Catalog {
                     item.clone(),
                     vec![Group::resources(n_("Треки").into(), tracks, store)],
                 ))
-            }
-            "music-videos" => {
-                let response: Envelope = self.get(&["catalog", store, "music-videos", id], &[]).await?;
-                let detail = response.data.iter().find_map(|item| item.collection(store))
-                    .ok_or(ApiError::Unavailable)?;
-                Ok((detail, Vec::new()))
             }
             _ => Err(ApiError::Invalid),
         }
@@ -1789,6 +1762,19 @@ impl Catalog {
         decode(self.request(Method::GET, endpoint(path)?, query).await?).await
     }
 
+    /// The next songs of a song-sequence station (a personal, artist or genre station), as the
+    /// Apple Music web player asks for them: `POST me/stations/next-tracks/{id}`. Every call
+    /// continues the station where the previous one stopped.
+    pub async fn station_tracks(&self, station: &crate::radio::Station) -> Result<Vec<Track>, ApiError> {
+        if !station.playable() {
+            return Err(ApiError::Invalid);
+        }
+        let store = if valid_store(&station.store) { station.store.as_str() } else { self.store.as_str() };
+        let url = endpoint(&["me", "stations", "next-tracks", &station.id])?;
+        let page: Envelope = decode(self.request(Method::POST, url, &[("limit", "10")]).await?).await?;
+        Ok(station_songs(page, store))
+    }
+
     /// An Apple Music API GET decoded into the caller's own types (desktop/release_date.rs).
     pub(crate) async fn fetch<T: serde::de::DeserializeOwned>(
         &self,
@@ -1956,75 +1942,14 @@ pub(crate) fn public_music_url(raw: &str) -> Option<String> {
     .then(|| url.to_string())
 }
 
-pub(crate) fn video_preview_url(raw: &str) -> Option<String> {
-    let url = Url::parse(raw).ok()?;
-    let host = url.host_str()?;
-    (url.scheme() == "https"
-        && (host == "video-ssl.itunes.apple.com" || host == "mvod.itunes.apple.com" || host.ends_with(".mzstatic.com"))
-        && url.username().is_empty() && url.password().is_none() && url.port().is_none()
-        && (url.path().ends_with(".m4v") || url.path().ends_with(".mp4")))
-        .then(|| url.into())
-}
-
-/// Music videos in a song lookup (`include=music-videos`), a search, or a direct fetch.
-#[derive(Default, Deserialize)]
-#[serde(default)]
-struct VideoLookup {
-    data: Vec<Resource>,
-    results: HashMap<String, Envelope>,
-}
-
-impl VideoLookup {
-    fn resources(&self) -> impl Iterator<Item = &Resource> {
-        let linked = self.data.iter().flat_map(|item| {
-            let related = item.relationships.get("music-videos").map(|group| group.data.as_slice());
-            std::iter::once(item).chain(related.unwrap_or_default())
-        });
-        linked
-            .chain(self.results.get("music-videos").into_iter().flat_map(|group| &group.data))
-            .filter(|item| item.kind == "music-videos")
-    }
-
-    fn videos(&self, store: &str) -> Vec<Collection> {
-        self.resources().filter_map(|item| item.collection(store)).collect()
-    }
-}
-
-#[cfg(test)]
-pub(crate) fn music_videos_in(json: &[u8], store: &str) -> Vec<Collection> {
-    serde_json::from_slice::<VideoLookup>(json).unwrap().videos(store)
-}
-
-impl Catalog {
-    /// The Apple Music clip of a catalogue song: its own `music-videos` relationship
-    /// first, then a catalogue search by artist and title.
-    pub(crate) async fn music_video(&self, track: &Track) -> Result<Option<Collection>, ApiError> {
-        if !track.playable() || track.title.trim().is_empty() {
-            return Ok(None);
-        }
-        let store = if valid_store(&track.store) { track.store.as_str() } else { self.store.as_str() };
-        let song: VideoLookup = self
-            .get(&["catalog", store, "songs", &track.id], &[("include", "music-videos")])
-            .await?;
-        let mut linked = song.videos(store);
-        let bare: Vec<_> = song.resources().filter(|item| item.attributes.name.is_empty())
-            .map(|item| item.id.as_str()).filter(|id| !id.is_empty()).take(10).collect();
-        if !bare.is_empty() {
-            let fetched: VideoLookup = self
-                .get(&["catalog", store, "music-videos"], &[("ids", &bare.join(","))])
-                .await?;
-            linked.extend(fetched.videos(store));
-        }
-        if let Some(video) = crate::music_video::pick(&track.artist, &track.title, &linked, true) {
-            return Ok(Some(video.clone()));
-        }
-        let term = format!("{} {}", track.artist, track.title);
-        let found: VideoLookup = self
-            .get(&["catalog", store, "search"], &[("term", &term), ("types", "music-videos"), ("limit", "10")])
-            .await?;
-        let found = found.videos(store);
-        Ok(crate::music_video::pick(&track.artist, &track.title, &found, false).cloned())
-    }
+/// The playable songs of a station response, in its order and without repeats.
+fn station_songs(page: Envelope, store: &str) -> Vec<Track> {
+    let mut seen = std::collections::HashSet::new();
+    page.data
+        .iter()
+        .filter_map(|item| item.track(store))
+        .filter(|track| track.playable() && seen.insert(track.id.clone()))
+        .collect()
 }
 
 fn valid_store(id: &str) -> bool {
@@ -2109,7 +2034,7 @@ pub(crate) fn parse_any(json: &str) {
         }
     }
     let _ = (clean_editorial_text(json), artwork_template(json), artwork_url(json, 0), artwork_url(json, u32::MAX));
-    let _ = (public_music_url(json), video_preview_url(json));
+    let _ = public_music_url(json);
 }
 
 #[cfg(test)]
@@ -2187,7 +2112,7 @@ mod tests {
         .unwrap();
         let groups = search_groups(response.results, false, "ru");
         let titles = groups.iter().map(|group| group.title.as_str()).collect::<Vec<_>>();
-        assert_eq!(titles, [TOP_RESULT, "Песни", "Артисты", "Видеоклипы"]);
+        assert_eq!(titles, [TOP_RESULT, "Песни", "Артисты"], "music videos are not shown");
         assert_eq!(groups[0].collections[0].name, "Дора");
         assert_eq!(groups[1].tracks[0].id, "3");
     }
@@ -2348,12 +2273,6 @@ mod tests {
                 if let Some(item) = &detail.collection {
                     println!("Dora motion assets: wide={}, square={}, tall={}", item.motion_wide.is_some(), item.motion_square.is_some(), item.motion_tall.is_some());
                 }
-                let videos = detail.groups.iter().flat_map(|group| &group.collections)
-                    .filter(|item| item.kind == "music-videos").collect::<Vec<_>>();
-                if let Some(video) = videos.first() {
-                    let clip = catalog.page(ViewQuery::Collection(Box::new((*video).clone()))).await?;
-                    println!("Dora videos: {}, first public preview: {}", videos.len(), clip.collection.as_ref().is_some_and(|item| item.preview_url.is_some()));
-                }
             }
             let home = catalog.page(ViewQuery::ForYou).await?;
             assert!(!home.empty(), "home");
@@ -2407,7 +2326,7 @@ mod tests {
                 year: String::new(), explicit: false, artist_id: None, artist_credits: Vec::new(), release_date: String::new(),
                 copyright: String::new(), track_count: None, editorial_summary: None, wide_art: false,
                 portrait_art: None, biography: None, origin: None, born_or_formed: None, url: None,
-                motion_square: None, motion_tall: None, motion_wide: None, name_logo: None, preview_url: None, live: false,
+                motion_square: None, motion_tall: None, motion_wide: None, name_logo: None, live: false,
             };
             let artist_from_song = catalog.page(ViewQuery::Collection(Box::new(from_song))).await?;
             assert!(artist_from_song.collection.as_ref().is_some_and(|entry|

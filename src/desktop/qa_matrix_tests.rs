@@ -220,16 +220,6 @@ fn qa_matrix_snapshots() {
                         }));
                         record(&mut doc, "radio");
                     }
-                    if want("music-video") {
-                        let json = include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/src/music_video/fixtures/song-with-video.json"));
-                        let video = crate::catalog::music_videos_in(json, "us").remove(0);
-                        doc.update(|| ui.update(|p| {
-                            p.open_collection(video.clone());
-                            p.start_clip(&video, true);
-                        }));
-                        feed(&mut doc, ui);
-                        record(&mut doc, "music-video");
-                    }
                     if want("lastfm") {
                         go(&mut doc, ui, Route::View(View::Settings));
                         tap(&mut doc, ".settings-tab[data-section=\"extensions\"]");

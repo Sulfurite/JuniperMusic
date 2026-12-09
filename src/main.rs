@@ -14,7 +14,6 @@ mod i18n;
 mod lyrics;
 mod model;
 mod motion;
-mod music_video;
 mod radio;
 mod release;
 mod session;

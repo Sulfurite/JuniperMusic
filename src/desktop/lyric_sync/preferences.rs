@@ -185,6 +185,8 @@ pub(in crate::desktop) fn LyricsBackdrop(
     animated: bool,
     blur: f64,
     fps: u8,
+    #[props(default)] grain: bool,
+    #[props(default)] poster: Option<String>,
 ) -> Element {
     let source = if mode == LyricsBackground::Artist {
         artist.or(art)
@@ -200,6 +202,6 @@ pub(in crate::desktop) fn LyricsBackdrop(
         return rsx! {};
     };
     {
-        rsx! { super::background::NativeBackdrop { source, dynamic: mode == LyricsBackground::Dynamic, animated, blur, fps } }
+        rsx! { super::background::NativeBackdrop { source, dynamic: mode == LyricsBackground::Dynamic, animated, blur, fps, grain, poster } }
     }
 }

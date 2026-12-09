@@ -182,6 +182,8 @@ pub(super) struct LineOptions {
     pub(super) simple: bool,
     /// Minimal Lyrics Mode on the full-window stage.
     pub(super) minimal: bool,
+    /// Rows away from the sung one are blurred by their distance.
+    pub(super) blur: bool,
 }
 
 impl LineOptions {
@@ -383,7 +385,7 @@ pub(super) fn TimedLines(
             "data-manual-scroll": follow_back.to_string(),
             "data-duet": duet.to_string(), "data-renderer": renderer,
             "data-highlight": options.highlight_on_hover.to_string(),
-            "data-gpu": (true && options.spicy).to_string(),
+            "data-gpu": options.spicy.to_string(),
             onwheel: move |_| mark_manual(manual_until),
             for (index, entry) in entries.iter().copied().enumerate() {
                 LyricLine { key: "{index}", lyrics: lyrics.clone(), index, entries: entries.clone(), entry, options, clock: clock.clone() }
@@ -429,11 +431,9 @@ fn LyricLine(
         settling,
         distance,
     } = state;
-    let mounted = move |_event: MountedEvent| {
-    };
     let Some(line_index) = entry.line else {
         return rsx! {
-            div { id, class: if active { "lyric-break active" } else { "lyric-break" }, onmounted: mounted,
+            div { id, class: if active { "lyric-break active" } else { "lyric-break" },
                 if active { Interlude { entry, clock, options } }
             }
         };
@@ -445,7 +445,7 @@ fn LyricLine(
     } else {
         "lyric-line"
     };
-    let blur = if options.spicy {
+    let blur = if options.spicy && options.blur {
         (distance as f64 * 1.25).min(6.83)
     } else {
         0.0
@@ -471,7 +471,7 @@ fn LyricLine(
         false,
     );
     rsx! {
-        div { id, class: "lyric-row", onmounted: mounted,
+        div { id, class: "lyric-row",
             "data-past": past.to_string(), "data-active": active.to_string(),
             "data-settling": settling.to_string(), "data-near": (distance <= 1).to_string(),
             "data-opposite": (options.spicy && line.opposite_aligned).to_string(),
@@ -920,6 +920,7 @@ mod tests {
             font_size: 24.0,
             simple: false,
             minimal: false,
+            blur: true,
         };
         let words = [
             word(0, 300, "Won", true),

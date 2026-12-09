@@ -65,7 +65,7 @@ pub(super) fn NativeVocal(
         mode: options.mode(),
         opposite,
         state,
-        sharp: (clock.manual_scroll)(),
+        sharp: (clock.manual_scroll)() || !options.blur,
         minimal: options.minimal,
     };
     let live_style = use_hook(|| Rc::new(RefCell::new(style.clone())));

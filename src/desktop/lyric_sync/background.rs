@@ -28,6 +28,19 @@ const COVER_FADE: f32 = 1.0;
 const STATIC_SLIDE: f32 = 0.85;
 /// `animationSpeed` while paused, relative to playing.
 const PAUSED_SPEED: f32 = 0.1;
+/// Strength of the film grain, in colour units around mid-grey.
+const GRAIN: f32 = 0.075;
+/// The frame is drawn at most this many pixels wide or high and scaled up; the grain needs a
+/// sharper frame to stay fine.
+const FRAME_PIXELS: f32 = 640.0;
+const GRAIN_FRAME_PIXELS: f32 = 1440.0;
+/// The poster is sharp artwork, so the frame keeps the window's own size up to this.
+const POSTER_FRAME_PIXELS: f32 = 2560.0;
+/// Poster artwork: decoded this large, never wider than this share of the window, faded in
+/// over this long when the song changes.
+const POSTER_PIXELS: u32 = 1200;
+const POSTER_SHARE: f32 = 0.62;
+const POSTER_FADE: f32 = 0.6;
 
 #[component]
 pub(super) fn NativeBackdrop(
@@ -36,6 +49,8 @@ pub(super) fn NativeBackdrop(
     animated: bool,
     blur: f64,
     fps: u8,
+    grain: bool,
+    poster: Option<String>,
 ) -> Element {
     let window = shell::use_window();
     let ui = use_context::<super::super::Ui>();
@@ -47,6 +62,11 @@ pub(super) fn NativeBackdrop(
     let fixture_art = None::<Arc<image::RgbaImage>>;
     let motion = use_hook(|| Rc::new(Cell::new((dynamic, animated))));
     motion.set((dynamic, animated));
+    let grain_cell = use_hook(|| Rc::new(Cell::new(grain)));
+    if grain_cell.get() != grain {
+        grain_cell.set(grain);
+        window.redraw();
+    }
     let speed = use_hook(|| Rc::new(Cell::new(1.0f32)));
     let decode = use_resource(use_reactive!(|(source, blur, dynamic)| {
         let fixture_art = fixture_art.clone();
@@ -94,6 +114,39 @@ pub(super) fn NativeBackdrop(
             .flatten()
         }
     }));
+    let poster_ready = use_hook(|| Rc::new(RefCell::new(None::<Arc<image::RgbaImage>>)));
+    let mut poster_shown = use_signal(|| false);
+    let decode_poster = use_resource(use_reactive!(|(poster)| async move {
+        let poster = poster?;
+        let client = catalog::http_client().ok()?;
+        let bytes = art::browser_bytes(&client, &art::Key { template: poster, pixels: POSTER_PIXELS, blur: false }).await?;
+        tokio::task::spawn_blocking(move || {
+            let mut reader = image::ImageReader::new(Cursor::new(bytes)).with_guessed_format().ok()?;
+            let mut limits = image::Limits::default();
+            limits.max_image_width = Some(4096);
+            limits.max_image_height = Some(4096);
+            limits.max_alloc = Some(72 * 1024 * 1024);
+            reader.limits(limits);
+            let art = reader.decode().ok()?;
+            Some(Arc::new(art.thumbnail(POSTER_PIXELS, POSTER_PIXELS).into_rgba8()))
+        })
+        .await
+        .ok()
+        .flatten()
+    }));
+    use_effect({
+        let poster_ready = poster_ready.clone();
+        let window = window.clone();
+        move || {
+            let decoded = decode_poster().flatten();
+            let shown = decoded.is_some();
+            *poster_ready.borrow_mut() = decoded;
+            if shown != *poster_shown.peek() {
+                poster_shown.set(shown);
+            }
+            window.redraw();
+        }
+    });
     use_effect({
         let ready = ready.clone();
         let window = window.clone();
@@ -113,6 +166,8 @@ pub(super) fn NativeBackdrop(
     use_effect({
         let last = last.clone();
         move || {
+            let _ = poster_shown();
+            let _ = decode_poster();
             if image().is_some() {
                 last.set(Instant::now());
             }
@@ -150,6 +205,8 @@ pub(super) fn NativeBackdrop(
         ready,
         motion,
         speed,
+        grain: grain_cell,
+        poster: poster_ready,
         gpu: None,
     });
     rsx! {
@@ -163,6 +220,8 @@ struct Painter {
     ready: Rc<RefCell<Option<Arc<image::RgbaImage>>>>,
     motion: Rc<Cell<(bool, bool)>>,
     speed: Rc<Cell<f32>>,
+    grain: Rc<Cell<bool>>,
+    poster: Rc<RefCell<Option<Arc<image::RgbaImage>>>>,
     gpu: Option<Gpu>,
 }
 
@@ -185,6 +244,13 @@ struct Gpu {
     seen: Option<Arc<image::RgbaImage>>,
     output: Option<(wgpu::Texture, TextureHandle)>,
     frame: [f32; 4],
+    grain: f32,
+    poster: Option<Input>,
+    poster_seen: Option<Arc<image::RgbaImage>>,
+    poster_changed: Instant,
+    /// A transparent pixel bound in place of a missing poster.
+    blank: wgpu::Texture,
+    extra: [f32; 4],
 }
 
 struct Input {
@@ -215,8 +281,10 @@ impl CustomPaintSource for Painter {
         let gpu = self.gpu.as_mut()?;
         let device = gpu.device.clone();
         let speed = self.speed.get();
+        let grain = if self.grain.get() { GRAIN } else { 0.0 };
+        let poster = self.poster.borrow().clone();
         match checked_gpu(&device, || {
-            gpu.paint(ctx, width, height, art, self.motion.get(), speed)
+            gpu.paint(ctx, width, height, art, self.motion.get(), speed, grain, poster)
         }).flatten() {
             Some(handle) => Some(handle),
             None => {
@@ -261,10 +329,21 @@ impl Gpu {
         });
         let uniform = device_handle.create_buffer(&wgpu::BufferDescriptor {
             label: Some("lyric background parameters"),
-            size: 32,
+            size: 48,
             usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
             mapped_at_creation: false,
         });
+        let blank = device_handle.create_texture(&descriptor(
+            "lyric poster placeholder",
+            wgpu::Extent3d { width: 1, height: 1, depth_or_array_layers: 1 },
+            wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
+        ));
+        device.queue.write_texture(
+            blank.as_image_copy(),
+            &[0, 0, 0, 0],
+            wgpu::TexelCopyBufferLayout { offset: 0, bytes_per_row: Some(4), rows_per_image: Some(1) },
+            wgpu::Extent3d { width: 1, height: 1, depth_or_array_layers: 1 },
+        );
         let sampler = device_handle.create_sampler(&wgpu::SamplerDescriptor {
             mag_filter: wgpu::FilterMode::Linear,
             min_filter: wgpu::FilterMode::Linear,
@@ -286,6 +365,12 @@ impl Gpu {
             seen: None,
             output: None,
             frame: [-1.0; 4],
+            grain: 0.0,
+            poster: None,
+            poster_seen: None,
+            poster_changed: Instant::now(),
+            blank,
+            extra: [-1.0; 4],
         }
     }
 
@@ -297,34 +382,14 @@ impl Gpu {
         art: Arc<image::RgbaImage>,
         (dynamic, animated): (bool, bool),
         speed: f32,
+        grain: f32,
+        poster: Option<Arc<image::RgbaImage>>,
     ) -> Option<TextureHandle> {
         let gpu = self;
         let changed = gpu.seen.as_ref().is_none_or(|old| !Arc::ptr_eq(old, &art));
         if changed {
-            let size = wgpu::Extent3d {
-                width: art.width(),
-                height: art.height(),
-                depth_or_array_layers: 1,
-            };
-            let texture = gpu.device.create_texture(&descriptor(
-                "lyric artwork",
-                size,
-                wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
-            ));
-            gpu.queue.write_texture(
-                texture.as_image_copy(),
-                &art,
-                wgpu::TexelCopyBufferLayout {
-                    offset: 0,
-                    bytes_per_row: Some(size.width * 4),
-                    rows_per_image: Some(size.height),
-                },
-                size,
-            );
-            gpu.previous = gpu.current.replace(Input {
-                texture,
-                aspect: art.width() as f32 / art.height() as f32,
-            });
+            let input = gpu.upload("lyric artwork", &art);
+            gpu.previous = gpu.current.replace(input);
             gpu.from_black = gpu.previous.is_none() && dynamic;
             gpu.fade = match (dynamic, gpu.from_black) {
                 (true, true) => FIRST_FADE,
@@ -334,7 +399,38 @@ impl Gpu {
             gpu.changed = Instant::now();
             gpu.seen = Some(art);
         }
-        let ratio = (640.0 / width.max(height) as f32).min(1.0);
+        let poster_changed = match (&poster, &gpu.poster_seen) {
+            (Some(new), Some(old)) => !Arc::ptr_eq(new, old),
+            (None, None) => false,
+            _ => true,
+        };
+        if poster_changed {
+            gpu.poster = poster.as_ref().map(|image| gpu.upload("lyric poster", image));
+            gpu.poster_seen = poster.clone();
+            gpu.poster_changed = Instant::now();
+        }
+        let poster_alpha = match &gpu.poster {
+            Some(_) if animated => {
+                let t = (gpu.poster_changed.elapsed().as_secs_f32() / POSTER_FADE).min(1.0);
+                bezier((0.25, 0.1, 0.25, 1.0), f64::from(t)) as f32
+            }
+            Some(_) => 1.0,
+            None => 0.0,
+        };
+        let extra = [
+            poster_alpha,
+            gpu.poster.as_ref().map_or(1.0, |poster| poster.aspect),
+            POSTER_SHARE,
+            0.0,
+        ];
+        let limit = if gpu.poster.is_some() {
+            POSTER_FRAME_PIXELS
+        } else if grain > 0.0 {
+            GRAIN_FRAME_PIXELS
+        } else {
+            FRAME_PIXELS
+        };
+        let ratio = (limit / width.max(height) as f32).min(1.0);
         let size = wgpu::Extent3d {
             width: (width as f32 * ratio).round().max(1.0) as u32,
             height: (height as f32 * ratio).round().max(1.0) as u32,
@@ -387,16 +483,19 @@ impl Gpu {
         }
         let time = if dynamic && animated { gpu.phase } else { 0.0 };
         let frame = [time, mix, f32::from(dynamic), width as f32 / height as f32];
-        if changed || resized || gpu.frame != frame {
+        if changed || resized || poster_changed || gpu.frame != frame || gpu.grain != grain || gpu.extra != extra {
             gpu.frame = frame;
+            gpu.grain = grain;
+            gpu.extra = extra;
             let bytes: Vec<_> = frame
                 .into_iter()
                 .chain([
                     current.aspect,
                     previous.aspect,
                     f32::from(gpu.from_black),
-                    0.0,
+                    grain,
                 ])
+                .chain(extra)
                 .flat_map(f32::to_le_bytes)
                 .collect();
             gpu.queue.write_buffer(&gpu.uniform, 0, &bytes);
@@ -404,6 +503,8 @@ impl Gpu {
                 current.texture.create_view(&Default::default()),
                 previous.texture.create_view(&Default::default()),
             );
+            let poster_view = gpu.poster.as_ref().map_or(&gpu.blank, |poster| &poster.texture)
+                .create_view(&Default::default());
             let bind = gpu.device.create_bind_group(&wgpu::BindGroupDescriptor {
                 label: None,
                 layout: &gpu.pipeline.get_bind_group_layout(0),
@@ -423,6 +524,10 @@ impl Gpu {
                     wgpu::BindGroupEntry {
                         binding: 3,
                         resource: gpu.uniform.as_entire_binding(),
+                    },
+                    wgpu::BindGroupEntry {
+                        binding: 4,
+                        resource: wgpu::BindingResource::TextureView(&poster_view),
                     },
                 ],
             });
@@ -449,6 +554,28 @@ impl Gpu {
             gpu.queue.submit([encoder.finish()]);
         }
         Some(handle.clone())
+    }
+}
+
+impl Gpu {
+    fn upload(&self, label: &str, art: &image::RgbaImage) -> Input {
+        let size = wgpu::Extent3d { width: art.width(), height: art.height(), depth_or_array_layers: 1 };
+        let texture = self.device.create_texture(&descriptor(
+            label,
+            size,
+            wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
+        ));
+        self.queue.write_texture(
+            texture.as_image_copy(),
+            art,
+            wgpu::TexelCopyBufferLayout {
+                offset: 0,
+                bytes_per_row: Some(size.width * 4),
+                rows_per_image: Some(size.height),
+            },
+            size,
+        );
+        Input { texture, aspect: art.width() as f32 / art.height() as f32 }
     }
 }
 
