@@ -485,6 +485,10 @@ fn the_stage_buttons_corner_never_drags_the_window() {
             let (doc, _ui) = stage_in(style, [width, height]);
             let buttons = doc.rects(".lyrics-stage-actions .icon-button");
             assert_eq!(buttons.len(), 3);
+            for button in &buttons {
+                assert!(button.width == 32.0 && button.height == 32.0 && button.y == buttons[0].y,
+                    "{style:?}: the three buttons are one size on one line: {buttons:?}");
+            }
             let left = buttons.iter().map(|b| b.x).fold(f64::MAX, f64::min) - 12.0;
             let bottom = buttons.iter().map(|b| b.y + b.height).fold(f64::MIN, f64::max);
             let mut y = 0.0;

@@ -635,14 +635,22 @@ fn vocal(
         });
         vocal.line_synced = true;
     } else {
+        let mut started = 0;
         for (index, word) in words.iter().enumerate() {
+            // One word at a time, in the order of the text: a word sung on into the next one
+            // ends as the next begins. Overlapping words made the light leap from the middle
+            // of one word to the start of the next, and the next word's letters lit at once.
+            let start = word.time.max(started);
+            let next = words.get(index + 1).map(|next| next.time);
             let end = word
                 .end
-                .or_else(|| words.get(index + 1).map(|next| next.time))
+                .or(next)
                 .unwrap_or(row.end)
-                .max(word.time);
+                .min(next.filter(|&next| next > start).unwrap_or(u64::MAX))
+                .max(start);
+            started = start;
             let cue = Cue {
-                start: word.time,
+                start,
                 end,
                 letter: None,
             };
@@ -950,6 +958,28 @@ mod tests {
             Entry::collect(&[line(4000, None)], 6000, true, true).len(),
             1
         );
+    }
+
+    /// Overlapping words: the light runs on without leaping ahead or going back.
+    #[test]
+    fn overlapping_words_sweep_without_a_jump() {
+        let word = |time, end, text: &str| Word { time, end: Some(end), text: text.into(), ..Default::default() };
+        let options = LineOptions {
+            seekable: true, spicy: true, romanization: LyricsRomanization::Off, translation: false,
+            renderer: LyricsRenderer::Bloom, offset: 0, duration: 10_000, animate: true, early_scroll: false,
+            highlight_on_hover: true, frame_rate: 60, font_size: 40.0, simple: false, minimal: false, blur: true,
+        };
+        let words = [word(1000, 2000, "alpha "), word(1500, 2500, "beta")];
+        let vocal = vocal("alpha beta", &words, None, Cue { start: 1000, end: 2500, letter: None }, options, false);
+        let vocal = &vocal.0;
+        let mut last = 0.0;
+        for position in 900..2700 {
+            let sweep = linear_sweep(vocal, position);
+            assert!(sweep >= last, "back at {position}: {sweep} after {last}");
+            assert!(sweep - last < 0.02, "a leap at {position}: {last} to {sweep}");
+            last = sweep;
+        }
+        assert_eq!(last, 1.0);
     }
 
     #[test]

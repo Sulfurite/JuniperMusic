@@ -18,6 +18,8 @@ pub enum ApiError {
     Network,
     Authorization,
     Unavailable,
+    /// `429 Too Many Requests`.
+    RateLimited,
     Invalid,
     Region,
     FavoritesPlaylist,
@@ -34,8 +36,9 @@ impl ApiError {
             Self::Authorization => {
                 t("Apple Music отклонил авторизацию. Проверьте подписку и переподключите аккаунт.")
             }
-            Self::Unavailable => {
-                t("Сервис Apple Music временно недоступен или ограничил число запросов.")
+            Self::Unavailable => t("Apple Music не выполнил запрос. Попробуйте ещё раз."),
+            Self::RateLimited => {
+                t("Apple Music ограничил число запросов. Подождите минуту и попробуйте снова.")
             }
             Self::Invalid => t("Apple Music вернул неожиданный ответ."),
             Self::Region => {
@@ -1625,6 +1628,7 @@ impl Catalog {
         ));
         match status {
             StatusCode::UNAUTHORIZED | StatusCode::FORBIDDEN => Err(ApiError::Authorization),
+            StatusCode::TOO_MANY_REQUESTS => Err(ApiError::RateLimited),
             _ => Err(ApiError::Unavailable),
         }
     }
@@ -1801,18 +1805,26 @@ impl Catalog {
         url: Url,
         query: &[(&str, &str)],
     ) -> Result<Response, ApiError> {
-        let response = self
+        let mut request = self
             .client
-            .request(method, url)
+            .request(method.clone(), url.clone())
             .query(query)
             .header("Authorization", self.developer.clone())
-            .header("Music-User-Token", self.user.clone())
-            .send()
-            .await
-            .map_err(network_error)?;
-        match response.status() {
+            .header("Music-User-Token", self.user.clone());
+        if method != Method::GET {
+            // A POST without a body (a station's next songs) needs its length, or the CDN in
+            // front of the API answers `411 Length Required`.
+            request = request.header(reqwest::header::CONTENT_LENGTH, "0").body(Vec::new());
+        }
+        let response = request.send().await.map_err(network_error)?;
+        let status = response.status();
+        if !status.is_success() {
+            crate::journal::warn("catalog", &format!("{method} {} answered {status}", url.path()));
+        }
+        match status {
             status if status.is_success() => Ok(response),
             StatusCode::UNAUTHORIZED | StatusCode::FORBIDDEN => Err(ApiError::Authorization),
+            StatusCode::TOO_MANY_REQUESTS => Err(ApiError::RateLimited),
             _ => Err(ApiError::Unavailable),
         }
     }

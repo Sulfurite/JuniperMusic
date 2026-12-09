@@ -9,7 +9,7 @@ html, body { width: 100%; height: 100%; overflow: hidden; background: #141619; }
 .app.mini { --header-height: var(--window-height, 92px); }
 .app[data-lyrics-stage="true"] { grid-template-rows: minmax(0, 1fr); }
 /* A flex parent makes Blitz honor the size of inline-grid triggers. */
-.app :is(.popover, .context-anchor) { display: flex; flex: none; }
+.app :is(.popover, .context-anchor, .lyrics-options) { display: flex; flex: none; }
 /* Blitz gives an inline text field in a block container no size and draws its text below
    the line. Block fields are always measured; flex and grid items are blockified anyway. */
 .app input:is(:not([type]), [type="text"], [type="search"], [type="password"], [type="number"]) { display: block; }
