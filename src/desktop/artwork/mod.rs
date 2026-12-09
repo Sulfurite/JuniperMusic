@@ -20,13 +20,19 @@ use crate::{
 };
 
 const MAX_PLAYING: usize = 2;
-const MAX_CACHED_CLIPS: usize = 3;
+/// Clips kept downloaded: the playing ones and those fetched ahead of the scroll.
+const MAX_CACHED_CLIPS: usize = 8;
+/// How far beyond the window, in CSS pixels, a cover's clip is downloaded ahead: scrolling to
+/// it then starts it at once instead of after its download.
+const PREFETCH_MARGIN: f32 = 900.0;
 static NEXT_ID: AtomicUsize = AtomicUsize::new(0);
 static DECODE_SLOTS: Semaphore = Semaphore::const_new(MAX_PLAYING);
 
 struct Watch {
     element: String,
     visible: Signal<bool>,
+    /// Within `PREFETCH_MARGIN` of the window: its clip is downloaded ahead.
+    near: Signal<bool>,
     failed: Signal<bool>,
 }
 
@@ -37,6 +43,7 @@ thread_local! {
 #[component]
 pub(in crate::desktop) fn MotionArtwork(url: String) -> Element {
     let visible = use_signal(|| false);
+    let near = use_signal(|| false);
     let mut failed = use_signal(|| false);
     let (id, element) = use_hook(|| {
         let id = NEXT_ID.fetch_add(1, Ordering::Relaxed);
@@ -47,6 +54,7 @@ pub(in crate::desktop) fn MotionArtwork(url: String) -> Element {
                 Watch {
                     element: element.clone(),
                     visible,
+                    near,
                     failed,
                 },
             );
@@ -60,9 +68,28 @@ pub(in crate::desktop) fn MotionArtwork(url: String) -> Element {
         span { id: element, "aria-hidden": "true", style: "position:absolute;inset:0;pointer-events:none;",
             if visible() && !failed() {
                 MotionStream { url, on_failure: move |_| failed.set(true) }
+            } else if near() && !failed() {
+                MotionPrefetch { url }
             }
         }
     }
+}
+
+/// Downloads the clip of a cover about to scroll into view. The download runs on by itself,
+/// so scrolling on past the cover leaves it cached rather than cut off.
+#[component]
+fn MotionPrefetch(url: String) -> Element {
+    // Spawned from the component's future, where Tokio's runtime is entered (as for the
+    // decoder's blocking task), and detached from it.
+    use_future(move || {
+        let url = url.clone();
+        async move {
+            tokio::spawn(async move {
+                let _ = compressed_clip(&url).await;
+            });
+        }
+    });
+    rsx! {}
 }
 
 #[component]
@@ -185,14 +212,17 @@ async fn compressed_clip(url: &str) -> Option<Arc<Vec<u8>>> {
 pub(in crate::desktop) fn refresh_visibility(doc: &DioxusDocument, window_visible: bool) {
     WATCHES.with_borrow(|watches| {
         let mut visible = Vec::new();
-        if window_visible {
-            for (&id, watch) in watches.iter() {
-                if *watch.failed.peek() {
-                    continue;
-                }
-                if let Some(area) = visible_area(doc, &watch.element) {
-                    visible.push((id, area));
-                }
+        for (&id, watch) in watches.iter() {
+            if !window_visible || *watch.failed.peek() {
+                continue;
+            }
+            if let Some(area) = visible_area(doc, &watch.element, 0.0) {
+                visible.push((id, area));
+            }
+            let near = visible_area(doc, &watch.element, PREFETCH_MARGIN).is_some();
+            if *watch.near.peek() != near {
+                let mut signal = watch.near;
+                signal.set(near);
             }
         }
         visible.sort_unstable_by(|(a_id, a_area), (b_id, b_area)| {
@@ -211,7 +241,9 @@ pub(in crate::desktop) fn refresh_visibility(doc: &DioxusDocument, window_visibl
     });
 }
 
-fn visible_area(doc: &DioxusDocument, element: &str) -> Option<f32> {
+/// The area of `element` inside the window and every box that clips it, each grown by
+/// `margin` CSS pixels on every side.
+fn visible_area(doc: &DioxusDocument, element: &str, margin: f32) -> Option<f32> {
     let mut node = doc.get_node(doc.get_element_by_id(element)?)?;
     let viewport = doc.viewport();
     let scale = viewport.scale();
@@ -225,20 +257,20 @@ fn visible_area(doc: &DioxusDocument, element: &str) -> Option<f32> {
         [left, top, left + size.width, top + size.height]
     };
     let [mut left, mut top, mut right, mut bottom] = rect_for(node);
-    left = left.max(0.0);
-    top = top.max(0.0);
-    right = right.min(viewport.window_size.0 as f32 / scale);
-    bottom = bottom.min(viewport.window_size.1 as f32 / scale);
+    left = left.max(-margin);
+    top = top.max(-margin);
+    right = right.min(viewport.window_size.0 as f32 / scale + margin);
+    bottom = bottom.min(viewport.window_size.1 as f32 / scale + margin);
     while let Some(parent) = node.layout_parent.get() {
         node = doc.get_node(parent)?;
         let [clip_left, clip_top, clip_right, clip_bottom] = rect_for(node);
         if node.style.overflow.x != Default::default() {
-            left = left.max(clip_left);
-            right = right.min(clip_right);
+            left = left.max(clip_left - margin);
+            right = right.min(clip_right + margin);
         }
         if node.style.overflow.y != Default::default() {
-            top = top.max(clip_top);
-            bottom = bottom.min(clip_bottom);
+            top = top.max(clip_top - margin);
+            bottom = bottom.min(clip_bottom + margin);
         }
     }
     let width = right - left;

@@ -95,9 +95,9 @@ struct Painter {
     clock: Clock,
     painted: Signal<bool>,
     /// Text layout for (style, width, scale); rebuilt only when one of them changes.
-    layout: Option<(VocalStyle, u32, f64, Layout<usize>)>,
+    layout: Option<(VocalStyle, (u32, u32), f64, Layout<usize>)>,
     /// Inputs of the cached fragment.
-    last: Option<(VocalStyle, u64, u32, f64)>,
+    last: Option<(VocalStyle, u64, (u32, u32), f64)>,
     /// Springs of each segment (syllable or letter).
     motions: Vec<Motion>,
     /// Springs of each letter group as a whole.
@@ -116,10 +116,28 @@ fn font(background: bool) -> (f32, f32) {
     if background { (600.0, 0.0) } else { (720.0, -0.034) }
 }
 
-fn layout(style: &VocalStyle, width: f32, scale: f32) -> Layout<usize> {
+fn layout(style: &VocalStyle, width: u32, height: u32, scale: f32) -> Layout<usize> {
     let vocal = &style.visual.0;
-    let ranges = vocal.segments.iter().map(|segment| segment.range.clone());
-    text_layout(&vocal.text, ranges, vocal.background, style.font_size, style.opposite, width, scale)
+    held_layout(width, height, style.font_size * scale, |width| {
+        let ranges = vocal.segments.iter().map(|segment| segment.range.clone());
+        text_layout(&vocal.text, ranges, vocal.background, style.font_size, style.opposite, width, scale)
+    })
+}
+
+/// The layout breaking into as many lines as the DOM row holds. The DOM breaks the text at
+/// the column's exact width, the canvas gets it cut to whole pixels: a line that filled the
+/// column broke one word early here, and the extra line ran over the next row. Within a pixel
+/// either way of the canvas, the width that gives the DOM's line count wins.
+fn held_layout(width: u32, height: u32, line_height: f32, lay: impl Fn(f32) -> Layout<usize>) -> Layout<usize> {
+    let held = (height as f32 / (line_height * 1.26)).round() as usize;
+    let width = width as f32;
+    let first = lay(width);
+    if first.len() == held {
+        return first;
+    }
+    let other = if first.len() > held { width + 1.0 } else { (width - 1.0).max(1.0) };
+    let second = lay(other);
+    if second.len() == held { second } else { first }
 }
 
 fn text_layout(
@@ -164,8 +182,11 @@ fn text_layout(
 
 /// How many lines the painter breaks a lead vocal into at `width` CSS pixels.
 #[cfg(test)]
-pub(in crate::desktop) fn painted_lines(text: &str, font_size: f32, width: f32) -> usize {
-    text_layout(text, std::iter::once(0..text.len()), false, font_size, false, width, 1.0).len()
+pub(in crate::desktop) fn painted_lines(text: &str, font_size: f32, width: f64, height: f64) -> usize {
+    held_layout(width as u32, height as u32, font_size, |width| {
+        text_layout(text, std::iter::once(0..text.len()), false, font_size, false, width, 1.0)
+    })
+    .len()
 }
 
 /// Layout depends on the text, alignment and size, not on the playback state.
@@ -195,7 +216,7 @@ impl CustomPaintSource for Painter {
         scene: &mut Scene,
         transform: Affine,
         width: u32,
-        _height: u32,
+        height: u32,
         scale: f64,
     ) -> bool {
         if width == 0 {
@@ -205,9 +226,9 @@ impl CustomPaintSource for Painter {
         let frame = self.clock.frame.get();
         let live = style.state.active || style.state.settling;
         let position = if live { frame.position } else { 0 };
-        let key = (style.clone(), position, width, scale);
+        let key = (style.clone(), position, (width, height), scale);
         if self.last.as_ref() != Some(&key) {
-            self.draw(&style, frame, width, scale);
+            self.draw(&style, frame, (width, height), scale);
             self.last = Some(key);
         }
         scene.append(&self.fragment, Some(transform));
@@ -247,12 +268,12 @@ fn around(origin: (f64, f64), scale: f64, lift: f64) -> Affine {
 }
 
 impl Painter {
-    fn draw(&mut self, style: &VocalStyle, frame: super::Frame, width: u32, scale: f64) {
-        if !self.layout.as_ref().is_some_and(|(old, w, s, _)| {
-            same_layout(old, style) && *w == width && *s == scale
+    fn draw(&mut self, style: &VocalStyle, frame: super::Frame, size: (u32, u32), scale: f64) {
+        if !self.layout.as_ref().is_some_and(|(old, s, sc, _)| {
+            same_layout(old, style) && *s == size && *sc == scale
         }) {
-            let fresh = layout(style, width as f32, scale as f32);
-            self.layout = Some((style.clone(), width, scale, fresh));
+            let fresh = layout(style, size.0, size.1, scale as f32);
+            self.layout = Some((style.clone(), size, scale, fresh));
             self.motions.clear();
             self.groups.clear();
         }
@@ -328,7 +349,7 @@ impl Painter {
         let height = f64::from(text.height());
         let line_origin = (
             if style.opposite != text.is_rtl() {
-                f64::from(width)
+                f64::from(size.0)
             } else {
                 0.0
             },
@@ -430,21 +451,8 @@ impl Painter {
                     continue;
                 }
                 let sample = &samples[index];
-                if sample.glow > 0.004 {
-                    let radius = sample.glow_blur * scale;
-                    let alpha = sample.glow as f32 * opacity;
-                    for (ring, weight) in [(0.35, 0.09), (0.8, 0.045)] {
-                        for shift in halo(radius * ring) {
-                            draw(
-                                color(alpha * weight).into(),
-                                transform * Affine::translate(shift),
-                                None,
-                            );
-                        }
-                    }
-                }
                 let edge = gradient_width(kind, mode.simple);
-                let gradient = if kind == Kind::Line {
+                let fill = if kind == Kind::Line {
                     // A 180° gradient over the whole line.
                     let top = height * sample.sweep;
                     Gradient::new_linear((0.0, top), (0.0, top + height * edge))
@@ -454,8 +462,21 @@ impl Painter {
                 } else {
                     let start = offset + advance * sample.sweep;
                     Gradient::new_linear((start, 0.0), (start + advance * edge, 0.0))
+                };
+                if sample.glow > 0.004 {
+                    // Spicy's glow is a blurred text-shadow; drawn here as sharp copies around
+                    // the word, it covered the whole word at once and hid the fill. It shines
+                    // from the sung part only, fading out with the fill's edge.
+                    let radius = sample.glow_blur * scale;
+                    let alpha = sample.glow as f32 * opacity;
+                    for (ring, weight) in [(0.35, 0.09), (0.8, 0.045)] {
+                        let shine = fill.clone().with_stops([color(alpha * weight), color(0.0)]);
+                        for shift in halo(radius * ring) {
+                            draw((&shine).into(), transform * Affine::translate(shift), None);
+                        }
+                    }
                 }
-                .with_stops([color(lit * opacity), color(unlit * opacity)]);
+                let gradient = fill.with_stops([color(lit * opacity), color(unlit * opacity)]);
                 draw((&gradient).into(), transform, None);
             }
         }

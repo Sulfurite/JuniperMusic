@@ -556,3 +556,12 @@ mod tests {
         assert_eq!(Visible::within((-1, 0, 10, 10), 512, 512), None);
     }
 }
+
+/// The download runs as a detached Tokio task (the desktop's motion prefetch), so its future
+/// must be `Send`.
+#[cfg(test)]
+#[allow(dead_code)]
+fn download_is_send(client: &'static Client, raw: &'static str) {
+    fn send<T: Send>(_: T) {}
+    send(download(client, raw));
+}

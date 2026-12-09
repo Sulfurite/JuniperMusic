@@ -294,3 +294,38 @@ fn qa_matrix_snapshots() {
         }
     }
 }
+
+/// Each home shelf shows one row of cards, none of them hidden behind a sideways scroll, and
+/// its title opens a page with all of them.
+#[test]
+fn home_shelves_show_one_row_and_their_titles_open_the_rest() {
+    let runtime = runtime();
+    let _runtime = runtime.enter();
+    for width in [1440_u32, 900] {
+        let (mut doc, ui) = open_with(playing(), width, 900);
+        go(&mut doc, ui, Route::View(View::ForYou));
+        assert_eq!(doc.rects(".content .card-strip").len(), 0, "{width}: no sideways shelves");
+        let rows = doc.rects(".content .cards[data-one-row=\"true\"]");
+        assert!(!rows.is_empty(), "{width}: the home shelves are one-row grids");
+        for (index, row) in rows.iter().enumerate() {
+            let cards = doc.rects(".content .cards[data-one-row=\"true\"] > *");
+            let inside: Vec<_> = cards.iter()
+                .filter(|card| card.y >= row.y - 0.5 && card.y < row.y + row.height - 0.5)
+                .collect();
+            assert!(!inside.is_empty(), "{width}: shelf {index} shows cards");
+            let top = inside[0].y;
+            assert!(inside.iter().all(|card| (card.y - top).abs() < 0.5), "{width}: shelf {index} in one row: {inside:?}");
+            assert!((row.y + row.height - (top + inside[0].height)).abs() < 0.5, "{width}: shelf {index} ends with its row: {row:?}");
+        }
+        let titles = doc.texts(".content .shelf h2 .section-link");
+        let index = titles.iter().position(|title| !title.contains(crate::i18n::t("Недавно слушали"))).expect("a shelf title to open");
+        let links = doc.rects(".content .shelf h2 .section-link");
+        let link = links[index];
+        doc.click(link.x + link.width / 2.0, link.y + link.height / 2.0);
+        doc.advance(0.0);
+        let view = ui.player.peek().view;
+        assert!(matches!(view, View::HomeSection(_)), "{width}: the title opens its shelf: {}", view.title());
+        assert!(doc.rects(".content .cards[data-one-row=\"true\"]").is_empty(), "{width}: the shelf page shows every card");
+        assert_eq!(doc.texts(".content .shelf h2").len(), 0, "{width}: the page names its shelf only in the header");
+    }
+}

@@ -61,6 +61,8 @@ pub(super) enum View {
     Favorites,
     Queue,
     Recent,
+    /// Every item of one shelf of the home page, by its place there.
+    HomeSection(u8),
     Settings,
     Connections,
     Collection,
@@ -73,7 +75,7 @@ impl View {
     pub(super) fn title(self) -> &'static str {
         match self {
             Self::Browse => t("Обзор"),
-            Self::ForYou => t("Главная"),
+            Self::ForYou | Self::HomeSection(_) => t("Главная"),
             Self::Library => t("Медиатека"),
             Self::Favorites => t("Избранное"),
             Self::Queue => t("Очередь"),
@@ -339,7 +341,7 @@ impl Player {
 
         let query = match self.view {
             View::Browse => Some(ViewQuery::Browse(self.settings.region.clone())),
-            View::ForYou => Some(ViewQuery::ForYou),
+            View::ForYou | View::HomeSection(_) => Some(ViewQuery::ForYou),
             View::Recent => Some(ViewQuery::Recent),
             View::Library if self.library_tab == LibraryTab::Songs => Some(ViewQuery::LibrarySongs),
             View::Library if self.library_tab == LibraryTab::Artists => {
@@ -651,6 +653,7 @@ impl Player {
             track_count: None,
             editorial_summary: None,
             wide_art: false,
+            small_art: false,
             portrait_art: None,
             biography: None,
             origin: None,

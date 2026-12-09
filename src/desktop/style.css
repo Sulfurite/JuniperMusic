@@ -498,6 +498,11 @@ time { font-variant-numeric: tabular-nums; }
 .section-link .glyph { width: 16px; height: 16px; color: var(--muted); }
 .cards, .featured-grid, .discover-grid { display: grid; gap: clamp(10px, calc(1.65 * var(--cq, 1cqw)), 20px); }
 .cards { grid-template-columns: repeat(auto-fill, minmax(clamp(122px, calc(17 * var(--cq, 1cqw)), 218px), 1fr)); row-gap: 25px; }
+/* Home shelves: the cards that fit one row; the rest fold into empty rows out of sight and
+   the shelf's title opens them all. The padding leaves room for the hover lift; none at the
+   bottom, where the folded rows start. */
+.cards[data-one-row="true"] { grid-template-rows: auto; grid-auto-rows: 0; row-gap: 0; overflow: hidden; padding: 8px 8px 0; margin: -8px -8px 0; }
+.cards[data-one-row="true"] > * { min-height: 0; }
 .featured-grid { grid-template-columns: repeat(4, minmax(0, 1fr)); }
 .discover-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
 .card-strip { --strip-art: clamp(120px, calc(18 * var(--cq, 1cqw)), 205px); position: relative; }

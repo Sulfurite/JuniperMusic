@@ -89,6 +89,9 @@ pub struct Collection {
     #[serde(default)]
     pub editorial_summary: Option<String>,
     pub wide_art: bool,
+    /// A photo too small to cover the artist page without blurring.
+    #[serde(default)]
+    pub small_art: bool,
     #[serde(default)]
     pub portrait_art: Option<String>,
     pub biography: Option<String>,
@@ -434,6 +437,10 @@ struct Artwork {
 /// public docs name none of them; these are guesses to be confirmed against a live response.
 const NAME_LOGO_KEYS: [&str; 5] = ["artistLogo", "brandLogo", "artistWordmark", "wordmark", "logo"];
 
+/// An artist photo narrower than this is drawn as a round portrait: stretched across the
+/// page it was a blurred, blown-up strip.
+const SMALL_ART_WIDTH: u32 = 1200;
+
 impl Artwork {
     /// A transparent PNG at most 1200 px wide, with the template filled in.
     fn logo(&self) -> Option<String> {
@@ -617,6 +624,8 @@ impl Resource {
             live: false,
             wide_art: artwork.and_then(Artwork::aspect_ratio)
                 .is_some_and(|ratio| ratio >= 1.25),
+            small_art: artwork.and_then(|artwork| artwork.width)
+                .is_some_and(|width| width < SMALL_ART_WIDTH),
             portrait_art: is_artist.then(|| {
                 artwork.and_then(Artwork::landscape_portrait)
             }).flatten(),
@@ -2347,7 +2356,7 @@ mod tests {
                 id: track.id.clone(), kind: "artist-of-song".into(), store: track.store.clone(),
                 name: track.artist.clone(), artist: String::new(), art: None, mosaic: Vec::new(), genre: String::new(),
                 year: String::new(), explicit: false, artist_id: None, artist_credits: Vec::new(), release_date: String::new(),
-                copyright: String::new(), track_count: None, editorial_summary: None, wide_art: false,
+                copyright: String::new(), track_count: None, editorial_summary: None, wide_art: false, small_art: false,
                 portrait_art: None, biography: None, origin: None, born_or_formed: None, url: None,
                 motion_square: None, motion_tall: None, motion_wide: None, name_logo: None, live: false,
             };

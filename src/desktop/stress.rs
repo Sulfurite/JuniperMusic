@@ -581,6 +581,7 @@ mod whole_app {
     #[test]
     fn pictures_leave_memory_with_their_page() {
         const ART: &str = "https://is1-ssl.mzstatic.com/image/thumb/Music/v4/a/b/c/{w}x{h}bb.jpg";
+        const ROW_COVER: &str = ".cards[data-one-row=\"true\"] .music-card .cover";
         let covers = |kind: &str, count: u32| (1..=count).map(|n| {
             let mut item = collection_item(n, kind);
             // A few distinct covers, each shown many times, like an artist's discography.
@@ -1199,6 +1200,7 @@ mod whole_app {
 
         /// An Apple Music artwork template; headless windows draw `Headless::photo` for it.
         const ART: &str = "https://is1-ssl.mzstatic.com/image/thumb/Music/v4/a/b/c/{w}x{h}bb.jpg";
+        const ROW_COVER: &str = ".cards[data-one-row=\"true\"] .music-card .cover";
 
         fn artist_page(full: bool) -> Arc<Page> {
             let mut artist = collection("artists1", "artists", "Dora");
@@ -1249,7 +1251,7 @@ mod whole_app {
             show(&mut doc, ui, true);
             doc.update(|| ui.update(|p| {
                 let mut page = (*artist_page(true)).clone();
-                if let Some(artist) = page.collection.as_mut() { artist.wide_art = false; }
+                if let Some(artist) = page.collection.as_mut() { artist.wide_art = false; artist.small_art = true; }
                 p.page = Some(Ok(Arc::new(page)));
             }));
             doc.screenshot("artist-square");
@@ -1398,6 +1400,7 @@ mod whole_app {
         use super::*;
 
         const ART: &str = "https://is1-ssl.mzstatic.com/image/thumb/Music/v4/a/b/c/{w}x{h}bb.jpg";
+        const ROW_COVER: &str = ".cards[data-one-row=\"true\"] .music-card .cover";
 
         fn illustrated(page: &Page) -> Arc<Page> {
             let mut groups = page.groups.clone();
@@ -1411,9 +1414,9 @@ mod whole_app {
             Arc::new(Page { groups, collection: page.collection.clone() })
         }
 
-        /// With Cosmic Motion a hovered card lifts; in a strip that pages sideways it keeps its
-        /// rounded top (the strip used to clip it flat 3 px above the cards), and the cards
-        /// and the heading above stay where they were.
+        /// With Cosmic Motion a hovered card lifts; in a home shelf, which clips the cards
+        /// past its one row, it keeps its rounded top, and the cards and the heading above
+        /// stay where they were.
         #[test]
         fn a_lifted_card_keeps_its_top_in_a_strip() {
             let runtime = runtime();
@@ -1425,12 +1428,12 @@ mod whole_app {
                 p.page = Some(Ok(illustrated(&page)));
             }));
             doc.advance(2.0);
-            let still = doc.rect(".one-row .music-card .cover").expect("a strip on home");
+            let still = doc.rect(ROW_COVER).expect("a shelf on home");
             doc.update(|| ui.settings(|s| { s.extensions.cosmic_sky = true; s.extensions.cosmic_motion = true; }));
             doc.advance(2.0);
-            let cover = doc.rect(".one-row .music-card .cover").unwrap();
+            let cover = doc.rect(ROW_COVER).unwrap();
             assert_eq!((cover.x, cover.y), (still.x, still.y), "the cards stay put");
-            let strip = doc.rect(".one-row").unwrap();
+            let strip = doc.rect(".cards[data-one-row=\"true\"]").unwrap();
             let heading = doc.rects(".shelf .section-link").into_iter()
                 .filter(|link| link.y < strip.y).max_by(|a, b| a.y.total_cmp(&b.y)).expect("the strip's heading");
             assert!(strip.y >= heading.y + heading.height, "{strip:?} below {heading:?}");
@@ -1439,8 +1442,7 @@ mod whole_app {
             doc.hover(cover.x + cover.width / 2.0, cover.y + cover.height / 2.0);
             doc.advance(2.0);
             let window = doc.pixels();
-            // The lifted top edge, 5 px above where the card rests (the old strip clipped 3 px
-            // above it): the photo's sky, not the page.
+            // The lifted top edge, 5 px above where the card rests: the photo's sky, not the page.
             let pixel = window.get_pixel((cover.x + cover.width / 2.0) as u32, (cover.y - 5.0) as u32).0;
             assert!(pixel[2] > 150, "the lifted top is painted: {pixel:?}");
         }

@@ -49,11 +49,20 @@ pub(super) fn Content() -> Element {
             )
         }
         (_, View::Connections) => t("Подключения").to_owned(),
+        (_, View::HomeSection(index)) => format!("home-{index}"),
         _ => view.title().to_owned(),
     };
     let artist = !split_artist && view == View::Collection && collection.is_some_and(is_artist);
+    let section_title = match view {
+        View::HomeSection(index) => page.as_ref().and_then(|result| result.as_ref().ok())
+            .and_then(|page| page.groups.get(usize::from(index)))
+            .map(|group| shelf_title(&group.title)),
+        _ => None,
+    };
     let title = if view == View::Collection {
         collection.map_or(view.title(), super::radio::collection_title)
+    } else if let Some(title) = &section_title {
+        title.as_str()
     } else {
         view.title()
     };
@@ -174,7 +183,23 @@ fn ArtistBrowser() -> Element {
             section { class: "artist-preview", "aria-label": t("Альбомы артиста"),
                 if let Some(item) = selected {
                     div { class: "artist-preview-heading",
-                        h2 { "{item.name}" }
+                        {
+                            // The library holds only the albums saved from the artist; the name
+                            // opens the whole Apple Music page (by the catalog id the library
+                            // artist carries, or a search when it has none).
+                            let catalog = item.artist_id.clone().filter(|id| !id.is_empty() && !id.starts_with("r."))
+                                .map(|id| credited_artist(item, &id, &item.name));
+                            let search = item.name.clone();
+                            rsx! {
+                                h2 { button { class: "section-link", title: t("Открыть страницу артиста в Apple Music"),
+                                    onclick: move |_| match catalog.clone() {
+                                        Some(artist) => ui.update(|p| p.open_collection(artist)),
+                                        None => super::search::open(ui, &search),
+                                    },
+                                    "{item.name}", Glyph { name: "forward" }
+                                } }
+                            }
+                        }
                         ContextMenu { label: t("Действия с артистом"),
                             CollectionMenu { item: item.clone() }
                         }
@@ -279,8 +304,14 @@ fn PageBody(page: VisiblePage, view: View, tab: LibraryTab) -> Element {
     };
     let top = ArtistSection::TopSongs.title();
     let latest = crate::catalog::LATEST_RELEASE;
+    let home_section = match view {
+        View::HomeSection(index) => Some(usize::from(index)),
+        _ => None,
+    };
+    let home = view == View::ForYou;
     let groups = page.groups.iter().enumerate().filter(|(index, group)| {
         library_group.is_none_or(|selected| *index == selected)
+            && home_section.is_none_or(|selected| *index == selected)
             && (artist.is_none() || (group.title != top && group.title != latest))
     });
     let content_empty = groups
@@ -340,7 +371,7 @@ fn PageBody(page: VisiblePage, view: View, tab: LibraryTab) -> Element {
                         ArtistSection::AppearsOn, ArtistSection::SimilarArtists,
                     ].into_iter().find(|section| section.title() == group.title));
                     // Artist pages show every section as one shelf that pages sideways.
-                    let one_row = recent_home || artist_section.is_some();
+                    let one_row = artist_section.is_some();
                     let release_year = matches!(artist_section, Some(ArtistSection::Albums | ArtistSection::Singles));
                     let artist_link = artist.cloned();
                     let more_by_artist = album && group.title.starts_with(crate::catalog::MORE_BY);
@@ -358,6 +389,11 @@ fn PageBody(page: VisiblePage, view: View, tab: LibraryTab) -> Element {
                           section { key: "{index}", class: "shelf",
                             if recent_home {
                                 h2 { button { class: "section-link", onclick: move |_| ui.update(|p| p.navigate(View::Recent)), "{title}", Glyph { name: "forward" } } }
+                            } else if home {
+                                h2 { button { class: "section-link",
+                                    onclick: move |_| ui.update(|p| p.navigate(View::HomeSection(u8::try_from(index).unwrap_or(u8::MAX)))),
+                                    "{title}", Glyph { name: "forward" }
+                                } }
                             } else if let (Some(item), Some(section)) = (artist_link, artist_section) {
                                 h2 { button { class: "section-link", onclick: move |_| ui.update(|p| p.open_section(item.clone(), section)), "{title}", Glyph { name: "forward" } } }
                             } else if view != View::Library && !matches!(view, View::Recent | View::ArtistSection(_)) && (view != View::Collection || artist.is_some() || group.tracks.is_empty()) {
@@ -371,8 +407,8 @@ fn PageBody(page: VisiblePage, view: View, tab: LibraryTab) -> Element {
                                         }
                                     }
                                 } else {
-                                    div { class: "cards",
-                                        for item in collections {
+                                    div { class: "cards", "data-one-row": home,
+                                        for item in collections.into_iter().take(if home { HOME_ROW } else { usize::MAX }) {
                                             Card {
                                                 key: "{item.kind}-{item.id}", item: item.clone(),
                                                 animated: animation && view == View::ForYou && motion_index
@@ -384,8 +420,8 @@ fn PageBody(page: VisiblePage, view: View, tab: LibraryTab) -> Element {
                                 }
                             }
                             if !group.tracks.is_empty() {
-                                if recent_home {
-                                    RecentStrip { tracks: group.tracks.iter().take(20).cloned().collect::<Vec<_>>() }
+                                if home {
+                                    HomeTracks { label: title.clone(), tracks: group.tracks.iter().take(HOME_ROW).cloned().collect::<Vec<_>>() }
                                 } else {
                                     Tracks { tracks: group.tracks.clone(), table: view == View::Library && tab == LibraryTab::Songs,
                                         album_artist: album_artist.map(str::to_owned),
@@ -401,7 +437,7 @@ fn PageBody(page: VisiblePage, view: View, tab: LibraryTab) -> Element {
         if view == View::ForYou && !recent_empty && !page.groups.iter().any(|group| group.title == crate::catalog::RECENTLY_PLAYED) {
             section { class: "shelf",
                 h2 { button { class: "section-link", onclick: move |_| ui.update(|p| p.navigate(View::Recent)), {t("Недавно слушали")}, Glyph { name: "forward" } } }
-                RecentStrip { tracks: recent.clone() }
+                HomeTracks { label: t("Недавно слушали").to_owned(), tracks: recent.iter().take(HOME_ROW).cloned().collect::<Vec<_>>() }
             }
         }
         if view == View::Recent && page.empty() && !recent_empty {
@@ -696,13 +732,18 @@ fn StripStep(target: String, previous: bool) -> Element {
     }
 }
 
+/// The most a home shelf shows: one row of cards at the widest window. The shelf shows the
+/// cards that fit in one row and its title opens the rest; drawing whole grids (and a strip
+/// of twenty recent songs) made the home page slow to scroll.
+const HOME_ROW: usize = 10;
+
 #[component]
-fn RecentStrip(tracks: Vec<Track>) -> Element {
+fn HomeTracks(label: String, tracks: Vec<Track>) -> Element {
     let ui = use_context::<Ui>();
     let player = ui.player.peek();
     rsx! {
-        CardStrip { label: t("Недавно слушали").to_owned(),
-            for (index, track) in tracks.iter().take(20).enumerate() {
+        div { class: "cards", "data-one-row": true, role: "list", "aria-label": "{label}",
+            for (index, track) in tracks.iter().enumerate() {
                 {
                     let action_track = track.clone();
                     rsx! {
@@ -746,9 +787,9 @@ fn ArtistHero(item: Collection, tracks: Vec<Track>) -> Element {
     let favorite_target = FavoriteTarget::Collection(Box::new(item.clone()));
     let favorite = player.favorite_control(&favorite_target);
     let menu_favorite = favorite_target.clone();
-    // A square photo stretched across the page showed a blown-up strip of it: such an
-    // artist gets a round portrait over the name instead.
-    let square = !item.wide_art && !(player.settings.motion_artwork && item.motion_wide.is_some());
+    // A small photo stretched across the page showed a blurred, blown-up strip of it: such an
+    // artist gets a round portrait over the name instead. A large one still covers the page.
+    let square = item.small_art && !item.wide_art && !(player.settings.motion_artwork && item.motion_wide.is_some());
     let art_class = if item.wide_art {
         "artist-portrait wide"
     } else if square {
@@ -1094,6 +1135,7 @@ mod artist_layout {
         static WIDTH: Cell<u32> = const { Cell::new(1280) };
         static LOGO: Cell<bool> = const { Cell::new(false) };
         static SQUARE: Cell<bool> = const { Cell::new(false) };
+        static LARGE_SQUARE: Cell<bool> = const { Cell::new(false) };
     }
 
     fn collection(id: &str, kind: &str, name: &str) -> Collection {
@@ -1141,7 +1183,8 @@ mod artist_layout {
         controls::use_overlay();
         let width = WIDTH.get();
         let mut artist = collection("1", "artists", "Земфира");
-        artist.wide_art = !SQUARE.get();
+        artist.wide_art = !SQUARE.get() && !LARGE_SQUARE.get();
+        artist.small_art = SQUARE.get();
         if LOGO.get() {
             artist.name_logo = Some("https://is1-ssl.mzstatic.com/l/1200x480bb.png".into());
         }
@@ -1220,8 +1263,21 @@ mod artist_layout {
     /// centred at its foot, share and "…" in its top-right corner; below, the latest release on
     /// the left and two columns of three top songs on the right (under the release when
     /// narrow); then the shelves.
-    /// A square photo: a round portrait centred over the name, and the header ends above the
-    /// release and the songs, with nothing of it running on under them.
+    /// A large square photo still covers the page, as Dora's does; only a small one, which
+    /// blurred across it, becomes a round portrait.
+    #[test]
+    fn a_large_square_photo_covers_the_page() {
+        LARGE_SQUARE.set(true);
+        WIDTH.set(1280);
+        let doc = Headless::new(app, 1280, 800);
+        LARGE_SQUARE.set(false);
+        assert!(doc.rect(".artist-hero[data-portrait=\"wide\"]").is_some());
+        let portrait = rect(&doc, ".artist-portrait");
+        assert!(portrait.width >= 1280.0 - 0.5, "{portrait:?}");
+    }
+
+    /// A small square photo: a round portrait centred over the name, and the header ends above
+    /// the release and the songs, with nothing of it running on under them.
     #[test]
     fn a_square_photo_is_a_round_portrait_over_the_name() {
         SQUARE.set(true);

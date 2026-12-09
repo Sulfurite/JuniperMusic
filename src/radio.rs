@@ -103,6 +103,7 @@ impl Station {
             track_count: None,
             editorial_summary: self.notes.clone(),
             wide_art: false,
+            small_art: false,
             portrait_art: None,
             biography: None,
             origin: None,

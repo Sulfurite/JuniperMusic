@@ -165,7 +165,7 @@ fn a_wrapped_line_paints_on_the_lines_its_row_holds() {
         assert!(!rows.is_empty(), "{width}: the vocals are painted");
         for (rect, text) in rows.iter().zip(&texts) {
             let held = (rect.height / line_height).round() as usize;
-            let painted = crate::desktop::lyric_sync::painted_lines(text, font_size, rect.width as f32);
+            let painted = crate::desktop::lyric_sync::painted_lines(text, font_size, rect.width, rect.height);
             assert_eq!(painted, held, "{width}: «{text}» in {rect:?}");
             wrapped += usize::from(held > 1);
         }
@@ -506,6 +506,45 @@ fn the_stage_buttons_corner_never_drags_the_window() {
                 let hit = doc.elements_at(button.x + 3.0, button.y + button.height / 2.0);
                 assert!(hit.iter().any(|e| e.starts_with("button")), "{style:?}: the button's edge is pressable: {hit:?}");
             }
+        }
+    }
+}
+
+
+/// A word-synced line breaks on the painter as in the DOM at every width, including where its
+/// first line fills the row's box exactly («…Get your / mood right, uh» ran into the next row
+/// at one window width).
+#[test]
+fn a_word_synced_line_paints_on_the_lines_its_row_holds() {
+    let runtime = runtime();
+    let _runtime = runtime.enter();
+    let (mut doc, ui) = stage([1280, 800]);
+    let texts = ["****, why you trippin'? Get your mood right, uh", "Shawty look good in the moonlight",
+        "All these pussy **** so bad mind, uh", "Spotlight, moonlight"];
+    doc.update(|| ui.update(|p| {
+        let timed = texts.iter().enumerate().map(|(i, text)| {
+            let start = i as u64 * 4_000;
+            let mut line = line(start, text);
+            line.words = text.split_inclusive(' ').enumerate().map(|(n, part)| crate::lyrics::Word {
+                time: start + n as u64 * 300, end: Some(start + n as u64 * 300 + 300),
+                text: part.into(), ..Default::default()
+            }).collect();
+            line.end = Some(start + 3_900);
+            line
+        }).collect();
+        p.lyrics = Some(Ok(Arc::new(Lyrics::new(LyricsContent::Timed(timed), Provider::Lrclib))));
+    }));
+    let size = ui.player.peek().settings.lyrics_size;
+    let font_size = (size * 1.65).clamp(21.0, 56.0);
+    let line_height = f64::from(font_size) * 1.26;
+    for width in (620..=1400).step_by(7) {
+        doc.resize(width, 800);
+        let rows = doc.rects(".lyric-row > .lyric-line .lyric-gpu-row");
+        let texts = doc.texts(".lyric-row > .lyric-line .lyric-gpu-row");
+        for (rect, text) in rows.iter().zip(&texts) {
+            let held = (rect.height / line_height).round() as usize;
+            let painted = crate::desktop::lyric_sync::painted_lines(text, font_size, rect.width, rect.height);
+            assert_eq!(painted, held, "{width}: «{text}» in {rect:?}");
         }
     }
 }

@@ -275,7 +275,7 @@ fn state_key(status: Playback) -> &'static str {
 pub(super) fn view_key(view: View) -> String {
     match view {
         View::Browse => "browse".into(),
-        View::ForYou => "home".into(),
+        View::ForYou | View::HomeSection(_) => "home".into(),
         View::Library => "library".into(),
         View::Favorites => "favorites".into(),
         View::Queue => "queue".into(),

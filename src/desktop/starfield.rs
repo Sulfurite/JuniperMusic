@@ -4,20 +4,18 @@
 //!
 //! `Sky` is cosmic-sky.js's `startSky` simulation with upstream's numbers: stars in three depth
 //! layers that drift down-left and twinkle, now and then one flares and a small comet leaves it,
-//! and every sky shares a drift speed and a beat pulse. Each frame becomes one instance per star
+//! and every sky shares a drift speed. Each frame becomes one instance per star
 //! (plus one for the comet) that starfield.wgsl draws the way upstream's 2D canvas does.
 //! `Motion` is cosmic-motion.js's "the sky follows the music" loop. The chrome CSS of both
 //! extensions is in cosmic.css.
 
 use super::{Ui, player::Player, shell};
-use crate::lyrics::{Lyrics, LyricsContent};
 use dioxus::native::{CustomPaintCtx, CustomPaintSource, DeviceHandle, TextureHandle, use_wgpu};
 use dioxus::prelude::*;
 use std::{
     cell::Cell,
     f32::consts::TAU,
     rc::Rc,
-    sync::Arc,
     time::{Duration, Instant},
 };
 
@@ -239,27 +237,18 @@ impl CustomPaintSource for Starfield {
     }
 }
 
-/// What cosmic-motion.js reads from `Spicetify.Player` each frame.
+/// What cosmic-motion.js reads from `Spicetify.Player` each frame. Spotify's beats come from
+/// its audio analysis; the synced lyrics stood in for them here, but then the stars flashed
+/// every time a line or word lit up, so the sky follows only play, pause and new tracks.
 struct Listening<'a> {
     track: Option<&'a str>,
     playing: bool,
-    /// Milliseconds into the track.
-    position: u64,
-    /// Synced lyrics of the current track, the stand-in for Spotify's audio analysis.
-    lyrics: Option<&'a Arc<Lyrics>>,
 }
 
 fn listening(player: &Player) -> Listening<'_> {
     Listening {
         track: player.settings.queue.current.as_ref().map(|track| track.id.as_str()),
         playing: player.playback_running(),
-        position: player.position(),
-        // Loaded only while the lyrics panel or stage is open, and reset with the track then.
-        lyrics: player
-            .lyrics
-            .as_ref()
-            .filter(|_| player.lyrics_open)
-            .and_then(|lyrics| lyrics.as_ref().ok()),
     }
 }
 
@@ -269,8 +258,6 @@ fn listening(player: &Player) -> Listening<'_> {
 const MAX_STARS: usize = 220;
 /// `nextComet = now + 4`: the first comet soon after start.
 const FIRST_COMET: f32 = 4.0;
-/// `beatStrength * exp(-(now - beatAt) / 170)`.
-const BEAT_DECAY: f32 = 0.170;
 /// How long a star flares before its comet leaves.
 const COMET_DELAY: f32 = 0.28;
 
@@ -314,8 +301,6 @@ struct Sky {
     speed: f32,
     /// 1 = normal drift, 0 = still; Cosmic Motion eases it to 0.12 while paused.
     target_speed: f32,
-    beat_at: f32,
-    beat_strength: f32,
 }
 
 impl Sky {
@@ -330,8 +315,6 @@ impl Sky {
             time: 0.0,
             speed: 1.0,
             target_speed: 1.0,
-            beat_at: -1e9,
-            beat_strength: 0.0,
         }
     }
 
@@ -443,21 +426,10 @@ impl Sky {
         }
     }
 
-    /// A brief brightening; Cosmic Motion fires it in time with the music.
-    fn pulse(&mut self, strength: f32) {
-        self.beat_at = self.time;
-        self.beat_strength = strength.min(1.5);
-    }
-
-    fn beat(&self) -> f32 {
-        self.beat_strength * (-(self.time - self.beat_at) / BEAT_DECAY).exp()
-    }
-
     /// Reduced motion: upstream never starts the animation loop, so no comet, flare or pulse.
     fn still(&mut self) {
         self.pending = None;
         self.comet = None;
-        self.beat_strength = 0.0;
         for star in &mut self.stars {
             star.flare = 0.0;
         }
@@ -467,17 +439,16 @@ impl Sky {
     /// radius, sparkle arm and tint; the comet last, so that it is drawn on top.
     fn instances(&self) -> Vec<Instance> {
         let t = self.time;
-        let beat = self.beat();
         let mut instances = Vec::with_capacity(self.stars.len() + 1);
         for s in &self.stars {
             let tw = 0.78 + 0.22 * (t * s.tw + s.ph).sin();
-            let a = (s.base * tw + s.flare * 0.6 + beat * (0.1 + s.depth * 0.45)).min(1.0);
-            let core = s.r * (1.0 + s.flare * 0.6 + beat * 0.25 * s.depth);
+            let a = (s.base * tw + s.flare * 0.6).min(1.0);
+            let core = s.r * (1.0 + s.flare * 0.6);
             let (mut glow, mut sparkle) = (0.0, 0.0);
-            if s.depth > 0.78 || s.flare > 0.0 || (beat > 0.25 && s.depth > 0.5) {
+            if s.depth > 0.78 || s.flare > 0.0 {
                 // The 64 px glow sprite is drawn `r * 11 * (...)` wide.
-                glow = s.r * 5.5 * (1.0 + s.flare * 1.2 + beat * 0.6);
-                if tw > 0.97 || s.flare > 0.3 || (beat > 0.5 && s.depth > 0.78) {
+                glow = s.r * 5.5 * (1.0 + s.flare * 1.2);
+                if tw > 0.97 || s.flare > 0.3 {
                     // A little four-point sparkle at the peak.
                     sparkle = s.r * 4.5 * (1.0 + s.flare);
                 }
@@ -519,104 +490,22 @@ impl Rng {
 
 /// `setSpeed(playing ? 1 : 0.12)`.
 const PAUSED_SPEED: f32 = 0.12;
-/// Progress is read 40 ms ahead, so the flash lands with the sound.
-const BEAT_LEAD_MS: f64 = 40.0;
-/// A beat passed more than 140 ms ago is skipped, not flashed.
-const BEAT_WINDOW_MS: f64 = 140.0;
-/// Upstream marks a beat within 60 ms of a bar's start as the strong one.
-const SAME_BEAT_MS: u64 = 60;
-/// Syllables closer than this are one beat (at most 240 per minute), like Spotify's beat grid.
-const MIN_BEAT_GAP_MS: u64 = 250;
-
-#[derive(Clone, Copy, Debug, PartialEq)]
-struct Beat {
-    t: f64,
-    /// The first beat of a bar hits harder.
-    strong: bool,
-}
-
 #[derive(Default)]
 struct Motion {
     track: Option<String>,
-    /// The lyrics the beats were taken from, by address.
-    lyrics: Option<usize>,
-    beats: Vec<Beat>,
-    index: usize,
-    last_position: f64,
 }
 
 impl Motion {
-    /// One pass of upstream's loop: speed follows play/pause, a new track sends a comet, and
-    /// every beat the playback passes makes the stars flash.
+    /// One pass of upstream's loop: speed follows play/pause and a new track sends a comet.
     fn follow(&mut self, now: &Listening<'_>, sky: &mut Sky) {
         sky.target_speed = if now.playing { 1.0 } else { PAUSED_SPEED };
         if now.track != self.track.as_deref() {
             self.track = now.track.map(str::to_owned);
-            self.beats.clear();
-            self.index = 0;
-            self.lyrics = None;
             if self.track.is_some() {
                 sky.spawn_comet(); // a comet for every new track
             }
         }
-        // Spotify's beats come from `getAudioData`; Juniper has no audio analysis, so the beats
-        // are the onsets of the synced lyrics: a line starts on a strong beat, a syllable on a beat.
-        let lyrics = now.lyrics.map(|lyrics| Arc::as_ptr(lyrics) as usize);
-        if self.track.is_some() && lyrics != self.lyrics {
-            self.lyrics = lyrics;
-            self.beats = now.lyrics.map_or_else(Vec::new, |lyrics| lyric_beats(lyrics));
-            self.seek(now.position);
-        }
-        if !now.playing || self.beats.is_empty() {
-            return;
-        }
-        let p = now.position as f64 + BEAT_LEAD_MS;
-        if p < self.last_position - 300.0 || p > self.last_position + 1500.0 {
-            self.seek(now.position); // a seek
-        }
-        self.last_position = p;
-        while let Some(beat) = self.beats.get(self.index).filter(|beat| beat.t <= p) {
-            self.index += 1;
-            if p - beat.t < BEAT_WINDOW_MS {
-                sky.pulse(if beat.strong { 1.1 } else { 0.5 });
-            }
-        }
     }
-
-    fn seek(&mut self, position: u64) {
-        let p = position as f64;
-        self.index = self.beats.partition_point(|beat| beat.t < p - 30.0);
-        self.last_position = p;
-    }
-}
-
-fn lyric_beats(lyrics: &Lyrics) -> Vec<Beat> {
-    let LyricsContent::Timed(lines) = &lyrics.content else {
-        return Vec::new();
-    };
-    let mut onsets = lines
-        .iter()
-        .flat_map(|line| {
-            std::iter::once((line.time, true))
-                .chain(line.words.iter().map(|word| (word.time, false)))
-        })
-        .collect::<Vec<_>>();
-    onsets.sort_unstable_by_key(|&(time, strong)| (time, !strong));
-    let mut beats: Vec<(u64, bool)> = Vec::with_capacity(onsets.len());
-    for (time, strong) in onsets {
-        match beats.last_mut() {
-            Some(last) if time - last.0 < SAME_BEAT_MS => last.1 |= strong,
-            Some(last) if !strong && time - last.0 < MIN_BEAT_GAP_MS => {}
-            _ => beats.push((time, strong)),
-        }
-    }
-    beats
-        .into_iter()
-        .map(|(time, strong)| Beat {
-            t: time as f64,
-            strong,
-        })
-        .collect()
 }
 
 // ---- GPU ----
@@ -814,7 +703,6 @@ fn to_bytes<'a>(values: impl Iterator<Item = &'a f32>) -> Vec<u8> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::lyrics::{Line, Provider, Word};
 
     const DT: f32 = 1.0 / 30.0;
 
@@ -828,24 +716,6 @@ mod tests {
         for _ in 0..(seconds / DT).round() as usize {
             sky.update(DT);
         }
-    }
-
-    fn lyrics(lines: &[(u64, &[u64])]) -> Arc<Lyrics> {
-        let lines = lines
-            .iter()
-            .map(|&(time, words)| Line {
-                time,
-                words: words
-                    .iter()
-                    .map(|&time| Word {
-                        time,
-                        ..Word::default()
-                    })
-                    .collect(),
-                ..Line::default()
-            })
-            .collect();
-        Arc::new(Lyrics::new(LyricsContent::Timed(lines), Provider::Unknown))
     }
 
     #[test]
@@ -988,24 +858,6 @@ mod tests {
     }
 
     #[test]
-    fn beat_pulse_brightens_and_decays() {
-        let mut sky = sky([1280.0, 800.0]);
-        let quiet = sky.instances();
-        sky.pulse(2.0);
-        assert_eq!(sky.beat(), 1.5, "capped");
-        let lit = sky.instances();
-        for (quiet, lit) in quiet.iter().zip(&lit) {
-            assert!(lit[3] >= quiet[3] && lit[2] >= quiet[2]);
-        }
-        // Near stars glow and sparkle on a strong beat.
-        assert!(lit.iter().zip(&sky.stars).all(|(i, s)| s.depth <= 0.5 || i[4] > 0.0));
-        sky.update(BEAT_DECAY);
-        assert!((sky.beat() - 1.5 / std::f32::consts::E).abs() < 1e-3);
-        sky.update(2.0);
-        assert!(sky.beat() < 1e-4);
-    }
-
-    #[test]
     fn far_stars_only_glow_when_lit() {
         let sky = sky([1280.0, 800.0]);
         for (instance, star) in sky.instances().iter().zip(&sky.stars) {
@@ -1021,9 +873,8 @@ mod tests {
     fn reduced_motion_keeps_a_still_sky() {
         let mut sky = sky([1280.0, 800.0]);
         sky.spawn_comet();
-        sky.pulse(1.0);
         sky.still();
-        assert!(sky.pending.is_none() && sky.beat() == 0.0);
+        assert!(sky.pending.is_none());
         assert_eq!(sky.instances().len(), sky.stars.len());
     }
 
@@ -1034,8 +885,6 @@ mod tests {
         let mut now = Listening {
             track: Some("1"),
             playing: false,
-            position: 0,
-            lyrics: None,
         };
         motion.follow(&now, &mut sky);
         assert_eq!(sky.target_speed, PAUSED_SPEED);
@@ -1048,58 +897,5 @@ mod tests {
         now.track = Some("2");
         motion.follow(&now, &mut sky);
         assert!(sky.pending.is_some());
-    }
-
-    #[test]
-    fn lyric_onsets_become_beats() {
-        let beats = lyric_beats(&lyrics(&[
-            (1000, &[1000, 1100, 1400, 1500, 1900]),
-            (2030, &[2030, 2200, 2300]),
-        ]));
-        let beats = beats.iter().map(|b| (b.t as u64, b.strong)).collect::<Vec<_>>();
-        assert_eq!(
-            beats,
-            [(1000, true), (1400, false), (1900, false), (2030, true), (2300, false)]
-        );
-        let plain = Lyrics::new(LyricsContent::Plain("la".into()), Provider::Unknown);
-        assert!(lyric_beats(&plain).is_empty());
-    }
-
-    #[test]
-    fn beats_pulse_in_time_and_seeks_skip_ahead() {
-        let mut sky = sky([1280.0, 800.0]);
-        let mut motion = Motion::default();
-        let words = lyrics(&[(1000, &[1000, 1500]), (60_000, &[60_000])]);
-        let mut now = Listening {
-            track: Some("1"),
-            playing: true,
-            position: 900,
-            lyrics: Some(&words),
-        };
-        motion.follow(&now, &mut sky);
-        assert_eq!(motion.beats.len(), 3);
-        assert_eq!(sky.beat(), 0.0);
-        // 40 ms ahead: the line's strong beat at 1000 ms fires at 960 ms.
-        now.position = 960;
-        motion.follow(&now, &mut sky);
-        assert!((sky.beat() - 1.1).abs() < 1e-6);
-        now.position = 1470;
-        motion.follow(&now, &mut sky);
-        assert!((sky.beat() - 0.5).abs() < 1e-6);
-        // Paused: no beats.
-        sky.update(1.0);
-        now.playing = false;
-        now.position = 59_990;
-        motion.follow(&now, &mut sky);
-        assert!(sky.beat() < 0.01);
-        // A seek lands just before the next beat, which then fires once.
-        now.playing = true;
-        now.position = 59_900;
-        motion.follow(&now, &mut sky);
-        assert!(sky.beat() < 0.01);
-        now.position = 59_970;
-        motion.follow(&now, &mut sky);
-        assert!((sky.beat() - 1.1).abs() < 1e-6);
-        assert_eq!(motion.index, 3);
     }
 }
