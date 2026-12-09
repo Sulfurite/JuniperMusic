@@ -1458,6 +1458,10 @@ fn run_shortcut(ui: Ui, key: Key, modifiers: Modifiers) -> bool {
         }
         return true;
     }
+    if key == Key::Escape && ui.player.peek().lyrics_options {
+        ui.update(|p| p.lyrics_options = false);
+        return true;
+    }
     if key == Key::Escape && ui.menu.peek().is_some() {
         close_menu(ui);
         return true;

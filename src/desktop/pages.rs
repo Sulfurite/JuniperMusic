@@ -1975,7 +1975,7 @@ impl StageBackdrop {
 #[component]
 fn LyricsPanel(#[props(default)] stage: bool) -> Element {
     use super::lyric_sync::{
-        Attribution, LineOptions, LyricsBackdrop, SCROLL_ID, SharedLyrics, TimedLines, TrackOffset,
+        Attribution, LineOptions, LyricsBackdrop, SCROLL_ID, SharedLyrics, TimedLines,
         static_lyrics,
     };
     use crate::model::{LyricsBackground, LyricsRomanization};
@@ -2004,6 +2004,7 @@ fn LyricsPanel(#[props(default)] stage: bool) -> Element {
         t("Настройки текста на весь экран")
     };
     let options = &player.settings.extensions.spicy_lyrics;
+    let options_open = player.lyrics_options;
     let seekable = player.playable() && track.as_ref().is_some_and(Track::playable);
     let timed = player.lyrics.as_ref().is_some_and(|result| {
         matches!(
@@ -2011,32 +2012,9 @@ fn LyricsPanel(#[props(default)] stage: bool) -> Element {
             Ok(LyricsContent::Timed(_))
         )
     });
-    let has_romanization = player
-        .lyrics
+    let track_offset = track
         .as_ref()
-        .and_then(|result| result.as_ref().ok())
-        .and_then(|lyrics| match &lyrics.content {
-            LyricsContent::Timed(lines) => Some(lines.iter().any(|line| line.romanized.is_some())),
-            LyricsContent::Static(lines) => Some(lines.iter().any(|line| line.romanized.is_some())),
-            _ => None,
-        });
-    let has_translation = player
-        .lyrics
-        .as_ref()
-        .and_then(|result| result.as_ref().ok())
-        .and_then(|lyrics| match &lyrics.content {
-            LyricsContent::Timed(lines) => Some(lines.iter().any(|line| line.translated.is_some())),
-            LyricsContent::Static(lines) => {
-                Some(lines.iter().any(|line| line.translated.is_some()))
-            }
-            _ => None,
-        });
-    let track_key = track
-        .as_ref()
-        .map(|track| format!("{}/{}", track.store, track.id));
-    let track_offset = track_key
-        .as_ref()
-        .and_then(|key| options.track_offsets.get(key))
+        .and_then(|track| options.track_offsets.get(&format!("{}/{}", track.store, track.id)))
         .copied()
         .unwrap_or_default()
         .clamp(-5000, 5000);
@@ -2105,13 +2083,10 @@ fn LyricsPanel(#[props(default)] stage: bool) -> Element {
           }
             div { class: "lyrics-actions",
                 if spicy || stage {
-                    super::controls::Popover { icon: "settings",
-                        label: options_label,
-                        class: "lyrics-options", body: "lyrics-options-body",
-                        if stage { super::preferences::LyricStageOptions {} }
-                        if spicy {
-                            super::preferences::SpicyOptions { has_romanization, has_translation }
-                            if let Some(track) = track_key { TrackOffset { track, offset: track_offset } }
+                    // The settings open in a window of their own, by category.
+                    div { class: "lyrics-options", "data-open": options_open.to_string(),
+                        IconButton { icon: "settings", label: options_label, active: options_open,
+                            action: move |_| ui.update(|p| p.lyrics_options = true)
                         }
                     }
                 }

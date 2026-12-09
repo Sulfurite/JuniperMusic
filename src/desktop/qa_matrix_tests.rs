@@ -259,7 +259,7 @@ fn qa_matrix_snapshots() {
                         record(&mut doc, &scene);
                         if want("stage-options") && tap(&mut doc, ".lyrics-stage-actions .lyrics-options > .icon-button") {
                             record(&mut doc, &format!("stage-options-{name}"));
-                            tap(&mut doc, ".lyrics-stage-actions .lyrics-options > .icon-button");
+                            tap(&mut doc, ".lyrics-options-modal .modal-title .icon-button");
                         }
                         doc.update(|| ui.update(|p| {
                             p.lyrics_open = false;

@@ -1,7 +1,7 @@
 pub(super) use super::controls::{Dropdown, DropdownOption};
 use super::{
     Modal, Ui,
-    controls::{Glyph, Placeholder, Slider, activation_key},
+    controls::{Glyph, IconButton, Placeholder, Slider, activation_key},
     player::Player,
 };
 use crate::{
@@ -394,15 +394,24 @@ fn LyricsSettings() -> Element {
     }
 }
 
-/// What the full-screen lyrics show beside the lines: in the settings and in the stage's menu.
+/// What the full-screen lyrics show beside the lines: in the settings and the catalogue.
 #[component]
 pub(super) fn LyricStageOptions() -> Element {
-    use crate::model::{LyricStageArtwork, LyricStageBackground, LyricStageControls};
+    rsx! {
+        StageScreenOptions {}
+        StageBackgroundOptions {}
+        StageTextOptions {}
+    }
+}
+
+/// The full-screen lyrics' corners: the song, what plays next, the artwork and the controls.
+#[component]
+fn StageScreenOptions() -> Element {
+    use crate::model::{LyricStageArtwork, LyricStageControls};
     let ui = use_context::<Ui>();
     let _ = ui.structure.read();
     let player = ui.player.peek();
     let options = &player.settings.extensions.lyric_stage_options;
-    let spicy = player.settings.extensions.lyrics_style == LyricsStyle::Spicy;
     rsx! {
         Switch { label: t("Название песни слева внизу"), hint: t("Название и исполнитель в углу экрана."),
             checked: options.now_playing,
@@ -448,6 +457,19 @@ pub(super) fn LyricStageOptions() -> Element {
                 ].into(),
             }
         }
+    }
+}
+
+/// The full-screen lyrics' background.
+#[component]
+fn StageBackgroundOptions() -> Element {
+    use crate::model::LyricStageBackground;
+    let ui = use_context::<Ui>();
+    let _ = ui.structure.read();
+    let player = ui.player.peek();
+    let options = &player.settings.extensions.lyric_stage_options;
+    let spicy = player.settings.extensions.lyrics_style == LyricsStyle::Spicy;
+    rsx! {
         SettingRow { label: t("Фон"),
             hint: if spicy { Some(t("Вид фона — в настройках Spicy Lyrics.").to_owned()) } else { None },
             dropdown: true,
@@ -464,6 +486,18 @@ pub(super) fn LyricStageOptions() -> Element {
         Switch { label: t("Зерно плёнки"), hint: t("Мелкое зерно поверх размытой обложки."),
             checked: options.grain, disabled: options.background != LyricStageBackground::Artwork,
             change: move |checked| ui.settings(|s| s.extensions.lyric_stage_options.grain = checked) }
+    }
+}
+
+/// How the full-screen lyrics draw the lines away from the current one.
+#[component]
+fn StageTextOptions() -> Element {
+    let ui = use_context::<Ui>();
+    let _ = ui.structure.read();
+    let player = ui.player.peek();
+    let options = &player.settings.extensions.lyric_stage_options;
+    let spicy = player.settings.extensions.lyrics_style == LyricsStyle::Spicy;
+    rsx! {
         Switch { label: t("Размывать дальние строки"),
             hint: if spicy { t("Чем дальше строка от текущей, тем сильнее она размыта.") } else { t("Работает со стилем Spicy Lyrics.") },
             checked: options.blur_lines, disabled: !spicy,
@@ -476,6 +510,16 @@ pub(super) fn SpicyOptions(
     has_romanization: Option<bool>,
     has_translation: Option<bool>,
 ) -> Element {
+    rsx! {
+        SpicyTextOptions { has_romanization, has_translation }
+        super::lyric_sync::LyricsBackgroundOptions {}
+        super::lyric_sync::LyricsTimingOptions {}
+    }
+}
+
+/// Spicy Lyrics' lines: the simple and minimal modes, translation and the presentation.
+#[component]
+fn SpicyTextOptions(has_romanization: Option<bool>, has_translation: Option<bool>) -> Element {
     let ui = use_context::<Ui>();
     let _ = ui.structure.read();
     let player = ui.player.peek();
@@ -486,7 +530,146 @@ pub(super) fn SpicyOptions(
         if spicy.romanization && has_romanization == Some(false) { p { class: "menu-note", {t("У этого текста нет транслитерации.")} } }
         Switch { label: t("Перевод"), checked: spicy.translation, change: move |checked| ui.settings(|s| s.extensions.spicy_lyrics.translation = checked) }
         if spicy.translation && has_translation == Some(false) { p { class: "menu-note", {t("У этого текста нет перевода.")} } }
-        super::lyric_sync::LyricsPresentationOptions { has_romanization: has_romanization.unwrap_or(true) }
+        super::lyric_sync::LyricsTextOptions { has_romanization: has_romanization.unwrap_or(true) }
+    }
+}
+
+/// The lyrics' settings in one window, by category, from the gear over the lines.
+#[derive(Clone, Copy, PartialEq)]
+enum LyricsSection {
+    Screen,
+    Background,
+    Text,
+    Timing,
+}
+
+impl LyricsSection {
+    fn label(self) -> &'static str {
+        match self {
+            Self::Screen => t("Экран"),
+            Self::Background => t("Фон"),
+            Self::Text => t("Текст"),
+            Self::Timing => t("Синхронизация"),
+        }
+    }
+
+    fn key(self) -> &'static str {
+        match self {
+            Self::Screen => "screen",
+            Self::Background => "background",
+            Self::Text => "text",
+            Self::Timing => "timing",
+        }
+    }
+}
+
+/// What the open lyrics have: romanized lines, translated lines (`None` until they load).
+#[derive(Clone, Copy, PartialEq)]
+pub(super) struct LyricFacts {
+    pub(super) romanization: Option<bool>,
+    pub(super) translation: Option<bool>,
+}
+
+impl LyricFacts {
+    pub(super) fn of(player: &Player) -> Self {
+        use crate::lyrics::LyricsContent;
+        let any = |test: fn(&crate::lyrics::Line) -> bool, static_test: fn(&crate::lyrics::StaticLine) -> bool| {
+            player.lyrics.as_ref().and_then(|result| result.as_ref().ok()).and_then(|lyrics| match &lyrics.content {
+                LyricsContent::Timed(lines) => Some(lines.iter().any(test)),
+                LyricsContent::Static(lines) => Some(lines.iter().any(static_test)),
+                _ => None,
+            })
+        };
+        Self {
+            romanization: any(|line| line.romanized.is_some(), |line| line.romanized.is_some()),
+            translation: any(|line| line.translated.is_some(), |line| line.translated.is_some()),
+        }
+    }
+}
+
+#[component]
+pub(super) fn LyricsOptions() -> Element {
+    let ui = use_context::<Ui>();
+    let _ = ui.structure.read();
+    let player = ui.player.peek();
+    let stage = player.lyrics_stage && player.settings.extensions.lyric_stage;
+    let spicy = player.settings.extensions.lyrics_style == LyricsStyle::Spicy;
+    let sections = [
+        (LyricsSection::Screen, stage),
+        (LyricsSection::Background, stage || spicy),
+        (LyricsSection::Text, stage || spicy),
+        (LyricsSection::Timing, true),
+    ]
+    .into_iter()
+    .filter_map(|(section, shown)| shown.then_some(section))
+    .collect::<Vec<_>>();
+    let mut chosen = use_signal(|| None::<LyricsSection>);
+    let section = chosen().filter(|section| sections.contains(section)).unwrap_or(sections[0]);
+    let facts = LyricFacts::of(&player);
+    let track = player.settings.queue.current.as_ref().map(|track| format!("{}/{}", track.store, track.id));
+    let track_offset = track
+        .as_ref()
+        .and_then(|key| player.settings.extensions.spicy_lyrics.track_offsets.get(key))
+        .copied()
+        .unwrap_or_default()
+        .clamp(-5000, 5000);
+    let offset = player.settings.lyrics_offset_ms;
+    let title = if spicy { t("Настройки Spicy Lyrics") } else { t("Настройки текста") };
+    drop(player);
+    let close = move |_| ui.update(|p| p.lyrics_options = false);
+    rsx! {
+        div { class: "modal-shade lyrics-options-shade", onclick: close,
+            section { class: "modal lyrics-options-modal", role: "dialog", "aria-modal": "true", "aria-label": title,
+                onclick: move |event| event.stop_propagation(),
+                onkeydown: move |event| {
+                    event.stop_propagation();
+                    if event.key() == Key::Escape { ui.update(|p| p.lyrics_options = false); }
+                },
+                div { class: "modal-title",
+                    h2 { "{title}" }
+                    IconButton { icon: "close", label: t("Закрыть"), action: close }
+                }
+                if sections.len() > 1 {
+                    div { class: "lyrics-options-tabs", role: "tablist",
+                        for item in sections.iter().copied() {
+                            button { key: "{item.key()}", class: "lyrics-options-tab", role: "tab", "data-section": item.key(),
+                                "aria-selected": (item == section).to_string(),
+                                onclick: move |_| chosen.set(Some(item)),
+                                "{item.label()}"
+                            }
+                        }
+                    }
+                }
+                div { key: "{section.key()}", class: "lyrics-options-page group-card", "data-section": section.key(),
+                    match section {
+                        LyricsSection::Screen => rsx! { StageScreenOptions {} },
+                        LyricsSection::Background => rsx! {
+                            if stage { StageBackgroundOptions {} }
+                            if spicy { super::lyric_sync::LyricsBackgroundOptions {} }
+                        },
+                        LyricsSection::Text => rsx! {
+                            if spicy { SpicyTextOptions { has_romanization: facts.romanization, has_translation: facts.translation } }
+                            if stage { StageTextOptions {} }
+                        },
+                        LyricsSection::Timing => rsx! {
+                            Switch { label: t("Следовать за текстом"), hint: t("Текущая строка держится в центре."),
+                                checked: ui.player.peek().settings.lyrics_follow, change: move |checked| ui.settings(|s| s.lyrics_follow = checked) }
+                            SettingRow { label: t("Сдвиг"), hint: t("Больше нуля — строки появляются раньше."),
+                                span { class: "setting-value", {tf("{} мс", &[&format!("{offset:+}")])} }
+                                Slider { min: -5000.0, max: 5000.0, step: 100.0, value: f64::from(offset), label: t("Сдвиг синхронизации"),
+                                    value_text: Some(tf("{} мс", &[&format!("{offset:+}")])),
+                                    change: move |value: f64| ui.settings(|s| s.lyrics_offset_ms = (value as i32).clamp(-5000, 5000)),
+                                }
+                            }
+                            if spicy {
+                                if let Some(track) = track { super::lyric_sync::TrackOffset { track, offset: track_offset } }
+                                super::lyric_sync::LyricsTimingOptions {}
+                            }
+                        },
+                    }
+                }
+            }
+        }
     }
 }
 

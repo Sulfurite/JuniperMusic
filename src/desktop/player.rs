@@ -208,6 +208,8 @@ pub(super) struct Player {
     pub(super) seek: Option<f64>,
     deferred_lyric_seek: Option<u64>,
     pub(super) artist_info: bool,
+    /// The lyrics' settings window is open.
+    pub(super) lyrics_options: bool,
     pub(super) confirmation: Option<Confirmation>,
     pub(super) muted: bool,
     pub(super) queue_panel_open: bool,
@@ -283,6 +285,7 @@ impl Player {
             seek: None,
             deferred_lyric_seek: None,
             artist_info: false,
+            lyrics_options: false,
             confirmation: None,
             muted: false,
             queue_panel_open: false,

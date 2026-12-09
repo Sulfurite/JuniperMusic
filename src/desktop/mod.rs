@@ -458,7 +458,7 @@ fn root_key(event: KeyboardEvent, ui: Ui) {
     if event.key() == Key::F9 && dump_layout() {
         return;
     }
-    if event.key() == Key::Escape && ui.menu.peek().is_some() {
+    if event.key() == Key::Escape && (ui.menu.peek().is_some() || ui.player.peek().lyrics_options) {
         controls::native_shortcut(ui, Key::Escape, event.modifiers());
         event.prevent_default();
     }
@@ -485,6 +485,7 @@ fn PlaybackFeedback() -> Element {
         } else if player.wave_pending {
             div { class: "toast", controls::Loading { label: t("Подбираем треки для волны…"), inline: true } }
         }
+        if player.lyrics_options && player.lyrics_open { preferences::LyricsOptions {} }
         if player.confirmation.is_some() { Confirm {} }
     }
 }

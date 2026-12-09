@@ -2556,58 +2556,6 @@ mod tests {
     }
 
     #[test]
-    fn lyrics_popover_reserves_room_for_expanded_options() {
-        use blitz_traits::shell::{ColorScheme, Viewport};
-
-        fn fixture() -> Element {
-            rsx! {
-                div { class: "app", "data-renderer": "native", style: "--window-width:922px;--window-height:884px",
-                    div { class: "popover-body native-popover lyrics-options-body",
-                        style: "top:76px;right:8px;max-height:600px;",
-                        div { id: "animation-row", class: "setting-row", "data-layout": "dropdown",
-                            span { id: "animation-label", class: "setting-text", "Анимация текста" }
-                            div { class: "setting-control",
-                                div { class: "inline-dropdown",
-                                    button { id: "animation-trigger", class: "native-select", "Spring" }
-                                    div { class: "inline-dropdown-options",
-                                        button { class: "dropdown-item", "Spring" }
-                                        button { id: "animation-last", class: "dropdown-item", "Bloom" }
-                                    }
-                                }
-                            }
-                        }
-                        div { id: "background-row", class: "setting-row", "data-layout": "dropdown",
-                            span { class: "setting-text", "Фон текста" }
-                            div { class: "setting-control",
-                                div { class: "inline-dropdown",
-                                    button { class: "native-select", "Динамический" }
-                                }
-                            }
-                        }
-                    }
-                }
-            }
-        }
-
-        let mut doc = DioxusDocument::new(VirtualDom::new(fixture), DocumentConfig {
-            viewport: Some(Viewport::new(922, 884, 1.0, ColorScheme::Dark)),
-            ..Default::default()
-        });
-        add_stylesheets(&mut doc);
-        doc.initial_build();
-        doc.resolve(0.0);
-        let animation = rect_by_id(&doc, "animation-row").unwrap();
-        let label = rect_by_id(&doc, "animation-label").unwrap();
-        let trigger = rect_by_id(&doc, "animation-trigger").unwrap();
-        let last = rect_by_id(&doc, "animation-last").unwrap();
-        let background = rect_by_id(&doc, "background-row").unwrap();
-        assert!((label.y - trigger.y).abs() <= 1.0, "{label:?} beside {trigger:?}");
-        assert!(last.y >= trigger.y + trigger.height);
-        assert!(last.y + last.height <= animation.y + animation.height);
-        assert!(background.y >= animation.y + animation.height);
-    }
-
-    #[test]
     fn custom_border_keeps_client_coordinates_and_corners() {
         assert_eq!(
             resize_edge((2.0, 3.0), [800.0, 600.0]),

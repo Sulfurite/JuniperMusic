@@ -11,8 +11,9 @@ use super::super::{
     preferences::{Dropdown, DropdownOption, SettingRow, Switch},
 };
 
+/// How the lines move and read: the animation, romanization and hover.
 #[component]
-pub(in crate::desktop) fn LyricsPresentationOptions(has_romanization: bool) -> Element {
+pub(in crate::desktop) fn LyricsTextOptions(has_romanization: bool) -> Element {
     let ui = use_context::<Ui>();
     let _ = ui.structure.read();
     let player = ui.player.peek();
@@ -30,11 +31,6 @@ pub(in crate::desktop) fn LyricsPresentationOptions(has_romanization: bool) -> E
         LyricsRomanization::Under => "under",
         LyricsRomanization::Replace => "replace",
         LyricsRomanization::Off => "off",
-    };
-    let background = if settings.artwork_background {
-        settings.background.key()
-    } else {
-        "none"
     };
     rsx! {
         SettingRow { label: t("Анимация текста"), dropdown: true,
@@ -56,6 +52,23 @@ pub(in crate::desktop) fn LyricsPresentationOptions(has_romanization: bool) -> E
                 }
             }
         }
+        Switch { label: t("Выделять строку при наведении"), checked: settings.highlight_on_hover, change: move |value| ui.settings(|s| s.extensions.spicy_lyrics.highlight_on_hover = value) }
+    }
+}
+
+/// What is behind the lines.
+#[component]
+pub(in crate::desktop) fn LyricsBackgroundOptions() -> Element {
+    let ui = use_context::<Ui>();
+    let _ = ui.structure.read();
+    let player = ui.player.peek();
+    let settings = &player.settings.extensions.spicy_lyrics;
+    let background = if settings.artwork_background {
+        settings.background.key()
+    } else {
+        "none"
+    };
+    rsx! {
         SettingRow { label: t("Фон текста"), dropdown: true,
             Dropdown { label: t("Фон текста"), value: background.to_owned(),
                 options: vec![DropdownOption::new("dynamic", t("Динамический")), DropdownOption::new("artist", t("Фото исполнителя")), DropdownOption::new("cover", t("Обложка")), DropdownOption::new("color", t("Цвета обложки")), DropdownOption::new("none", t("Без фона"))],
@@ -76,7 +89,17 @@ pub(in crate::desktop) fn LyricsPresentationOptions(has_romanization: bool) -> E
                 }
             }
         }
-        Switch { label: t("Выделять строку при наведении"), checked: settings.highlight_on_hover, change: move |value| ui.settings(|s| s.extensions.spicy_lyrics.highlight_on_hover = value) }
+    }
+}
+
+/// When the lines move: scrolling ahead and the frame rate.
+#[component]
+pub(in crate::desktop) fn LyricsTimingOptions() -> Element {
+    let ui = use_context::<Ui>();
+    let _ = ui.structure.read();
+    let player = ui.player.peek();
+    let settings = &player.settings.extensions.spicy_lyrics;
+    rsx! {
         Switch { label: t("Прокручивать чуть раньше"), checked: settings.early_scroll, change: move |value| ui.settings(|s| s.extensions.spicy_lyrics.early_scroll = value) }
         SettingRow { label: t("Частота анимации"), dropdown: true,
             Dropdown { label: t("Частота анимации"), value: if settings.frame_rate <= 30 { "30".to_owned() } else { "60".to_owned() },

@@ -23,12 +23,6 @@
 
 .native-popover.volume-body { grid-template-columns: 32px minmax(0, 1fr) 37px; width: 228px; }
 .native-popover .setting-row { padding-inline: 8px; }
-.native-popover.lyrics-options-body { display: flex; flex-direction: column; }
-.native-popover.lyrics-options-body > .setting-row { flex-shrink: 0; }
-.lyrics-options-body .setting-row[data-layout="dropdown"] { align-items: flex-start; }
-.lyrics-options-body .setting-row[data-layout="dropdown"] .setting-text { min-height: var(--control-height); justify-content: center; }
-
-.lyrics-options-body .menu-note { margin: 0; flex-shrink: 0; }
 
 .native-slider {
     position: relative;

@@ -124,9 +124,14 @@ fn stage_buttons_take_clicks_over_their_whole_box() {
 
     let (x, y) = centre(&doc, ".lyrics-stage-actions .lyrics-options > .icon-button");
     doc.click(x, y);
-    assert!(doc.rect(".lyrics-stage-actions .lyrics-options[data-open=\"true\"]").is_some(), "the settings open");
+    assert!(doc.rect(".lyrics-options-modal").is_some(), "the settings open");
+    let (cx, cy) = centre(&doc, ".lyrics-options-modal .modal-title .icon-button");
+    doc.click(cx, cy);
+    assert!(doc.rect(".lyrics-options-modal").is_none(), "and close again");
     doc.click(x, y);
-    assert!(doc.rect(".lyrics-stage-actions .lyrics-options[data-open=\"false\"]").is_some(), "and close again");
+    doc.key(Key::Escape, Modifiers::empty());
+    assert!(doc.rect(".lyrics-options-modal").is_none(), "Escape closes them");
+    assert!(ui.player.peek().lyrics_stage, "and leaves the stage open");
 
     let (x, y) = centre(&doc, ".lyrics-stage-actions .lyrics-actions > .icon-button[aria-label=\"Вернуть боковую панель\"]");
     doc.click(x, y);
@@ -317,7 +322,8 @@ fn poster_and_progress_only() {
     }
 }
 
-/// Every style has the stage's settings menu, which holds the stage's options.
+/// Every style has the stage's settings: a window in the middle with the options by
+/// category, each category's options on its own tab.
 #[test]
 fn every_style_has_the_stage_settings() {
     let runtime = runtime();
@@ -327,15 +333,29 @@ fn every_style_has_the_stage_settings() {
         assert_eq!(doc.rects(".lyrics-stage-actions .icon-button").len(), 3, "{style:?}: settings, side panel and close");
         let rect = doc.rect(".lyrics-stage-actions .lyrics-options > .icon-button").expect("the settings button");
         doc.click(rect.x + rect.width / 2.0, rect.y + rect.height / 2.0);
-        let labels = doc.texts(".popover-body .setting-row");
+        let modal = doc.rect(".lyrics-options-modal").unwrap_or_else(|| panic!("{style:?}: the window opens"));
+        assert!((modal.x + modal.width / 2.0 - 640.0).abs() < 1.0 && (modal.y + modal.height / 2.0 - 400.0).abs() < 1.0,
+            "{style:?}: centred: {modal:?}");
+        let tabs = doc.texts(".lyrics-options-tab");
+        assert_eq!(tabs, ["Экран", "Фон", "Текст", "Синхронизация"], "{style:?}");
+        let labels = doc.texts(".lyrics-options-page .setting-row");
         assert!(labels.iter().any(|label| label.contains("Следующий трек")), "{style:?}: {labels:?}");
         assert!(labels.iter().any(|label| label.contains("Название песни слева внизу")), "{style:?}: {labels:?}");
-        // The menu uses the window's height: every option fits without a scrollbar (Spicy
-        // Lyrics adds its own options, which scroll).
-        if style == LyricsStyle::Spicy { continue; }
-        let body = doc.rect(".lyrics-options-body").expect("the menu");
-        let last = *doc.rects(".lyrics-options-body > .setting-row").last().expect("rows");
-        assert!(last.y + last.height <= body.y + body.height + 0.5, "{style:?}: the menu cuts its options at {body:?}, last row {last:?}");
+        for (tab, has) in [("background", "Фон"), ("text", "Размывать дальние строки"), ("timing", "Сдвиг")] {
+            let tab_rect = doc.rect(&format!(".lyrics-options-tab[data-section=\"{tab}\"]")).unwrap();
+            doc.click(tab_rect.x + tab_rect.width / 2.0, tab_rect.y + tab_rect.height / 2.0);
+            let labels = doc.texts(".lyrics-options-page .setting-row");
+            assert!(labels.iter().any(|label| label.contains(has)), "{style:?} {tab}: {labels:?}");
+            assert!(!labels.iter().any(|label| label.contains("Следующий трек")), "{style:?} {tab}: only its own options");
+            if style == LyricsStyle::Spicy && tab == "text" {
+                assert!(labels.iter().any(|label| label.contains("Анимация текста")), "{labels:?}");
+            }
+            if style == LyricsStyle::Spicy && tab == "timing" {
+                assert!(labels.iter().any(|label| label.contains("Сдвиг для этой песни")), "{labels:?}");
+            }
+            // The window keeps its size from tab to tab.
+            assert_eq!(doc.rect(".lyrics-options-modal"), Some(modal), "{style:?} {tab}");
+        }
     }
 }
 
@@ -350,6 +370,15 @@ fn stage_snapshots() {
         for [width, height] in SIZES {
             let (mut doc, ui) = stage_in(style, [width, height]);
             doc.screenshot(&format!("stage-{style:?}-{width}x{height}"));
+            // The settings window, each tab.
+            doc.update(|| ui.update(|p| p.lyrics_options = true));
+            for tab in ["screen", "background", "text", "timing"] {
+                if let Some(rect) = doc.rect(&format!(".lyrics-options-tab[data-section=\"{tab}\"]")) {
+                    doc.click(rect.x + rect.width / 2.0, rect.y + rect.height / 2.0);
+                    doc.screenshot(&format!("stage-{style:?}-{width}x{height}-options-{tab}"));
+                }
+            }
+            doc.update(|| ui.update(|p| p.lyrics_options = false));
             doc.update(|| ui.settings(|s| s.extensions.lyric_stage_options.artwork = crate::model::LyricStageArtwork::Hidden));
             doc.screenshot(&format!("stage-{style:?}-{width}x{height}-no-artwork"));
             doc.update(|| ui.settings(|s| {

@@ -28,7 +28,9 @@ use std::{
     time::{Duration, Instant},
 };
 
-pub(in crate::desktop) use preferences::LyricsPresentationOptions;
+pub(in crate::desktop) use preferences::{
+    LyricsBackgroundOptions, LyricsTextOptions, LyricsTimingOptions,
+};
 pub(super) use preferences::{Attribution, LyricsBackdrop, TrackOffset, static_lyrics};
 
 const IDLE: Duration = Duration::from_millis(100);
