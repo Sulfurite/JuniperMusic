@@ -1,0 +1,171 @@
+//! Album and playlist pages: the header, credits and release details.
+
+use super::*;
+
+pub(in crate::desktop) fn localized_release_date(raw: &str) -> Option<String> {
+    let mut parts = raw.split('-');
+    let year = parts.next()?.parse::<i32>().ok()?;
+    if !(1..=9999).contains(&year) {
+        return None;
+    }
+    let Some(month) = parts.next() else {
+        return Some(year.to_string());
+    };
+    let month = time::Month::try_from(month.parse::<u8>().ok()?).ok()?;
+    let Some(day) = parts.next() else {
+        return Some(crate::i18n::month_year(u8::from(month), year));
+    };
+    if parts.next().is_some() {
+        return None;
+    }
+    let date = time::Date::from_calendar_date(year, month, day.parse().ok()?).ok()?;
+    Some(crate::i18n::date(date.day(), u8::from(month), year))
+}
+
+/// A shelf title for display: the app's own titles translated, Apple Music's as they are.
+pub(in crate::desktop) fn shelf_title(title: &str) -> String {
+    match title.strip_prefix(crate::catalog::MORE_BY) {
+        Some(artist) => tf("Ещё от {}", &[&artist]),
+        None => tr(title).to_owned(),
+    }
+}
+
+pub(super) fn track_count_text(count: u32) -> String {
+    tn(u64::from(count), "{n} трек|{n} трека|{n} треков")
+}
+
+#[component]
+pub(super) fn CollectionHeader(item: Collection, tracks: Vec<Track>) -> Element {
+    let ui = use_context::<Ui>();
+    let player = ui.player.peek();
+    let playable = player.playable() && !tracks.is_empty();
+    let shuffle_tracks = tracks.clone();
+    let shuffle = Callback::new(move |_event: MouseEvent| {
+        ui.update(|p| p.play_collection(shuffle_tracks.clone(), true));
+    });
+    let description = [item.genre.as_str(), item.year.as_str()]
+        .into_iter()
+        .filter(|text| !text.is_empty())
+        .collect::<Vec<_>>()
+        .join(" · ");
+    let motion = player
+        .settings
+        .motion_artwork
+        .then(|| item.motion_square.clone())
+        .flatten();
+    let album = item.kind.ends_with("albums");
+    let share = item.url.as_deref().and_then(public_music_url);
+    let favorite_target = FavoriteTarget::Collection(Box::new(item.clone()));
+    rsx! {
+        header { class: "collection-hero album-hero",
+            Cover { art: item.art.clone(), mosaic: item.mosaic.clone(), motion, pixels: 720, class: "album-art", eager: true }
+            div { class: "collection-copy",
+                h1 { class: "collection-name",
+                    span { "{item.name}" }
+                    if item.explicit { ExplicitBadge {} }
+                }
+                AlbumCredits { item: item.clone() }
+                if !description.is_empty() { p { class: "subtle", "{description}" } }
+                div { class: "action-row", class: if album { "album-actions" },
+                    if album {
+                        IconButton { class: "album-shuffle", icon: "shuffle", label: t("Перемешать альбом"), disabled: !playable,
+                            action: shuffle,
+                        }
+                    }
+                    button { class: "button collection-play", disabled: !playable,
+                        onclick: move |_| ui.update(|p| p.play_collection(tracks.clone(), false)),
+                        Glyph { name: "play" } {t("Воспроизвести")}
+                    }
+                    if !album {
+                        button { class: "button", disabled: !playable,
+                            onclick: move |event| shuffle.call(event),
+                            Glyph { name: "shuffle" } {t("Случайно")}
+                        }
+                    }
+                    div { class: "collection-links",
+                        if favorite_target.key().is_some() {
+                            super::super::controls::FavoriteButton { class: "collection-favorite", target: favorite_target.clone() }
+                        }
+                        if let Some(url) = share {
+                            IconButton { icon: "share", label: t("Поделиться: скопировать ссылку"),
+                                action: move |_| copy_music_link(ui, url.clone()) }
+                        }
+                        ContextMenu { label: t("Действия с подборкой"),
+                            CollectionMenu { item: item.clone() }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+#[component]
+pub(super) fn AlbumCredits(item: Collection) -> Element {
+    let ui = use_context::<Ui>();
+    let menu = super::super::controls::use_menu_scope();
+    let mut credits = item.artist_credits.clone();
+    if credits.is_empty()
+        && let Some(id) = &item.artist_id
+    {
+        credits.push(crate::catalog::ArtistCredit {
+            id: id.clone(),
+            name: item.artist.clone(),
+        });
+    }
+    rsx! {
+        if credits.is_empty() {
+            if !item.artist.is_empty() { p { class: "subtle", "{item.artist}" } }
+        } else {
+            div { class: "album-credits", onmousedown: menu.on_context_down(ui), oncontextmenu: menu.on_context(ui),
+                for (index, credit) in credits.iter().enumerate() {
+                    span { key: "{credit.id}", class: "credit",
+                        if index > 0 { span { " & " } }
+                        button { class: "collection-artist",
+                            onclick: {
+                                let artist = credited_artist(&item, &credit.id, &credit.name);
+                                move |_| ui.update(|p| p.open_collection(artist.clone()))
+                            }, "{credit.name}"
+                        }
+                    }
+                }
+                if credits.len() > 1 {
+                    ContextMenu { scope: menu, label: t("Выбрать артиста"), class: "credit-menu",
+                        for credit in &credits {
+                            button { key: "{credit.id}",
+                                onclick: {
+                                    let artist = credited_artist(&item, &credit.id, &credit.name);
+                                    move |_| ui.update(|p| p.open_collection(artist.clone()))
+                                }, "{credit.name}"
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+pub(super) fn credited_artist(album: &Collection, id: &str, name: &str) -> Collection {
+    Collection {
+        id: id.to_owned(),
+        kind: "artists".to_owned(),
+        name: name.to_owned(),
+        art: None,
+        portrait_art: None,
+        mosaic: Vec::new(),
+        motion_square: None,
+        motion_tall: None,
+        motion_wide: None,
+        name_logo: None,
+        artist_credits: Vec::new(),
+        ..album.clone()
+    }
+}
+
+pub(super) fn has_info(item: &Collection) -> bool {
+    item.biography.is_some()
+        || item.origin.is_some()
+        || item.born_or_formed.is_some()
+        || !item.genre.is_empty()
+}

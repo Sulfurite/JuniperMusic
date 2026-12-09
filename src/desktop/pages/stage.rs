@@ -1,0 +1,301 @@
+//! Lyrics beside the page and over the whole window.
+
+use super::*;
+
+#[component]
+pub(in crate::desktop) fn LyricsStage() -> Element {
+    let ui = use_context::<Ui>();
+    let _ = ui.structure.read();
+    let _ = ui.queue.read();
+    let player = ui.player.peek();
+    let track = player.settings.queue.current.as_ref();
+    let options = &player.settings.extensions.lyric_stage_options;
+    let artwork = options.artwork == crate::model::LyricStageArtwork::Left;
+    let poster = options.artwork == crate::model::LyricStageArtwork::Poster;
+    let controls = options.controls;
+    let buttons = controls == crate::model::LyricStageControls::Buttons;
+    let progress = controls == crate::model::LyricStageControls::Progress;
+    let backdrop = StageBackdrop::of(&player);
+    let has_backdrop = backdrop.is_some();
+    // The song that plays after this one: radio picks its own, so it has none to show.
+    let next = (options.up_next && player.radio.is_none())
+        .then(|| player.settings.queue.upcoming.first())
+        .flatten();
+    let now = options.now_playing.then_some(track).flatten();
+    rsx! {
+        main { class: "lyrics-stage", "aria-label": t("Текст на весь экран"),
+            "data-artwork": if artwork { "left" } else if poster { "poster" } else { "hidden" },
+            "data-background": if has_backdrop { "artwork" } else { "theme" },
+            "data-controls": match controls {
+                crate::model::LyricStageControls::Buttons => "buttons",
+                crate::model::LyricStageControls::Progress => "progress",
+                crate::model::LyricStageControls::Hidden => "hidden",
+            },
+            "data-next": next.is_some().to_string(),
+            if let Some(backdrop) = backdrop {
+                super::super::lyric_sync::LyricsBackdrop { mode: backdrop.mode, art: track.and_then(|track| track.art.clone()),
+                    artist: backdrop.artist, animated: backdrop.animated, blur: backdrop.blur, fps: backdrop.fps,
+                    grain: backdrop.grain, poster: poster.then(|| track.and_then(|track| track.art.clone())).flatten() }
+            }
+            // Over the artwork background the shader draws the poster; over the theme's colour
+            // it is a picture whose edge a gradient fades into that colour.
+            if poster && !has_backdrop {
+                div { class: "lyrics-stage-poster", "aria-hidden": "true",
+                    Cover { art: track.and_then(|track| track.art.clone()), pixels: 1200, eager: true }
+                    div { class: "lyrics-stage-poster-fade" }
+                }
+            }
+            super::super::controls::WindowDrag { class: "lyrics-window-drag" }
+            if artwork {
+                div { class: "lyrics-stage-cover",
+                    div { class: "lyrics-stage-stack",
+                        Cover { art: track.and_then(|track| track.art.clone()), pixels: 720, eager: true }
+                        if buttons { super::super::controls::PlayerControls {} }
+                    }
+                }
+            }
+            section { class: "lyrics-stage-lines", LyricsPanel { stage: true } }
+            if now.is_some() || (!artwork && buttons) || progress {
+                div { class: "lyrics-stage-now",
+                    if let Some(track) = now {
+                        div { class: "lyrics-stage-title",
+                            h1 { title: "{track.title}", "{track.title}" }
+                            p { class: "subtle", title: "{track.artist}", "{track.artist}"
+                                super::super::release_date::ReleaseDate { placement: super::super::release_date::Placement::Lyrics }
+                            }
+                        }
+                    }
+                    if progress {
+                        super::super::controls::NowProgress {}
+                    } else if !artwork && buttons {
+                        // Without the artwork column, the controls sit under the title.
+                        super::super::controls::PlayerControls {}
+                    }
+                }
+            }
+            if let Some(next) = next {
+                button { class: "lyrics-stage-next", "aria-label": tf("Далее — {}. Включить", &[&next.title]),
+                    onclick: move |_| ui.update(|player| player.next(false)),
+                    Cover { art: next.art.clone(), pixels: 96, class: "lyrics-stage-next-art" }
+                    div { class: "lyrics-stage-next-copy",
+                        span { class: "lyrics-stage-next-label", {t("Далее")} }
+                        strong { title: "{next.title}", "{next.title}" }
+                        span { class: "lyrics-stage-next-artist", title: "{next.artist}", "{next.artist}" }
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// The blurred artwork behind the whole full-screen lyrics, when it has one.
+pub(super) struct StageBackdrop {
+    mode: crate::model::LyricsBackground,
+    artist: Option<String>,
+    animated: bool,
+    blur: f64,
+    fps: u8,
+    grain: bool,
+}
+
+impl StageBackdrop {
+    fn of(player: &Player) -> Option<Self> {
+        use crate::model::{LyricStageBackground, LyricsBackground};
+        let settings = &player.settings;
+        if settings.extensions.lyric_stage_options.background != LyricStageBackground::Artwork {
+            return None;
+        }
+        let animate = settings.animations && super::super::shell::system_animations_enabled();
+        let grain = settings.extensions.lyric_stage_options.grain;
+        if settings.extensions.lyrics_style != LyricsStyle::Spicy {
+            return Some(Self { mode: LyricsBackground::Dynamic, artist: None, animated: animate, blur: 0.0, fps: 30, grain });
+        }
+        // Spicy Lyrics keeps its own choice of background, now under the whole stage.
+        let spicy = &settings.extensions.spicy_lyrics;
+        // Only the artwork modes are painted by the native backdrop (and with it the poster);
+        // the cover colours and «none» leave the stage to CSS, where the poster is a picture.
+        if !spicy.artwork_background
+            || !matches!(spicy.background, LyricsBackground::Dynamic | LyricsBackground::Artist | LyricsBackground::Cover)
+        {
+            return None;
+        }
+        let track = settings.queue.current.as_ref();
+        let artist = track.and_then(|track| {
+            player
+                .collection
+                .as_ref()
+                .filter(|item| item.kind == "artists" && item.name.eq_ignore_ascii_case(&track.artist))
+                .and_then(|item| item.art.clone())
+        });
+        Some(Self {
+            mode: spicy.background,
+            artist,
+            animated: animate && spicy.animate_background,
+            blur: spicy.background_blur.clamp(0.0, 67.0),
+            fps: spicy.frame_rate,
+            grain,
+        })
+    }
+}
+
+#[component]
+pub(super) fn LyricsPanel(#[props(default)] stage: bool) -> Element {
+    use super::super::lyric_sync::{
+        Attribution, LineOptions, LyricsBackdrop, SCROLL_ID, SharedLyrics, TimedLines,
+        static_lyrics,
+    };
+    use crate::model::{LyricsBackground, LyricsRomanization};
+
+    let ui = use_context::<Ui>();
+    let _ = ui.structure.read();
+    let lyric_version = use_memo(move || {
+        let _ = ui.playback.read();
+        let player = ui.player.peek();
+        (player.lyrics_id, player.lyrics.as_ref().map(Result::is_ok))
+    });
+    let (version, _) = lyric_version();
+    let player = ui.player.peek();
+    let track = player.settings.queue.current.clone();
+    let stage_icon = if stage { "mini" } else { "expand" };
+    let stage_label = if stage {
+        t("Вернуть боковую панель")
+    } else {
+        t("Развернуть текст песни")
+    };
+    let size = player.settings.lyrics_size;
+    let spicy = player.settings.extensions.lyrics_style == LyricsStyle::Spicy;
+    let options_label = if spicy {
+        t("Настройки Spicy Lyrics")
+    } else {
+        t("Настройки текста на весь экран")
+    };
+    let options = &player.settings.extensions.spicy_lyrics;
+    let options_open = player.lyrics_options;
+    let seekable = player.playable() && track.as_ref().is_some_and(Track::playable);
+    let timed = player.lyrics.as_ref().is_some_and(|result| {
+        matches!(
+            result.as_deref().map(|lyrics| &lyrics.content),
+            Ok(LyricsContent::Timed(_))
+        )
+    });
+    let track_offset = track
+        .as_ref()
+        .and_then(|track| options.track_offsets.get(&format!("{}/{}", track.store, track.id)))
+        .copied()
+        .unwrap_or_default()
+        .clamp(-5000, 5000);
+    let animate = player.settings.animations && super::super::shell::system_animations_enabled();
+    let background = if spicy && options.artwork_background {
+        options.background
+    } else {
+        LyricsBackground::None
+    };
+    let art = track.as_ref().and_then(|track| track.art.clone());
+    let artist = track.as_ref().and_then(|track| {
+        player
+            .collection
+            .as_ref()
+            .filter(|item| item.kind == "artists" && item.name.eq_ignore_ascii_case(&track.artist))
+            .and_then(|item| item.art.clone())
+    });
+    let line_options = LineOptions {
+        seekable,
+        spicy,
+        offset: i64::from(player.settings.lyrics_offset_ms) + i64::from(track_offset),
+        duration: player.duration(),
+        romanization: if options.romanization {
+            options.romanization_display
+        } else {
+            LyricsRomanization::Off
+        },
+        translation: options.translation,
+        renderer: options.renderer,
+        animate,
+        early_scroll: options.early_scroll,
+        highlight_on_hover: options.highlight_on_hover,
+        frame_rate: options.frame_rate,
+        simple: options.simple,
+        minimal: stage && spicy && options.minimal,
+        blur: !stage || player.settings.extensions.lyric_stage_options.blur_lines,
+        font_size: if stage {
+            (size * if spicy { 1.65 } else { 1.38 }).clamp(21.0, 56.0)
+        } else {
+            size
+        },
+    };
+    rsx! {
+        // The stage draws its background under the whole window (`LyricsStage`).
+        if spicy && !stage {
+            LyricsBackdrop { mode: background, art, artist, animated: animate && options.animate_background,
+                blur: options.background_blur.clamp(0.0, 67.0), fps: options.frame_rate }
+        }
+        header { class: if stage { "lyrics-stage-actions" } else { "lyrics-head" },
+          if !stage {
+            if let Some(track) = track.as_ref() {
+                Cover { art: track.art.clone(), pixels: 96, class: "lyric-art" }
+                div { class: "lyrics-track",
+                    h2 { title: "{track.title}", "{track.title}" }
+                    if player.has_catalog() && !track.artist.trim().is_empty() {
+                        button { class: "artist-link", title: tf("Открыть артиста — {}", &[&track.artist]),
+                            onclick: {
+                                let track = track.clone();
+                                move |_| ui.update(|p| p.open_artist_for(&track))
+                            }, "{track.artist}" }
+                    } else { span { "{track.artist}" } }
+                }
+            } else {
+                h2 { {t("Текст песни")} }
+            }
+          }
+            div { class: "lyrics-actions",
+                if spicy || stage {
+                    // The settings open in a window of their own, by category.
+                    div { class: "lyrics-options", "data-open": options_open.to_string(),
+                        IconButton { icon: "settings", label: options_label, active: options_open,
+                            action: move |_| ui.update(|p| p.lyrics_options = true)
+                        }
+                    }
+                }
+                if player.settings.extensions.lyric_stage {
+                    IconButton { icon: stage_icon, label: stage_label,
+                        action: move |_| ui.update(|p| p.lyrics_stage = !p.lyrics_stage)
+                    }
+                }
+                IconButton { icon: "close", label: t("Закрыть текст песни"), action: move |_| ui.update(Player::toggle_lyrics) }
+            }
+        }
+        div { id: SCROLL_ID, class: "lyric-scroll", "data-timed": timed.to_string(), tabindex: "0", "aria-label": t("Строки песни"),
+          if track.is_none() {
+            p { class: "empty", {t("Выберите песню.")} }
+          } else {
+            match &player.lyrics {
+                None => rsx! { Loading { label: t("Загружаем текст…") } },
+                Some(Err(error)) => rsx! {
+                    p { class: "empty", "{error.label()}" }
+                    button { class: "button", onclick: move |_| ui.update(Player::refresh_lyrics), {t("Повторить")} }
+                },
+                Some(Ok(lyrics)) => rsx! {
+                    match &lyrics.content {
+                        LyricsContent::Plain(text) => static_lyrics(text, size, None, None, line_options),
+                        LyricsContent::Static(lines) => rsx! {
+                            for (index, line) in lines.iter().enumerate() {
+                                div { key: "{index}", class: "lyric-static-row",
+                                    {static_lyrics(&line.text, size, line.romanized.as_deref(), line.translated.as_deref(), line_options)}
+                                }
+                            }
+                        },
+                        LyricsContent::Instrumental => rsx! { p { class: "empty", {t("Инструментальный трек")} } },
+                        LyricsContent::Timed(_) => rsx! {
+                            TimedLines { key: "{version}", lyrics: SharedLyrics(lyrics.clone()),
+                            size, hide_past: stage && spicy && options.minimal,
+                                options: line_options,
+                            },
+                        },
+                    }
+                    Attribution { lyrics: SharedLyrics(lyrics.clone()) }
+                },
+            }
+          }
+        }
+    }
+}
