@@ -61,6 +61,8 @@ pub enum Event {
     Notice(&'static str),
     AuthStage(AuthStage),
     AuthFinished(Result<(), &'static str>),
+    /// A release newer than this build, answering `Command::CheckUpdate`.
+    Update(Option<crate::update::Release>),
 }
 
 pub enum Command {
@@ -110,6 +112,8 @@ pub enum Command {
     Lyrics(u64, Option<Track>, lyrics::SpicyMode),
     /// Dominant colour of an artwork template, answered with `Event::CoverTone`.
     CoverTone(String),
+    /// Asks GitHub for a newer release, answered with `Event::Update`.
+    CheckUpdate,
 }
 
 #[derive(Clone)]
@@ -409,6 +413,10 @@ impl Actor {
                     };
                     events.send(Event::CollectionTracks(id, result));
                 }));
+            }
+            Command::CheckUpdate => {
+                let events = self.events.clone();
+                tokio::spawn(async move { events.send(Event::Update(crate::update::check().await)) });
             }
             Command::Storefronts => {
                 abort(&mut self.stores);

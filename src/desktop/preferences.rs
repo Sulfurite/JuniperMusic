@@ -71,7 +71,7 @@ impl Category {
     /// tries their translation, so both languages find the page.
     fn keywords(self) -> &'static str {
         match self {
-            Self::General => n_("язык language запуск экран очередь выход мини-плеер поверх окон клавиши сочетания горячие"),
+            Self::General => n_("язык language запуск экран очередь выход мини-плеер поверх окон клавиши сочетания горячие обновления версия github"),
             Self::Playback => n_("звук громкость качество aac lossless поток подготовка фон"),
             Self::Appearance => n_("цвет акцент светлая тёмная меню компакт анимации обложки видео"),
             Self::Lyrics => n_("текст синхронизация сдвиг размер spicy beautiful перевод транслитерация ключ"),
@@ -250,6 +250,17 @@ fn GeneralSettings() -> Element {
         Group { title: t("Мини-плеер"),
             Switch { label: t("Поверх других окон"), hint: t("Мини-плеер не прячется за другими окнами."),
                 checked: player.settings.mini_on_top, change: move |checked| ui.settings(|s| s.mini_on_top = checked) }
+        }
+        Group { title: t("Обновления"),
+            Switch { label: t("Проверять обновления"),
+                hint: t("Раз в сутки спрашивает GitHub, вышла ли новая версия. Ничего не скачивает и не устанавливает."),
+                checked: player.settings.check_updates, change: move |checked| ui.settings(|s| s.check_updates = checked) }
+            if let Some(release) = player.update.clone() {
+                SettingRow { label: tf("Доступна версия {}", &[&release.version]),
+                    hint: tf("У вас версия {}. Новая версия скачивается со страницы релиза.", &[&env!("CARGO_PKG_VERSION")]),
+                    button { class: "button", onclick: move |_| { let _ = webbrowser::open(&release.url); }, {t("Страница релиза")} }
+                }
+            }
         }
         Group { title: t("Сообщить о проблеме"),
             SettingRow { label: t("Отчёт для разработчика"),

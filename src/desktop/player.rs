@@ -199,6 +199,8 @@ pub(super) struct Player {
     favorite_overrides: HashMap<FavoriteKey, (bool, Instant)>,
     favorite_pending: HashSet<FavoriteKey>,
     pub(super) notice: Option<(&'static str, Instant)>,
+    /// A newer release, found this run.
+    pub(super) update: Option<crate::update::Release>,
     pub(super) generation: u64,
     pub(super) end_gate: EndGate,
     pub(super) logged_playback: Option<u64>,
@@ -280,6 +282,7 @@ impl Player {
             favorite_overrides: HashMap::new(),
             favorite_pending: HashSet::new(),
             notice: None,
+            update: None,
             generation: 0,
             end_gate: EndGate::default(),
             logged_playback: None,
@@ -474,6 +477,12 @@ impl Player {
                 }
             }
             Event::Storefronts(Err(error)) => self.stores_error = Some(error),
+            Event::Update(release) => {
+                if release.is_some() && self.update.is_none() {
+                    self.notice(t("Вышла новая версия Juniper Music: ссылка — в настройках, раздел «Основные»."));
+                }
+                self.update = release.or(self.update.take());
+            }
             Event::Playback(generation, state) if generation == self.generation => {
                 if state.status == Playback::Playing && self.logged_playback != Some(generation) && self.radio.is_none() {
                     self.settings.queue.log_playback();
@@ -597,6 +606,17 @@ impl Player {
         if let Some(engine) = &self.engine {
             engine.send(command);
         }
+    }
+
+    /// Asks for a newer release when the user allows it and a day has passed since the last time.
+    pub(super) fn check_updates_when_due(&mut self) {
+        let now = time::OffsetDateTime::now_utc().unix_timestamp();
+        if self.engine.is_none() || !self.settings.check_updates || !crate::update::due(self.settings.update_checked_at, now) {
+            return;
+        }
+        self.settings.update_checked_at = now;
+        self.changed();
+        self.send(Command::CheckUpdate);
     }
 
     pub(super) fn notice(&mut self, text: &'static str) {

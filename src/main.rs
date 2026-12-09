@@ -19,6 +19,7 @@ mod radio;
 mod release;
 mod session;
 mod spotify;
+mod update;
 mod yandex;
 
 fn main() {

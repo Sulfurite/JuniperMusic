@@ -718,6 +718,10 @@ pub struct Settings {
     pub queue: Queue,
     pub favorites_playlist: String,
     pub recent_searches: Vec<String>,
+    /// Ask GitHub once a day whether a newer version is out.
+    pub check_updates: bool,
+    /// When that was last asked, in Unix seconds.
+    pub update_checked_at: i64,
     /// Set when the file on disk must not be overwritten this run: it was written by a newer
     /// version, or could not be read or moved aside. `save` then keeps the changes in memory.
     #[serde(skip)]
@@ -763,6 +767,8 @@ impl Default for Settings {
             queue: Queue::default(),
             favorites_playlist: String::new(),
             recent_searches: vec![],
+            check_updates: true,
+            update_checked_at: 0,
             read_only: false,
         }
     }
