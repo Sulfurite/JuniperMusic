@@ -702,10 +702,14 @@ time { font-variant-numeric: tabular-nums; }
 .lyrics-stage[data-artwork="poster"] :is(.lyrics-stage-lines, .lyrics-stage-now, .lyrics-stage-next) { z-index: 1; }
 .lyrics-stage[data-artwork="poster"][data-next="false"] .lyrics-stage-lines { grid-row: 1 / 3; }
 .lyrics-stage-poster > .cover { position: absolute; inset: 0; width: 100%; height: 100%; border: 0; border-radius: 0; }
+/* The fade reaches the stage colour at the poster's edge and then thins out over a further
+   strip, so neither the edge pixel of the picture nor a background that is not quite the stage
+   colour (a vignette, a gradient) shows as a seam. Without mask-image this is the soft edge. */
 .lyrics-stage-poster-fade {
-    position: absolute; inset: 0;
-    background: linear-gradient(90deg, transparent 38%,
-        color-mix(in srgb, var(--stage-fade, var(--stage-bg)) 55%, transparent) 72%, var(--stage-fade, var(--stage-bg)) 100%);
+    position: absolute; inset: 0 -24% 0 0;
+    background: linear-gradient(90deg, transparent 30.6%,
+        color-mix(in srgb, var(--stage-fade, var(--stage-bg)) 55%, transparent) 58%,
+        var(--stage-fade, var(--stage-bg)) 80.6%, transparent 100%);
 }
 .lyrics-stage[data-artwork="poster"] .lyrics-stage-now {
     background: linear-gradient(0deg, #00000080, transparent);
@@ -748,6 +752,7 @@ time { font-variant-numeric: tabular-nums; }
     border-radius: 9px; background: color-mix(in srgb, var(--surface) 78%, transparent);
 }
 .lyrics-stage-lines .lyric-text { font-size: clamp(21px, calc(var(--lyric-size) * 1.38), 54px); }
+.lyrics-stage .lyric-scroll { scrollbar-width: none; }
 .lyrics-stage .lyric-credits { padding: 14px 12px 28px; font-size: var(--type-body); line-height: var(--line-body); }
 .lyrics-stage-now {
     grid-area: 2 / 1; position: relative; align-self: end; min-width: 0; display: grid; gap: 10px;

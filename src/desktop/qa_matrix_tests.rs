@@ -3,7 +3,7 @@
 // (and, with QA_SINGLES=1, full-size PNGs) for review:
 //   QA_OUT=$HOME/.cache/juniper-qa cargo test --locked --no-default-features --features blitz-ui qa_matrix -- --ignored
 // Filters: QA_PALETTE=nord-dark, QA_APPEARANCE=dark|light, QA_WIDTHS=1440,900, QA_SCENES=search,home,
-// QA_VARIANTS=glass (only glass on, sky off).
+// QA_VARIANTS=glass (only glass on, sky off), QA_LANG=en (the English interface).
 // Included into `stress::whole_app::qa_matrix`.
 use super::*;
 use image::{RgbaImage, imageops};
@@ -88,6 +88,9 @@ fn qa_matrix_snapshots() {
     let scenes = list("QA_SCENES");
     let want = |scene: &str| scenes.as_ref().is_none_or(|l| l.iter().any(|s| s == scene));
     let singles = env("QA_SINGLES").is_some();
+    let lang = env("QA_LANG").unwrap_or_else(|| "ru".into());
+    crate::i18n::set(crate::i18n::Language::from_tag(&lang).unwrap_or_default());
+    let lang = crate::i18n::current().code();
     let dir = out();
     for width in widths {
         let height = if width >= 1400 { 900 } else { 700 };
@@ -123,10 +126,10 @@ fn qa_matrix_snapshots() {
                         doc.advance(1.0);
                         let pixels = doc.pixels();
                         if singles {
-                            let _ = pixels.save(dir.join(format!("{scene}-{width}-{key}-{mode}-{variant}.png")));
+                            let _ = pixels.save(dir.join(format!("{lang}-{scene}-{width}-{key}-{mode}-{variant}.png")));
                         }
                         let tile = imageops::resize(&pixels, pixels.width() / 4, pixels.height() / 4, imageops::FilterType::Triangle);
-                        sheets.entry(format!("{scene}-{width}-{mode}")).or_default().push((pi, vi, tile));
+                        sheets.entry(format!("{lang}-{scene}-{width}-{mode}")).or_default().push((pi, vi, tile));
                     };
                     let routes = [
                         ("home", Route::View(View::ForYou)),

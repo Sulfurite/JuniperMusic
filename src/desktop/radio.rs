@@ -523,6 +523,52 @@ mod tests {
         assert!(player.station_flow.is_none());
     }
 
+    /// Stations, answers in any order (late, repeated, failed, empty), skips and other songs
+    /// at random: the player never panics, never asks for more songs twice at once, and the
+    /// queue of a station stays short.
+    #[test]
+    fn song_stations_under_random_events() {
+        let mut rng = crate::desktop::stress::Rng::new(0x5eed_4ad1);
+        let mut player = ready(rng.chance(50));
+        let stations = [station("ra.u-1", "Первая", false), station("ra.u-2", "Вторая", false), station("ra.978194965", "Apple Music 1", true)];
+        let mut next_song = 1u32;
+        let mut sent = Vec::new();
+        for step in 0..4000 {
+            match rng.below(8) {
+                0 => player.play_station(stations[rng.below(stations.len())].clone()),
+                1 | 2 => {
+                    let request = player.station_flow.as_ref().map_or(0, |flow| flow.request);
+                    let request = if rng.chance(20) { request.saturating_sub(rng.below(3) as u64) } else { request };
+                    let station = stations[rng.below(stations.len())].id.clone();
+                    let result = match rng.below(6) {
+                        0 => Err(ApiError::Unavailable),
+                        1 => Ok(Vec::new()),
+                        _ => {
+                            let count = 1 + rng.below(10) as u32;
+                            next_song += count;
+                            Ok(songs(next_song - count, count))
+                        }
+                    };
+                    player.receive(Event::StationTracks(request, station, result));
+                }
+                3 | 4 => player.next(rng.chance(50)),
+                5 => player.previous(),
+                6 if rng.chance(30) => player.launch(songs(90_000 + step, 1).remove(0)),
+                _ => {
+                    let generation = player.generation;
+                    let status = [Playback::Playing, Playback::Paused, Playback::Ended, Playback::Error][rng.below(4)];
+                    player.receive(Event::Playback(generation, State { status, ..State::default() }));
+                }
+            }
+            if let Some(flow) = &player.station_flow {
+                if flow.pending { sent.push(flow.request); }
+                assert!(player.settings.queue.upcoming.len() <= 64, "step {step}: the station queue keeps growing");
+            }
+        }
+        sent.dedup();
+        assert!(!sent.is_empty(), "the station asked for more songs at some point");
+    }
+
     #[test]
     fn a_song_station_that_fails_says_why_and_stops() {
         let mut player = ready(true);

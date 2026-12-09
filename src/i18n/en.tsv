@@ -12,7 +12,6 @@ Apple Music отклонил авторизацию. Проверьте подп
 Альбомы	Albums
 Артисты	Artists
 Вам может понравиться	You Might Also Like
-Видеоклипы	Music Videos
 Выбор редакции Apple Music	Apple Music Editors' Picks
 Другие версии	Other Versions
 Исполнители	Artists
@@ -395,7 +394,6 @@ juniper_event вернул {}	juniper_event returned {}
 аргумент больше {} КБ	argument is larger than {} KB
 значение не JSON: {}	the value is not JSON: {}
 значение слишком большое	the value is too large
-логика пакетов работает только в основной сборке	package logic works only in the main build
 модуль не загрузился: {}	the module didn't load: {}
 модуль не запустился: {}	the module didn't start: {}
 модуль не экспортирует memory	the module doesn't export memory
@@ -418,7 +416,6 @@ url() в CSS пакета — только data:image/…	url() in a package's C
 таблица стилей больше {} КБ	the stylesheet is larger than {} KB
 токен «{}» не из публичного списка	token “{}” is not in the public list
 управляющие символы в CSS	control characters in CSS
-экранирование «\» в CSS запрещено: пишите символы как есть	“\” escapes aren't allowed in CSS: write characters as they are
 вид больше {} элементов или глубже {} уровней	the view has more than {} elements or is deeper than {} levels
 да	yes
 действие «{}»: ключ из латиницы или {}	action “{}”: a Latin key or {}
@@ -533,7 +530,6 @@ discord статус presence активность профиль	discord status
 Проверьте свой ID приложения в разделе «Дополнительно».	Check your application ID under “Advanced”.
 Проверяем код…	Checking the code…
 Проверяем…	Checking…
-Продолжить	Continue
 Простой режим	Simple mode
 Публикуемый ключ	Publishable key
 Разделы настроек	Settings sections
@@ -659,7 +655,6 @@ Apple Music не вернул радиостанции для этого рег�
 Цвет текста	Text color
 # Search
 В медиатеке нет совпадений. Попробуйте поиск в Apple Music.	No matches in your library. Try searching Apple Music.
-Видеоклип	Music Video
 Выбрать	Select
 Ищем…	Searching…
 Недавние запросы	Recent Searches
@@ -681,22 +676,6 @@ Apple Music не вернул радиостанции для этого рег�
 Предыдущий	Previous
 Следующий	Next
 # Music videos
-Apple Music не дала превью этого клипа. Полный клип — в Apple Music.	Apple Music gave no preview of this video. The full video is in Apple Music.
-Apple Music не подтвердила паузу. Попробуйте ещё раз.	Apple Music didn't confirm the pause. Try again.
-В Apple Music нет клипа к этой песне.	Apple Music has no video for this song.
-В этой сборке клипы открываются в Apple Music.	In this build, music videos open in Apple Music.
-Ищем клип в Apple Music…	Looking for the video in Apple Music…
-Клип недоступен в вашем регионе Apple Music.	The video isn't available in your Apple Music region.
-Клипы есть только у песен из каталога Apple Music.	Only songs from the Apple Music catalog have videos.
-Не удалось воспроизвести превью клипа.	Couldn't play the video preview.
-Не удалось открыть браузер.	Couldn't open the browser.
-Остановить	Stop
-Открыть в Apple Music	Open in Apple Music
-Подключите Apple Music, чтобы смотреть клипы.	Connect Apple Music to watch music videos.
-Превью клипа из каталога Apple Music. Полный клип — в Apple Music.	A video preview from the Apple Music catalog. The full video is in Apple Music.
-Смотреть клип	Watch Video
-Смотреть превью	Watch preview
-Смотреть превью клипа — {}	Watch video preview — {}
 # Discord
 Слушать в Apple Music	Listen on Apple Music
 # Engine
@@ -836,3 +815,4 @@ id занят	id taken
 Кнопки	Buttons
 Полоса прогресса	Progress bar
 Ничего	Nothing
+экранирование «\» в CSS запрещено: пишите символы как есть	“\” escapes aren't allowed in CSS: write characters as they are

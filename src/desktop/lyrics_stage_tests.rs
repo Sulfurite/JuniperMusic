@@ -355,3 +355,66 @@ fn stage_snapshots() {
         }
     }
 }
+
+/// Every stage option flipped at random while the song plays, across styles and window sizes:
+/// nothing panics, the document returns to its size for the same options, and one playback tick
+/// (the work of a frame while the lines move) stays cheap. `JUNIPER_STAGE_STEPS` lengthens it.
+#[test]
+fn stage_options_under_random_changes() {
+    use crate::model::{LyricStageArtwork, LyricStageBackground, LyricStageControls};
+    use std::time::{Duration, Instant};
+    let runtime = runtime();
+    let _runtime = runtime.enter();
+    let steps = std::env::var("JUNIPER_STAGE_STEPS").ok().and_then(|s| s.parse().ok()).unwrap_or(160);
+    let mut rng = super::Rng::new(0x5eed_57a6);
+    let (mut doc, ui) = stage([1280, 800]);
+    let mut counts = std::collections::HashMap::new();
+    let mut ticks = Vec::new();
+    let mut position = 1_000u64;
+    for step in 0..steps {
+        let style = STYLES[rng.below(STYLES.len())];
+        let artwork = [LyricStageArtwork::Left, LyricStageArtwork::Poster, LyricStageArtwork::Hidden][rng.below(3)];
+        let background = [LyricStageBackground::Artwork, LyricStageBackground::Theme][rng.below(2)];
+        let controls = [LyricStageControls::Buttons, LyricStageControls::Progress, LyricStageControls::Hidden][rng.below(3)];
+        let (blur, grain, up_next) = (rng.chance(50), rng.chance(50), rng.chance(50));
+        doc.update(|| ui.settings(|s| {
+            s.extensions.lyrics_style = style;
+            let options = &mut s.extensions.lyric_stage_options;
+            options.artwork = artwork;
+            options.background = background;
+            options.controls = controls;
+            options.blur_lines = blur;
+            options.grain = grain;
+            options.up_next = up_next;
+        }));
+        if rng.chance(10) {
+            let sizes = [[1280, 800], [900, 640], [1920, 1080], [640, 480], [1440, 900]];
+            let [width, height] = sizes[rng.below(sizes.len())];
+            doc.resize(width, height);
+        }
+        // A few ticks of playback; long jumps are seeks.
+        for _ in 0..3 {
+            position = if rng.chance(8) { rng.below(245_000) as u64 } else { (position + 250) % 245_000 };
+            let started = Instant::now();
+            at(&mut doc, ui, position);
+            ticks.push(started.elapsed());
+        }
+        assert!(doc.rect(".lyrics-stage").is_some(), "step {step}: the stage is gone");
+        let key = format!("{style:?} {artwork:?} {background:?} {controls:?} {blur} {grain} {up_next}");
+        let count = doc.node_count();
+        // The same options give the same document, whatever came before (within a few nodes for
+        // the active line's words and the Up Next block, which depend on the position).
+        let first = *counts.entry(key.clone()).or_insert(count);
+        assert!(count.abs_diff(first) <= 64, "step {step}: {key} grew the document from {first} to {count}");
+        if step % 40 == 0 {
+            doc.assert_tree_consistent();
+        }
+    }
+    doc.assert_tree_consistent();
+    ticks.sort();
+    let median = ticks[ticks.len() / 2];
+    let worst = ticks[ticks.len() * 99 / 100];
+    eprintln!("stage tick: median {median:?}, p99 {worst:?} over {} ticks", ticks.len());
+    // Debug builds of the app itself are slow; this only catches work that grows out of hand.
+    assert!(median < Duration::from_millis(250), "a playback tick takes {median:?}");
+}
