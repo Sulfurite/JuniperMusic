@@ -387,7 +387,7 @@ impl Painter {
                         style,
                         vocal,
                         frame.position,
-                        f64::from(line.metrics().advance),
+                        (line.text_range(), f64::from(line.metrics().advance)),
                         (font_size, scale, blur),
                     );
                     continue;
@@ -468,7 +468,7 @@ fn paint_bloom(
     style: &VocalStyle,
     vocal: &super::VocalData,
     position: u64,
-    line_advance: f64,
+    (row, row_advance): (std::ops::Range<usize>, f64),
     (font_size, scale, blur): (f64, f64, f64),
 ) {
     let color = |alpha: f64| Color::new([1.0, 1.0, 1.0, alpha as f32]);
@@ -495,8 +495,9 @@ fn paint_bloom(
             );
         }
     }
-    let highlight = (-0.5 + 1.5 * linear_sweep(vocal, position)) * line_advance;
-    let gradient = Gradient::new_linear((highlight, 0.0), (highlight + font_size * 0.882, 0.0))
+    let edge = font_size * 0.882;
+    let highlight = bloom_highlight(linear_sweep(vocal, position), vocal.text.len(), row, row_advance, edge);
+    let gradient = Gradient::new_linear((highlight, 0.0), (highlight + edge, 0.0))
         .with_stops([
             color(1.0),
             color(if vocal.background { 0.28 } else { 0.43 }),
@@ -504,9 +505,49 @@ fn paint_bloom(
     draw((&gradient).into(), shift, swell);
 }
 
+/// Where the lit part of one row of a Bloom line ends: `sweep` is the share of the whole line
+/// sung so far (by text). A row lights only its own share, so the second row of a wrapped
+/// line waits for the first; the soft edge (`edge` wide) starts just left of the row and
+/// leaves it just past its end, so the first letter lights as soon as the row starts.
+fn bloom_highlight(sweep: f64, text_len: usize, row: std::ops::Range<usize>, advance: f64, edge: f64) -> f64 {
+    let sung = sweep.clamp(0.0, 1.0) * text_len.max(1) as f64;
+    let local = ((sung - row.start as f64) / row.len().max(1) as f64).clamp(0.0, 1.0);
+    local * (advance + edge) - edge
+}
+
 fn halo(radius: f64) -> [(f64, f64); 8] {
     std::array::from_fn(|i| {
         let (sin, cos) = (i as f64 * std::f64::consts::TAU / 8.0).sin_cos();
         (radius * cos, radius * sin)
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::bloom_highlight;
+
+    /// A line wrapped into rows of 20 and 10 bytes, 300 and 150 px wide, with a 30 px edge.
+    #[test]
+    fn a_wrapped_bloom_line_lights_its_rows_in_order() {
+        let first = |sweep| bloom_highlight(sweep, 30, 0..20, 300.0, 30.0);
+        let second = |sweep| bloom_highlight(sweep, 30, 20..30, 150.0, 30.0);
+        // Nothing is lit before the line starts; the first row starts at once.
+        assert_eq!(first(0.0), -30.0);
+        assert!(first(0.05) > -30.0, "the first letter lights as soon as the line starts");
+        // While the first row is sung, the second stays dark.
+        for sweep in [0.1, 0.3, 0.5, 0.66] {
+            assert_eq!(second(sweep), -30.0, "the second row waits at {sweep}");
+        }
+        // The first row is fully lit when the second starts, and its light moves forward.
+        assert!(first(2.0 / 3.0) >= 300.0);
+        assert!(second(0.8) > -30.0 && second(0.8) < second(0.9));
+        assert!(second(1.0) >= 150.0);
+        // The light only ever moves forward.
+        let mut last = f64::MIN;
+        for step in 0..=100 {
+            let x = first(f64::from(step) / 100.0);
+            assert!(x >= last);
+            last = x;
+        }
+    }
 }

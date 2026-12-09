@@ -1919,7 +1919,11 @@ impl StageBackdrop {
         }
         // Spicy Lyrics keeps its own choice of background, now under the whole stage.
         let spicy = &settings.extensions.spicy_lyrics;
-        if !spicy.artwork_background || spicy.background == LyricsBackground::None {
+        // Only the artwork modes are painted by the native backdrop (and with it the poster);
+        // the cover colours and «none» leave the stage to CSS, where the poster is a picture.
+        if !spicy.artwork_background
+            || !matches!(spicy.background, LyricsBackground::Dynamic | LyricsBackground::Artist | LyricsBackground::Cover)
+        {
             return None;
         }
         let track = settings.queue.current.as_ref();

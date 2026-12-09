@@ -425,3 +425,22 @@ fn stage_options_under_random_changes() {
     assert!(median < Duration::from_millis(250), "a playback tick takes {median:?}");
 }
 
+/// Spicy Lyrics with its «cover colours» background (no native backdrop): the poster is still
+/// there, as a picture faded into the stage (it used to vanish: the stage expected the native
+/// backdrop, which draws nothing in this mode, to paint it).
+#[test]
+fn the_poster_shows_over_every_spicy_background() {
+    use crate::model::{LyricStageArtwork, LyricsBackground};
+    let runtime = runtime();
+    let _runtime = runtime.enter();
+    for background in [LyricsBackground::Color, LyricsBackground::None] {
+        let (mut doc, ui) = stage_in(LyricsStyle::Spicy, [1428, 874]);
+        doc.update(|| ui.settings(|s| {
+            s.extensions.lyric_stage_options.artwork = LyricStageArtwork::Poster;
+            s.extensions.spicy_lyrics.artwork_background = true;
+            s.extensions.spicy_lyrics.background = background;
+        }));
+        let poster = doc.rect(".lyrics-stage-poster > .cover").unwrap_or_else(|| panic!("{background:?}: no poster"));
+        assert!(poster.height >= 873.0 && poster.width >= 500.0, "{background:?}: {poster:?}");
+    }
+}
