@@ -26,7 +26,13 @@ pub(crate) fn handle_keypress<F: FnMut(DomEvent)>(
         return;
     }
     if event.key == Key::Tab {
-        doc.focus_next_node();
+        if !event.modifiers.intersects(Modifiers::CONTROL | Modifiers::ALT | Modifiers::META) {
+            if event.modifiers.contains(Modifiers::SHIFT) {
+                doc.focus_previous_node();
+            } else {
+                doc.focus_next_node();
+            }
+        }
         return;
     }
 
@@ -43,7 +49,7 @@ pub(crate) fn handle_keypress<F: FnMut(DomEvent)>(
         if activation
             && event.modifiers.is_empty()
             && !event.is_auto_repeating
-            && node.element_data().is_some_and(|element| element.name.local == local_name!("button"))
+            && node.element_data().is_some_and(activates_on_keys)
         {
             dispatch_event(DomEvent::new(node_id, node.synthetic_click_event(event.modifiers)));
             return;
@@ -279,4 +285,16 @@ fn implicit_form_submission(doc: &BaseDocument, text_target: usize) {
     }
 
     doc.submit_form(*form_owner_id, *form_owner_id);
+}
+
+/// Whether Enter and Space click a focused element: buttons, and focusable items that act like
+/// one through their ARIA role, such as list options and menu items (added by JuniperMusic).
+fn activates_on_keys(element: &crate::node::ElementData) -> bool {
+    element.name.local == local_name!("button")
+        || element.attr(markup5ever::LocalName::from("role")).is_some_and(|role| {
+            matches!(
+                role,
+                "button" | "link" | "menuitem" | "menuitemradio" | "option" | "tab" | "switch" | "checkbox"
+            )
+        })
 }

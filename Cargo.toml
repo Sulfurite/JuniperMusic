@@ -46,6 +46,8 @@ winresource = { version = "0.1.34", default-features = false }
 anyrender = "=0.6.2"
 anyrender_vello_cpu = { version = "=0.8.1", default-features = false }
 blitz-paint = "=0.2.1"
+# Reads the accessibility tree Blitz hands to screen readers.
+accesskit = "=0.17.1"
 
 [target.'cfg(windows)'.dependencies]
 windows = { version = "0.62.2", default-features = false, features = ["Foundation", "Media", "Storage_Streams", "Win32_Foundation", "Win32_Graphics_Direct3D", "Win32_Graphics_Direct3D11", "Win32_Graphics_Dxgi", "Win32_Graphics_Dxgi_Common", "Win32_Graphics_Gdi", "Win32_Media_MediaFoundation", "Win32_System_Com", "Win32_System_Console", "Win32_System_Diagnostics_Debug", "Win32_System_Kernel", "Win32_System_LibraryLoader", "Win32_System_ProcessStatus", "Win32_System_Registry", "Win32_System_Threading", "Win32_System_WinRT", "Win32_Security", "Win32_UI_Shell", "Win32_UI_WindowsAndMessaging"] }

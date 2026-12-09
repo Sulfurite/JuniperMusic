@@ -1001,9 +1001,49 @@ impl BaseDocument {
 
     pub fn focus_next_node(&mut self) -> Option<usize> {
         let focussed_node_id = self.get_focussed_node_id()?;
-        let id = self.next_node(&self.nodes[focussed_node_id], |node| node.is_focussable())?;
+        let id = self.next_node(&self.nodes[focussed_node_id], |node| self.is_tab_stop(node))?;
         self.set_focus_to(id);
         Some(id)
+    }
+
+    /// Moves focus to the previous tab stop in tree order, wrapping at the start (Shift+Tab;
+    /// added by JuniperMusic).
+    pub fn focus_previous_node(&mut self) -> Option<usize> {
+        let mut stops = Vec::new();
+        self.visit(|id, node| {
+            if self.is_tab_stop(node) {
+                stops.push(id);
+            }
+        });
+        let current = self.focus_node_id.and_then(|id| stops.iter().position(|stop| *stop == id));
+        let id = match current {
+            Some(0) | None => *stops.last()?,
+            Some(index) => stops[index - 1],
+        };
+        self.set_focus_to(id);
+        Some(id)
+    }
+
+    /// Whether Tab may stop at `node`: focusable and shown. Unstyled nodes count as shown
+    /// (added by JuniperMusic).
+    fn is_tab_stop(&self, node: &Node) -> bool {
+        if !node.is_focussable() || !self.is_attached_node(node.id) {
+            return false;
+        }
+        if node
+            .primary_styles()
+            .is_some_and(|style| style.get_inherited_box().visibility != style::computed_values::visibility::T::Visible)
+        {
+            return false;
+        }
+        let mut current = Some(node);
+        while let Some(node) = current {
+            if node.display_style().is_some_and(|display| display.is_none()) {
+                return false;
+            }
+            current = node.parent.map(|id| &self.nodes[id]);
+        }
+        true
     }
 
     /// Clear the focussed node

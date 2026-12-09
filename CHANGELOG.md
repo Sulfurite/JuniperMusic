@@ -15,6 +15,8 @@ All notable changes to Juniper Music are listed here. The format follows
 - Settings → General → Updates: once a day Juniper asks GitHub whether a newer release is out
   and links to its page. Nothing is downloaded or installed. On by default; the switch turns it off.
 - Settings → Extensions → Artist data: a switch for each service (Yandex Music, Spotify).
+- Screen readers hear the names, roles and states the interface gives its controls
+  (`aria-label`, `role`, slider values, pressed, selected, expanded, disabled).
 
 ### Changed
 - Settings carry a `schema_version`; every migration of older files is in one place.
@@ -22,6 +24,11 @@ All notable changes to Juniper Music are listed here. The format follows
 - The plugin developer guide and the packaging script are part of the repository again.
 - An artist data service that fails rests for a while, longer after each failure; one whose
   answers stop reading as expected three times in a row is off until restart.
+
+### Fixed
+- Tab reaches every control with a `tabindex` (the seek and volume sliders, list rows) and
+  passes over hidden ones; Shift+Tab goes back; Enter and Space activate focused options,
+  menu items and tabs as they do buttons.
 
 ### Removed
 - An unused English entry («Пароль») and two unused methods of the artist favourites.

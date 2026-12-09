@@ -692,3 +692,83 @@ fn focused_button_responds_to_enter_and_space() {
         assert_eq!(doc.get_node(id).unwrap().attr(blitz_dom::LocalName::from("data-count")), Some(expected));
     }
 }
+
+#[test]
+fn keyboard_reaches_list_options_both_ways_and_skips_hidden_ones() {
+    use blitz_dom::Document;
+    use blitz_traits::events::{BlitzKeyEvent, KeyState, UiEvent};
+    use dioxus::html::{Code, Location};
+
+    fn fixture() -> Element {
+        let mut picked = use_signal(String::new);
+        rsx! {
+            div { id: "list", role: "listbox", "data-picked": picked(),
+                button { id: "first", "Первая" }
+                div { id: "hidden", tabindex: "0", style: "display: none", "Скрытая" }
+                div { id: "option", role: "option", tabindex: "0", onclick: move |_| picked.set("option".into()), "Песня" }
+            }
+        }
+    }
+    fn press(doc: &mut DioxusDocument, key: Key, code: Code, modifiers: Modifiers) {
+        doc.handle_ui_event(UiEvent::KeyDown(BlitzKeyEvent {
+            key,
+            code,
+            modifiers,
+            location: Location::Standard,
+            is_auto_repeating: false,
+            is_composing: false,
+            state: KeyState::Pressed,
+            text: None,
+        }));
+        doc.poll(None);
+        doc.resolve(0.0);
+    }
+
+    let mut doc = DioxusDocument::new(VirtualDom::new(fixture), DocumentConfig::default());
+    doc.initial_build();
+    doc.resolve(0.0);
+    let [first, option] = ["first", "option"].map(|id| doc.get_element_by_id(id));
+    press(&mut doc, Key::Tab, Code::Tab, Modifiers::empty());
+    assert_eq!(doc.get_focussed_node_id(), first);
+    press(&mut doc, Key::Tab, Code::Tab, Modifiers::empty());
+    assert_eq!(doc.get_focussed_node_id(), option, "Tab passes over what is not shown");
+    press(&mut doc, Key::Tab, Code::Tab, Modifiers::SHIFT);
+    assert_eq!(doc.get_focussed_node_id(), first, "Shift+Tab goes back");
+    press(&mut doc, Key::Tab, Code::Tab, Modifiers::SHIFT);
+    assert_eq!(doc.get_focussed_node_id(), option, "and wraps round");
+
+    press(&mut doc, Key::Enter, Code::Enter, Modifiers::empty());
+    let list = doc.get_element_by_id("list").unwrap();
+    assert_eq!(doc.get_node(list).unwrap().attr(blitz_dom::LocalName::from("data-picked")), Some("option"));
+}
+
+#[test]
+fn screen_readers_get_aria_names_roles_and_values() {
+    use accesskit::Role;
+
+    fn fixture() -> Element {
+        rsx! {
+            button { id: "play", "aria-label": "Воспроизвести", "aria-pressed": "false", svg {} }
+            div { id: "volume", role: "slider", tabindex: "0", "aria-label": "Громкость",
+                "aria-valuemin": "0", "aria-valuemax": "100", "aria-valuenow": "40", "aria-valuetext": "40 %" }
+            div { id: "song", role: "option", "aria-selected": "true", title: "Песня" }
+        }
+    }
+
+    let mut doc = DioxusDocument::new(VirtualDom::new(fixture), DocumentConfig::default());
+    doc.initial_build();
+    doc.resolve(0.0);
+    let tree = doc.build_accessibility_tree();
+    let node = |id: &str| {
+        let id = accesskit::NodeId(doc.get_element_by_id(id).unwrap() as u64);
+        tree.nodes.iter().find(|(node, _)| *node == id).map(|(_, node)| node.clone()).unwrap()
+    };
+    let play = node("play");
+    assert_eq!((play.role(), play.label()), (Role::Button, Some("Воспроизвести")));
+    assert_eq!(play.toggled(), Some(accesskit::Toggled::False));
+    let volume = node("volume");
+    assert_eq!((volume.role(), volume.label()), (Role::Slider, Some("Громкость")));
+    assert_eq!((volume.numeric_value(), volume.max_numeric_value(), volume.value()), (Some(40.0), Some(100.0), Some("40 %")));
+    let song = node("song");
+    assert_eq!((song.role(), song.label(), song.is_selected()), (Role::ListBoxOption, Some("Песня"), Some(true)));
+}

@@ -3196,6 +3196,7 @@ dependencies = [
 name = "juniper-music"
 version = "0.1.0"
 dependencies = [
+ "accesskit",
  "anyrender",
  "anyrender_vello_cpu",
  "arboard",

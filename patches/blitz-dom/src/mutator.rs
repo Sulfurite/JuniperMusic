@@ -271,6 +271,12 @@ impl DocumentMutator<'_> {
 
         element.attrs.set(name.clone(), value);
 
+        // Modified by JuniperMusic: focusability was only worked out when the element was
+        // created, before Dioxus sets its attributes, so a `tabindex` never made it focusable.
+        if name.local == local_name!("tabindex") || name.local == local_name!("disabled") {
+            element.flush_is_focussable();
+        }
+
         let tag = &element.name.local;
         let attr = &name.local;
 
@@ -338,6 +344,11 @@ impl DocumentMutator<'_> {
 
         if name.local == local_name!("id") {
             element.id = None;
+        }
+
+        // Modified by JuniperMusic: see `set_attribute`.
+        if name.local == local_name!("tabindex") || name.local == local_name!("disabled") {
+            element.flush_is_focussable();
         }
 
         // Update text input value
