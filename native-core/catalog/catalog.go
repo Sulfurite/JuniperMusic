@@ -14,6 +14,7 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 )
 
@@ -108,7 +109,43 @@ func (c *Client) API(ctx context.Context, path string, out any) error {
 	}
 	return nil
 }
+
+var storefrontID = regexp.MustCompile(`^[a-z]{2}$`)
+
+// storefronts remembers each account's storefront: every Resolve asked for it again, one
+// more round trip before a track (or a seek) could start.
+var storefronts = struct {
+	sync.Mutex
+	byUser map[string]storefrontEntry
+}{byUser: map[string]storefrontEntry{}}
+
+type storefrontEntry struct {
+	id    string
+	until time.Time
+}
+
+const storefrontTTL = 30 * time.Minute
+
 func (c *Client) Storefront(ctx context.Context) (string, error) {
+	user := c.Tokens.User
+	if user != "" {
+		storefronts.Lock()
+		entry, ok := storefronts.byUser[user]
+		storefronts.Unlock()
+		if ok && time.Now().Before(entry.until) {
+			return entry.id, nil
+		}
+	}
+	id, err := c.fetchStorefront(ctx)
+	if err == nil && user != "" {
+		storefronts.Lock()
+		storefronts.byUser[user] = storefrontEntry{id, time.Now().Add(storefrontTTL)}
+		storefronts.Unlock()
+	}
+	return id, err
+}
+
+func (c *Client) fetchStorefront(ctx context.Context) (string, error) {
 	var v struct {
 		Data []struct {
 			ID string `json:"id"`
@@ -117,7 +154,7 @@ func (c *Client) Storefront(ctx context.Context) (string, error) {
 	if e := c.API(ctx, "me/storefront", &v); e != nil {
 		return "", e
 	}
-	if len(v.Data) != 1 || !regexp.MustCompile(`^[a-z]{2}$`).MatchString(v.Data[0].ID) {
+	if len(v.Data) != 1 || !storefrontID.MatchString(v.Data[0].ID) {
 		return "", errors.New("invalid storefront")
 	}
 	return v.Data[0].ID, nil
@@ -182,8 +219,16 @@ type variant struct {
 	rate, bits, bandwidth int
 }
 
+// attributePatterns holds one compiled pattern per attribute name; a playlist asked for the
+// same few names on every line, and each call compiled its pattern anew.
+var attributePatterns sync.Map
+
 func Attribute(line, name string) string {
-	m := regexp.MustCompile(`(?:^|[:,])` + regexp.QuoteMeta(name) + `=(?:"([^"]*)"|([^,]*))`).FindStringSubmatch(line)
+	pattern, ok := attributePatterns.Load(name)
+	if !ok {
+		pattern, _ = attributePatterns.LoadOrStore(name, regexp.MustCompile(`(?:^|[:,])`+regexp.QuoteMeta(name)+`=(?:"([^"]*)"|([^,]*))`))
+	}
+	m := pattern.(*regexp.Regexp).FindStringSubmatch(line)
 	if len(m) < 3 {
 		return ""
 	}
@@ -192,6 +237,9 @@ func Attribute(line, name string) string {
 	}
 	return m[2]
 }
+
+var alacGroup = regexp.MustCompile(`audio-alac-(?:stereo-|mono-)?(\d+)-(\d+)`)
+
 func SelectALAC(base, body, quality string) (string, error) {
 	u, e := url.Parse(base)
 	if e != nil {
@@ -221,7 +269,7 @@ func SelectALAC(base, body, quality string) (string, error) {
 			bw, _ = strconv.Atoi(Attribute(line, "BANDWIDTH"))
 		}
 		// Apple variants also encode these values in the stable audio group name.
-		group := regexp.MustCompile(`audio-alac-(?:stereo-|mono-)?(\d+)-(\d+)`).FindStringSubmatch(Attribute(line, "AUDIO"))
+		group := alacGroup.FindStringSubmatch(Attribute(line, "AUDIO"))
 		if len(group) == 3 {
 			if rate == 0 {
 				rate, _ = strconv.Atoi(group[1])

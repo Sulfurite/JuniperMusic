@@ -28,6 +28,8 @@ pub(super) enum MediaCommand {
     Stop,
     /// A position in milliseconds.
     Seek(u64),
+    /// Juniper Music was launched again: the open window came forward instead.
+    Reopened,
 }
 
 #[cfg_attr(not(windows), allow(dead_code))]
@@ -64,6 +66,7 @@ pub(super) fn apply(player: &mut Player, command: MediaCommand) {
                 player.seek_to(position);
             }
         }
+        MediaCommand::Reopened => player.notice(crate::i18n::t("Juniper Music уже открыт")),
     }
 }
 
@@ -85,7 +88,7 @@ impl Debounce {
             MediaCommand::Next => 1,
             MediaCommand::Previous => 2,
             MediaCommand::Stop => 3,
-            MediaCommand::Seek(_) => return true,
+            MediaCommand::Seek(_) | MediaCommand::Reopened => return true,
         };
         let keys = |source| matches!(source, Source::Keyboard | Source::System);
         if let Some((last, previous, time)) = self.last
@@ -312,9 +315,9 @@ mod platform {
                     THUMBBUTTON,
                 },
                 WindowsAndMessaging::{
-                    CreateIconIndirect, DestroyIcon, GetSystemMetrics, HICON, ICONINFO,
-                    RegisterWindowMessageW, SM_CXSMICON, WM_COMMAND, WM_KEYDOWN, WM_KEYUP,
-                    WM_NCDESTROY,
+                    CreateIconIndirect, DestroyIcon, GetSystemMetrics, HICON, ICONINFO, IsIconic,
+                    RegisterWindowMessageW, SM_CXSMICON, SW_RESTORE, SW_SHOW, SetForegroundWindow,
+                    ShowWindow, WM_COMMAND, WM_KEYDOWN, WM_KEYUP, WM_NCDESTROY,
                 },
             },
         },
@@ -327,6 +330,8 @@ mod platform {
     static SENDER: Mutex<Option<UnboundedSender<Message>>> = Mutex::new(None);
     /// The registered `TaskbarButtonCreated` message.
     static BUTTON_CREATED: AtomicU32 = AtomicU32::new(0);
+    /// The message a second launch broadcasts (`crate::instance`).
+    static REOPEN: AtomicU32 = AtomicU32::new(0);
     const SUBCLASS_ID: usize = 0x4a4d_5443;
 
     const PREVIOUS: u32 = 1;
@@ -409,6 +414,8 @@ mod platform {
         // SAFETY: a static NUL-terminated string.
         let created = unsafe { RegisterWindowMessageW(w!("TaskbarButtonCreated")) };
         BUTTON_CREATED.store(created, Ordering::Relaxed);
+        // SAFETY: a static NUL-terminated string.
+        REOPEN.store(unsafe { RegisterWindowMessageW(crate::instance::REOPEN_MESSAGE) }, Ordering::Relaxed);
         let backend = Backend::new(hwnd);
         BACKEND.with(|slot| {
             if let Ok(mut slot) = slot.try_borrow_mut() {
@@ -418,7 +425,7 @@ mod platform {
         // SAFETY: `hwnd` is the live main window of this thread; the procedure removes itself
         // on `WM_NCDESTROY`.
         if !unsafe { SetWindowSubclass(hwnd, Some(procedure), SUBCLASS_ID, 0) }.as_bool() {
-            eprintln!("Juniper: taskbar buttons and media keys unavailable: no window subclass");
+            crate::journal::warn("media", "taskbar buttons and media keys unavailable: no window subclass");
         }
         // The taskbar button may already exist; otherwise `TaskbarButtonCreated` adds them.
         BACKEND.with(|backend| {
@@ -470,6 +477,17 @@ mod platform {
             if message == WM_KEYDOWN && !repeat {
                 send(command, Source::Keyboard);
             }
+            return LRESULT(0);
+        }
+        let reopen = REOPEN.load(Ordering::Relaxed);
+        if reopen != 0 && message == reopen {
+            // SAFETY: `hwnd` is this procedure's live window; the second launch allowed this
+            // process to take the foreground.
+            unsafe {
+                let _ = ShowWindow(hwnd, if IsIconic(hwnd).as_bool() { SW_RESTORE } else { SW_SHOW });
+                let _ = SetForegroundWindow(hwnd);
+            }
+            send(MediaCommand::Reopened, Source::System);
             return LRESULT(0);
         }
         let created = BUTTON_CREATED.load(Ordering::Relaxed);
@@ -726,7 +744,7 @@ mod platform {
     impl Backend {
         fn new(hwnd: HWND) -> Self {
             let controls = Controls::new(hwnd)
-                .inspect_err(|error| eprintln!("Juniper: system media controls unavailable: {error}"))
+                .inspect_err(|error| crate::journal::warn("media", format!("system media controls unavailable: {error}")))
                 .ok();
             // SAFETY: COM is initialised on this thread in `attach`.
             let taskbar = unsafe { CoCreateInstance::<_, ITaskbarList3>(&TaskbarList, None, CLSCTX_INPROC_SERVER) }
@@ -734,7 +752,7 @@ mod platform {
                     // SAFETY: initialises the object just created.
                     unsafe { taskbar.HrInit() }.map(|()| taskbar)
                 })
-                .inspect_err(|error| eprintln!("Juniper: taskbar buttons unavailable: {error}"))
+                .inspect_err(|error| crate::journal::warn("media", format!("taskbar buttons unavailable: {error}")))
                 .ok();
             Self {
                 hwnd,
@@ -803,7 +821,7 @@ mod platform {
                 if let Some(controls) = &self.controls
                     && let Err(error) = controls.show(&now, self.shown.as_ref())
                 {
-                    eprintln!("Juniper: system media update failed: {error}");
+                    crate::journal::warn("media", format!("system media update failed: {error}"));
                 }
                 let buttons = self.shown.as_ref().is_none_or(|shown| {
                     (shown.status == Status::Playing, shown.can_previous, shown.can_toggle, shown.can_next)

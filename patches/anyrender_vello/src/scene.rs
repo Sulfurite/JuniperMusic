@@ -10,6 +10,7 @@ use backdrop_filter::BackdropFilter;
 
 use crate::custom_paint_source::{CustomPaintCtx, RegisteredPaintSource};
 use crate::glass::Splitter;
+use crate::image_cache::Uploads;
 
 pub struct VelloScenePainter<'r, 's> {
     pub(crate) renderer: Option<&'r mut VelloRenderer>,
@@ -17,6 +18,8 @@ pub struct VelloScenePainter<'r, 's> {
     pub(crate) inner: &'s mut vello::Scene,
     /// Cuts the scene at `backdrop-filter` elements; `None` paints them without a backdrop.
     pub(crate) splitter: Option<&'r mut Splitter>,
+    /// Keeps pictures on the GPU between frames; `None` lets Vello upload them each frame.
+    pub(crate) uploads: Option<Uploads<'r>>,
 }
 
 impl VelloScenePainter<'_, '_> {
@@ -26,6 +29,7 @@ impl VelloScenePainter<'_, '_> {
             custom_paint_sources: None,
             inner: scene,
             splitter: None,
+            uploads: None,
         }
     }
 
@@ -136,7 +140,12 @@ impl PaintScene for VelloScenePainter<'_, '_> {
         let brush_ref: BrushRef<'_> = match paint {
             Paint::Solid(color) => BrushRef::Solid(color),
             Paint::Gradient(gradient) => BrushRef::Gradient(gradient),
-            Paint::Image(image) => BrushRef::Image(image),
+            Paint::Image(image) => {
+                if let (Some(renderer), Some(uploads)) = (&mut self.renderer, &mut self.uploads) {
+                    uploads.keep(renderer, image.image);
+                }
+                BrushRef::Image(image)
+            }
             Paint::Custom(custom_paint) => {
                 let Some(custom_paint) = custom_paint.downcast_ref::<CustomPaint>() else {
                     return;

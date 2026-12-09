@@ -251,6 +251,29 @@ fn GeneralSettings() -> Element {
             Switch { label: t("Поверх других окон"), hint: t("Мини-плеер не прячется за другими окнами."),
                 checked: player.settings.mini_on_top, change: move |checked| ui.settings(|s| s.mini_on_top = checked) }
         }
+        Group { title: t("Сообщить о проблеме"),
+            SettingRow { label: t("Отчёт для разработчика"),
+                hint: t("Журнал работы и сведения о системе одним архивом на рабочем столе. Паролей и токенов в нём нет."),
+                button { class: "button",
+                    onclick: move |_| {
+                        spawn(async move {
+                            let saved = tokio::task::spawn_blocking(crate::journal::save_report).await;
+                            match saved {
+                                Ok(Ok(path)) => {
+                                    reveal_file(&path);
+                                    ui.update(|p| p.notice(t("Отчёт сохранён — отправьте этот файл разработчику.")));
+                                }
+                                _ => ui.update(|p| p.notice(t("Не удалось сохранить отчёт."))),
+                            }
+                        });
+                    },
+                    {t("Сохранить отчёт")}
+                }
+            }
+            SettingRow { label: t("Журнал работы"), hint: t("Папка, куда приложение пишет журнал."),
+                button { class: "button", onclick: move |_| reveal_folder(&crate::journal::folder()), {t("Открыть папку")} }
+            }
+        }
         Group { title: t("Сочетания клавиш"),
             for (action, key) in [(t("Воспроизведение / пауза"), t("Пробел")), (t("Предыдущий / следующий"), "Ctrl + ← / →"), (t("Громкость"), "Ctrl + ↑ / ↓"), (t("Назад / вперёд"), "Mouse 4 / 5"), (t("Поиск"), "Ctrl + K / F"), (t("Настройки"), "Ctrl + ,"), (t("Во весь экран"), "Ctrl + Shift + F")] {
                 SettingRow { key: "{action}", label: action, kbd { "{key}" } }
@@ -401,7 +424,7 @@ pub(super) fn LyricStageOptions() -> Element {
                 }),
                 options: [
                     DropdownOption::new("left", t("Слева")),
-                    DropdownOption::new("poster", t("Постер во всю высоту")),
+                    DropdownOption::new("poster", t("Постер")),
                     DropdownOption::new("hidden", t("Скрыта")),
                 ].into(),
             }
@@ -420,7 +443,7 @@ pub(super) fn LyricStageOptions() -> Element {
                 }),
                 options: [
                     DropdownOption::new("buttons", t("Кнопки")),
-                    DropdownOption::new("progress", t("Полоса прогресса")),
+                    DropdownOption::new("progress", t("Прогресс")),
                     DropdownOption::new("hidden", t("Ничего")),
                 ].into(),
             }
@@ -1227,4 +1250,20 @@ mod tests {
             assert!(select.x + select.width <= detail.x + detail.width + 0.5, "{select:?} in {detail:?}");
         }
     }
+}
+
+/// Shows `path` selected in Explorer.
+fn reveal_file(path: &std::path::Path) {
+    #[cfg(windows)]
+    let _ = std::process::Command::new("explorer").arg(format!("/select,{}", path.display())).spawn();
+    #[cfg(not(windows))]
+    reveal_folder(path.parent().unwrap_or(path));
+}
+
+fn reveal_folder(folder: &std::path::Path) {
+    let _ = std::fs::create_dir_all(folder);
+    #[cfg(windows)]
+    let _ = std::process::Command::new("explorer").arg(folder).spawn();
+    #[cfg(not(windows))]
+    let _ = std::process::Command::new("xdg-open").arg(folder).spawn();
 }

@@ -85,7 +85,7 @@ pub(super) fn packages() -> &'static [&'static Plugin] {
             .filter_map(|bundle| match load(bundle) {
                 Ok(plugin) => Some(&*Box::leak(Box::new(plugin))),
                 Err(reason) => {
-                    eprintln!("bundled package: {reason}");
+                    crate::journal::error("packages", format!("bundled package: {reason}"));
                     None
                 }
             })

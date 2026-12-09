@@ -2,6 +2,8 @@ package player
 
 import (
 	"context"
+	"errors"
+	"fmt"
 	"github.com/InkCitrus/apple-music-native-core/catalog"
 	"sync"
 	"testing"
@@ -67,6 +69,94 @@ func TestRejectNonfiniteVolume(t *testing.T) {
 	for _, v := range []float64{-1, 101} {
 		if p.Volume(v) == nil {
 			t.Fatal("invalid volume accepted")
+		}
+	}
+}
+
+type countingResolver struct {
+	mu    sync.Mutex
+	calls int
+}
+
+func (r *countingResolver) Resolve(ctx context.Context, id, q string) (catalog.Plan, error) {
+	r.mu.Lock()
+	r.calls++
+	r.mu.Unlock()
+	return catalog.Plan{TrackID: id, DurationMs: 180000, MediaURL: "https://example.invalid/" + id}, nil
+}
+
+// Seeking and replaying a track reuse its resolved plan instead of four catalog round trips;
+// a failed plan is forgotten, and plans of other tracks or qualities are not mixed up.
+func TestResolvedPlansAreReused(t *testing.T) {
+	r := &countingResolver{}
+	p := New(Config{Resolver: r})
+	ctx := context.Background()
+	for i := 0; i < 3; i++ {
+		if _, err := p.resolve(ctx, r, "123", "hires"); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if r.calls != 1 {
+		t.Fatalf("resolved %d times", r.calls)
+	}
+	p.resolve(ctx, r, "123", "lossless")
+	p.resolve(ctx, r, "456", "hires")
+	if r.calls != 3 {
+		t.Fatalf("other quality or track reused a plan: %d calls", r.calls)
+	}
+	p.forgetPlan(r, "123", "hires")
+	p.resolve(ctx, r, "123", "hires")
+	if r.calls != 4 {
+		t.Fatalf("a forgotten plan was reused: %d calls", r.calls)
+	}
+	for i := 0; i < maxPlans*2; i++ {
+		p.resolve(ctx, r, fmt.Sprint(1000+i), "hires")
+	}
+	if len(p.plans) > maxPlans {
+		t.Fatalf("%d plans kept", len(p.plans))
+	}
+}
+
+func TestAheadLastsTheRestOfTheTrack(t *testing.T) {
+	if got := aheadFor(0); got != minAhead {
+		t.Fatal(got)
+	}
+	if got := aheadFor(3 * time.Minute); got != 3*time.Minute+30*time.Second {
+		t.Fatal(got)
+	}
+	if got := aheadFor(time.Hour); got != maxAhead {
+		t.Fatal(got)
+	}
+}
+
+type fakeKeys struct{ closed, aborted bool }
+
+func (k *fakeKeys) Close()                       { k.closed = true }
+func (k *fakeKeys) Abort()                       { k.aborted = true }
+func (k *fakeKeys) OpenKey(string, string) error { return nil }
+func (k *fakeKeys) Decrypt([]byte) error         { return nil }
+
+// An error the helper had no part in (the output, the catalog) keeps it running, so the next
+// track starts without its 10-40 s startup; a decoding failure still restarts it.
+func TestHelperOutlivesErrorsItDidNotCause(t *testing.T) {
+	for _, suspect := range []bool{false, true} {
+		keys := &fakeKeys{}
+		p := New(Config{Resolver: &countingResolver{}})
+		p.keys = keys
+		ctx, cancel := context.WithCancel(context.Background())
+		j := &job{ctx: ctx, cancel: cancel, done: make(chan struct{}), keysSuspect: suspect}
+		p.job = j
+		p.finishJob(j, errors.New("audio output unavailable"))
+		cancel()
+		if keys.closed != suspect || (p.keys == nil) != suspect {
+			t.Fatalf("suspect=%v: closed=%v", suspect, keys.closed)
+		}
+		if s := p.State(); s.Status != "error" {
+			t.Fatal(s)
+		}
+		// The next track may be prepared after an error.
+		if err := p.Prepare(context.Background(), "", "hires"); err != nil {
+			t.Fatal(err)
 		}
 	}
 }

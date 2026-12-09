@@ -72,6 +72,7 @@ impl BlitzDomPainter<'_> {
     pub fn paint_scene(&self, scene: &mut impl PaintScene) {
         // Simply render the document (the root element (note that this is not the same as the root node)))
         scene.reset();
+        release_image_blobs();
         let viewport_scroll = self.dom.as_ref().viewport_scroll();
 
         let root_element = self.dom.as_ref().root_element();
@@ -219,6 +220,16 @@ impl BlitzDomPainter<'_> {
         let scaled_y = box_position.y * self.scale;
         let scaled_content_height = content_size.height.max(size.height) as f64 * self.scale;
         if scaled_y > self.height as f64 || scaled_y + scaled_content_height < 0.0 {
+            return;
+        }
+        // Nor what a horizontal shelf has scrolled past the window's sides. Only without
+        // transforms on the way, which could carry the box back into view.
+        let scaled_x = box_position.x * self.scale;
+        let scaled_content_width = content_size.width.max(size.width) as f64 * self.scale;
+        if parent == Affine::IDENTITY
+            && styles.get_box().transform.0.is_empty()
+            && (scaled_x > self.width as f64 || scaled_x + scaled_content_width < 0.0)
+        {
             return;
         }
 
@@ -407,11 +418,43 @@ fn to_image_quality(image_rendering: ImageRendering) -> peniko::ImageQuality {
     }
 }
 
-/// Ensure that the `resized_image` field has a correctly sized image
+// One blob per decoded picture, so the picture keeps its id from frame to frame: a renderer
+// keys its GPU copy by that id, and a new id each frame (a new `Blob` per paint) made Vello
+// upload every picture again on every frame, and never reuse a texture it had made.
+thread_local! {
+    static BLOBS: std::cell::RefCell<std::collections::HashMap<usize, (std::sync::Arc<Vec<u8>>, peniko::Blob<u8>)>> =
+        std::cell::RefCell::new(std::collections::HashMap::new());
+}
+
+/// The blob of a decoded picture, the same for every paint of it.
+fn image_blob(data: &std::sync::Arc<Vec<u8>>) -> peniko::Blob<u8> {
+    BLOBS.with_borrow_mut(|blobs| {
+        let key = std::sync::Arc::as_ptr(data) as usize;
+        match blobs.get(&key) {
+            Some((kept, blob)) if std::sync::Arc::ptr_eq(kept, data) => blob.clone(),
+            _ => {
+                let blob = peniko::Blob::new(data.clone() as std::sync::Arc<dyn AsRef<[u8]> + Send + Sync>);
+                blobs.insert(key, (data.clone(), blob.clone()));
+                blob
+            }
+        }
+    })
+}
+
+/// Drops the blobs of pictures no node holds any more: the cache's own entry keeps two
+/// references (its copy and the blob's), and a renderer's copy of the blob a third.
+pub(crate) fn release_image_blobs() {
+    BLOBS.with_borrow_mut(|blobs| blobs.retain(|_, (data, _)| std::sync::Arc::strong_count(data) > 2));
+}
+
+pub(crate) fn image_blob_count() -> usize {
+    BLOBS.with_borrow(|blobs| blobs.len())
+}
+
 fn to_peniko_image(image: &RasterImageData, quality: peniko::ImageQuality) -> peniko::ImageBrush {
     peniko::ImageBrush {
         image: ImageData {
-            data: peniko::Blob::new(image.data.clone()),
+            data: image_blob(&image.data),
             format: peniko::ImageFormat::Rgba8,
             width: image.width,
             height: image.height,

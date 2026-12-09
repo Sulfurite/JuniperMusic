@@ -49,7 +49,7 @@ fn checked_gpu<T>(device: &wgpu::Device, paint: impl FnOnce() -> T) -> Option<T>
         pollster::block_on(device.pop_error_scope()),
     ];
     if let Some(error) = errors.into_iter().flatten().next() {
-        eprintln!("Juniper Lyrics GPU: {error}");
+        crate::journal::error("lyrics", format!("GPU error: {error}"));
         return None;
     }
     Some(result)
@@ -102,6 +102,15 @@ struct Entry {
     line: Option<usize>,
 }
 
+/// How far back the playback clock may step without counting as a seek.
+const CLOCK_JITTER_MS: u64 = 60;
+
+/// Whether the clock moved from `last` to `position` in `elapsed` ms by a seek rather than
+/// by playing: backwards past the jitter of a fresh core report, or further than time allows.
+fn is_seek(last: u64, position: u64, elapsed: u64) -> bool {
+    position + CLOCK_JITTER_MS < last || position.abs_diff(last) > elapsed + 225
+}
+
 impl Entry {
     fn collect(
         lines: &[Line],
@@ -123,6 +132,8 @@ impl Entry {
             let next = lines
                 .get(index + 1)
                 .map_or(duration.max(line.time), |line| line.time);
+            // The row lasts until its last word, lead or background, is sung: a line whose own
+            // end comes before its last word's showed that word sung while it was still sung.
             let vocal_end = line
                 .background
                 .iter()
@@ -132,6 +143,7 @@ impl Entry {
                         .into_iter()
                         .chain(group.words.iter().filter_map(|word| word.end))
                 })
+                .chain(line.words.iter().filter_map(|word| word.end))
                 .max()
                 .unwrap_or_default();
             let end = line.end.unwrap_or(next).max(vocal_end).max(line.time);
@@ -322,9 +334,10 @@ pub(super) fn TimedLines(
                 if *manual_scroll.peek() != held {
                     manual_scroll.set(held);
                 }
-                let reset = last_position.is_none_or(|last: u64| {
-                    position < last || position.abs_diff(last) > elapsed.as_millis() as u64 + 225
-                });
+                // A seek resets the springs. The clock is the core's position plus the time since
+                // it reported, so a fresh report can sit a few milliseconds behind the estimate:
+                // that is not a seek, and resetting on it made every word pop.
+                let reset = last_position.is_none_or(|last: u64| is_seek(last, position, elapsed.as_millis() as u64));
                 let early =
                     u64::from(options.early_scroll && options.spicy && options.animate && playing)
                         * 250;
@@ -675,7 +688,13 @@ fn vocal(
                     };
                     vocal.segments.push(Segment {
                         range: from..to,
-                        cue: cue.split(letter, count, simple),
+                        // Bloom lights letters by the clock alone: Spicy's emphasis cut (letters
+                        // done 250 ms before the word) only made a held word look sung early.
+                        cue: if options.renderer == LyricsRenderer::Bloom {
+                            cue.slot(letter, count)
+                        } else {
+                            cue.split(letter, count, simple)
+                        },
                         group,
                     });
                     from = to;
@@ -864,6 +883,41 @@ mod tests {
                 singing: None
             }
         );
+    }
+
+    #[test]
+    fn clock_jitter_is_not_a_seek() {
+        assert!(!is_seek(10_000, 9_998, 16), "a report 2 ms behind the estimate");
+        assert!(!is_seek(10_000, 10_016, 16));
+        assert!(is_seek(10_000, 9_000, 16), "a seek back");
+        assert!(is_seek(10_000, 20_000, 16), "a seek forward");
+    }
+
+    /// A line whose own end comes before its last word's lasts until that word is sung.
+    #[test]
+    fn a_row_lasts_until_its_last_word_is_sung() {
+        let mut sloppy = line(1000, Some(3000));
+        sloppy.words.push(crate::lyrics::Word {
+            time: 2000,
+            end: Some(3600),
+            text: "end".into(),
+            romanized: None,
+            part_of_word: false,
+            romanized_part_of_word: false,
+        });
+        let entries = Entry::collect(&[sloppy], 10_000, false, false);
+        assert_eq!(entries[0].end, 3600);
+    }
+
+    /// Bloom's letters share the whole word's time: a held word is not lit before it ends.
+    #[test]
+    fn bloom_letters_last_as_long_as_their_word() {
+        let word = Cue { start: 1000, end: 3000, letter: None };
+        assert_eq!(word.slot(0, 4).start, 1000);
+        assert_eq!(word.slot(3, 4).end, 3000);
+        assert_eq!(word.slot(1, 4).end, word.slot(2, 4).start);
+        // Spring keeps Spicy's emphasis timing.
+        assert_eq!(word.split(3, 4, false).end, 2750);
     }
 
     #[test]

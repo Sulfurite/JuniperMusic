@@ -301,6 +301,7 @@ pub struct Core {
     pub rpc: Rpc,
     pub paths: ResolvedPaths,
     pub session_guard: Option<std::fs::File>,
+    exit_logged: bool,
 }
 
 pub struct ResolvedPaths {
@@ -396,11 +397,33 @@ impl Core {
             .args(["--app-name", APP_NAME, "--language", "en", "serve"])
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
-            .stderr(Stdio::null())
+            // The core's own errors and Go panics: into Juniper's log.
+            .stderr(Stdio::piped())
             .kill_on_drop(true);
         #[cfg(windows)]
         cmd.creation_flags(0x0800_0000); // CREATE_NO_WINDOW
-        let mut child = cmd.spawn().map_err(|_| CoreError::Pipe)?;
+        let mut child = cmd.spawn().map_err(|error| {
+            crate::journal::error("core", format!("could not start {}: {error}", paths.exe.display()));
+            CoreError::Pipe
+        })?;
+        crate::journal::info("core", format!("started {} (pid {})", paths.exe.display(), child.id().unwrap_or(0)));
+        if let Some(stderr) = child.stderr.take() {
+            tokio::spawn(async move {
+                let mut lines = BufReader::new(stderr).lines();
+                let mut kept = 0;
+                while let Ok(Some(line)) = lines.next_line().await {
+                    if line.trim().is_empty() {
+                        continue;
+                    }
+                    kept += 1;
+                    if kept <= crate::journal::MAX_CORE_LINES {
+                        crate::journal::warn("core", line);
+                    } else if kept == crate::journal::MAX_CORE_LINES + 1 {
+                        crate::journal::warn("core", "more output left out");
+                    }
+                }
+            });
+        }
         let writer = child.stdin.take().ok_or(CoreError::Pipe)?;
         let stdout = child.stdout.take().ok_or(CoreError::Pipe)?;
         let rpc = Rpc(Arc::new(Transport {
@@ -425,11 +448,22 @@ impl Core {
             rpc,
             paths,
             session_guard: None,
+            exit_logged: false,
         })
     }
 
     pub fn disconnected(&mut self) -> bool {
-        self.rpc.0.closed() || !matches!(self.child.try_wait(), Ok(None))
+        match self.child.try_wait() {
+            Ok(None) => self.rpc.0.closed(),
+            Ok(Some(status)) => {
+                if !self.exit_logged {
+                    self.exit_logged = true;
+                    crate::journal::error("core", format!("the Native Core exited: {status}"));
+                }
+                true
+            }
+            Err(_) => true,
+        }
     }
 
     pub async fn shutdown(mut self) {

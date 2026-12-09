@@ -428,6 +428,44 @@ mod whole_app {
         })
     }
 
+    /// The album's Shuffle and Play keep their gap, the sky on or off. (Taffy dropped the row's
+    /// gaps when the links were pushed right with an auto margin.)
+    #[test]
+    fn album_shuffle_and_play_keep_apart() {
+        let runtime = runtime();
+        let _runtime = runtime.enter();
+        let (mut doc, ui) = open(1100, 760);
+        go(&mut doc, ui, Route::Collection("albums"));
+        for stars in [false, true] {
+            doc.update(|| ui.settings(|s| s.extensions.cosmic_sky = stars));
+            let shuffle = doc.rect(".album-actions .album-shuffle").expect("shuffle");
+            let play = doc.rect(".album-actions .collection-play").expect("play");
+            let gap = play.x - (shuffle.x + shuffle.width);
+            assert!(gap >= 8.0 - 0.5, "stars {stars}: {gap} between {shuffle:?} and {play:?}");
+        }
+    }
+
+    /// Back a few seconds into a song starts it again; pressed again at its start, it goes
+    /// to the song before.
+    #[test]
+    fn back_restarts_the_song_then_goes_to_the_one_before() {
+        let mut player = app_player();
+        let current = player.settings.queue.current.clone().unwrap();
+        let first = track(100, "Раньше");
+        player.settings.queue.start(first.clone());
+        player.settings.queue.start(current.clone());
+        player.state.status = Playback::Playing;
+        player.state.track_id = current.id.clone();
+        player.state.duration = 200_000;
+        player.state.position = 42_000;
+        player.previous();
+        assert_eq!(player.settings.queue.current.as_ref().map(|t| t.id.clone()), Some(current.id.clone()), "the same song");
+        assert!(player.state.position < 1_000, "from its start: {}", player.state.position);
+        player.state.position = 1_000;
+        player.previous();
+        assert_eq!(player.settings.queue.current.as_ref().map(|t| t.id.clone()), Some(first.id), "the song before");
+    }
+
     fn collection_item(n: u32, kind: &str) -> Collection {
         collection(&format!("{kind}{n}"), kind, &format!("{kind} № {n} · アルバム"))
     }
@@ -533,6 +571,71 @@ mod whole_app {
             })
         });
         feed(doc, ui);
+    }
+
+    /// Pictures leave memory with their page: going round pages full of covers three times,
+    /// painting each, holds no more decoded pictures, and the painter keeps no more picture ids,
+    /// than the page in front shows; one cover shown in many places is decoded once. (A 4.5 GB
+    /// process scrolled at two frames a second when every picture got a new id, and so a new
+    /// GPU upload, on every frame.)
+    #[test]
+    fn pictures_leave_memory_with_their_page() {
+        const ART: &str = "https://is1-ssl.mzstatic.com/image/thumb/Music/v4/a/b/c/{w}x{h}bb.jpg";
+        let covers = |kind: &str, count: u32| (1..=count).map(|n| {
+            let mut item = collection_item(n, kind);
+            // A few distinct covers, each shown many times, like an artist's discography.
+            item.art = Some(ART.replace("a/b/c", &format!("a/b/{}", n % 5)));
+            item
+        }).collect::<Vec<_>>();
+        let songs = (1..=120).map(|n| {
+            let mut song = track(n, &format!("Песня {n}"));
+            song.art = Some(ART.replace("a/b/c", &format!("a/b/{}", n % 5)));
+            song
+        }).collect::<Vec<_>>();
+        let big = Arc::new(Page {
+            groups: vec![
+                Group { title: "Альбомы".into(), tracks: Vec::new(), collections: covers("albums", 60) },
+                Group { title: "Плейлисты".into(), tracks: Vec::new(), collections: covers("playlists", 40) },
+                Group { title: "Песни".into(), tracks: songs, collections: Vec::new() },
+                Group { title: "Артисты".into(), tracks: Vec::new(), collections: covers("artists", 40) },
+            ],
+            ..(*page(None)).clone()
+        });
+        let routes = [
+            Route::View(View::ForYou),
+            Route::View(View::Browse),
+            Route::Collection("albums"),
+            Route::View(View::ArtistSection(ArtistSection::Albums)),
+            Route::View(View::ArtistSection(ArtistSection::TopSongs)),
+        ];
+        let runtime = runtime();
+        let _runtime = runtime.enter();
+        let (mut doc, ui) = open(1428, 874);
+        let mut first = Vec::new();
+        for round in 0..3 {
+            for (index, route) in routes.into_iter().enumerate() {
+                go(&mut doc, ui, route);
+                doc.update(|| ui.update(|player| {
+                    let request = player.request;
+                    player.receive(Event::Page(request, Ok(big.clone())));
+                }));
+                doc.settle();
+                doc.pixels();
+                let (elements, pictures, bytes) = doc.picture_memory();
+                let kept = blitz_paint::kept_image_blobs();
+                if round == 0 {
+                    eprintln!("{route:?}: {elements} images, {pictures} pictures, {} KB, {kept} ids", bytes / 1024);
+                    first.push((pictures, bytes));
+                } else {
+                    let (was_pictures, was_bytes) = first[index];
+                    assert!(pictures <= was_pictures && bytes <= was_bytes,
+                        "round {round}, {route:?}: {pictures} pictures / {bytes} B, first {was_pictures} / {was_bytes}");
+                }
+                assert!(kept <= pictures.max(1) * 2, "{route:?}: the painter keeps {kept} ids for {pictures} pictures");
+            }
+        }
+        let shown: usize = first.iter().map(|(pictures, _)| pictures).sum();
+        assert!(shown > 0, "the pages showed no covers, so nothing was measured");
     }
 
     /// Screenshots of every page and of the home page in every palette, painted on the CPU:
@@ -1101,6 +1204,7 @@ mod whole_app {
             let mut artist = collection("artists1", "artists", "Dora");
             artist.url = Some("https://music.apple.com/us/artist/dora/1".into());
             artist.art = Some(ART.into());
+            artist.wide_art = true;
             let mut latest = collection("latest", "albums", "Риски - Single");
             latest.art = Some(ART.into());
             latest.track_count = Some(1);
@@ -1134,6 +1238,21 @@ mod whole_app {
                 }));
                 p.page = Some(Ok(artist_page(full)));
             }));
+        }
+
+        #[test]
+        #[ignore = "writes PNG screenshots for visual review"]
+        fn square_artist_snapshot() {
+            let runtime = runtime();
+            let _runtime = runtime.enter();
+            let (mut doc, ui) = open(1344, 800);
+            show(&mut doc, ui, true);
+            doc.update(|| ui.update(|p| {
+                let mut page = (*artist_page(true)).clone();
+                if let Some(artist) = page.collection.as_mut() { artist.wide_art = false; }
+                p.page = Some(Ok(Arc::new(page)));
+            }));
+            doc.screenshot("artist-square");
         }
 
         #[test]
@@ -1341,6 +1460,7 @@ mod whole_app {
     mod lyrics_stage {
         include!("lyrics_stage_tests.rs");
     }
+
 
     /// Settings → Extensions, the catalogue of extensions and themes (`marketplace.rs`): its
     /// tabs, search, sorting, buttons and settings dialog in the whole app, and the generator of

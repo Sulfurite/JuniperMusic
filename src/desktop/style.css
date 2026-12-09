@@ -267,20 +267,24 @@ button.release-date-link:hover { text-decoration: underline; }
 .now-subtitle > .release-date { height: 14px; line-height: 14px; }
 :is(.now-heading, .now-subtitle) > .release-date > :not(.release-date-badge, .release-date-explicit) { height: 100%; }
 :is(.now-heading, .now-subtitle) .release-date-separator { margin: 0 5px; }
-/* The "pill" is a tab hanging from the card's bottom edge: centred, as wide as its content,
-   in the card's own colour and rim, square on top where it joins the card. The full-width
-   row around it lets clicks through. */
+/* The "pill" is a small capsule that comes out under the card while the pointer is on the card
+   (or the keyboard is in it): a tab always hanging over the page looked stuck on. Its slot's
+   top padding bridges the gap from the card, so the pointer can reach the date's links. */
 .release-date-pill-slot {
     position: absolute; z-index: 3; left: 0; right: 0; top: 100%;
     display: flex; justify-content: center; pointer-events: none;
+    opacity: 0; transform: translateY(-4px);
+    transition: opacity .16s ease .12s, transform .16s ease .12s;
 }
+.now:is(:hover, :focus-within) > .release-date-pill-slot { opacity: 1; transform: none; transition-delay: 0s; }
+.release-date-pill-reach { display: flex; max-width: calc(100% - 2 * var(--now-radius)); padding-top: 5px; pointer-events: none; }
+.now:is(:hover, :focus-within) .release-date-pill-reach { pointer-events: auto; }
 .release-date-pill {
-    pointer-events: auto; box-sizing: border-box; width: max-content; max-width: calc(100% - 2 * var(--now-radius));
-    height: 20px; margin: 0; padding: 0 11px 1px; overflow: hidden;
-    border: 1px solid var(--now-rim, var(--border)); border-top: 0;
-    border-radius: 0 0 var(--now-radius, 8px) var(--now-radius, 8px);
+    box-sizing: border-box; width: max-content; max-width: 100%;
+    height: 22px; margin: 0; padding: 0 11px 1px; overflow: hidden;
+    border: 1px solid var(--now-rim, var(--border)); border-radius: 999px;
     background: var(--now-tab, var(--raised)); color: var(--muted);
-    box-shadow: 0 4px 10px #00000029; line-height: 15px;
+    box-shadow: 0 6px 16px #00000038; line-height: 15px;
 }
 .release-date-pill .release-date-link:not([data-anniversary="true"]) { color: var(--text); }
 .release-date-pill:hover { color: var(--text); }
@@ -294,7 +298,7 @@ button.release-date-link:hover { text-decoration: underline; }
     border-radius: 8px; background: color-mix(in srgb, var(--bg) 70%, transparent);
     border: 1px solid color-mix(in srgb, var(--text) 10%, transparent);
 }
-.release-date-preview .release-date-pill { position: relative; border-top: 1px solid var(--border); border-radius: 999px; }
+.release-date-preview .release-date-pill { position: relative; border-color: var(--border); }
 .release-date-tabs { display: flex; gap: 8px; padding-bottom: 8px; border-bottom: 1px solid var(--border); }
 .release-date-tab {
     flex: 1 1 0; min-width: 0; padding: 6px 12px; border-radius: 8px; text-align: center;
@@ -653,7 +657,8 @@ time { font-variant-numeric: tabular-nums; }
 }
 .album-actions .collection-play { min-height: 35px; padding-inline: 13px; border-color: transparent; }
 .album-actions .icon-button:hover:not([disabled]) { background: var(--raised); }
-.collection-links { display: flex; align-items: center; gap: 8px; margin-inline-start: auto; }
+/* Pushed right by growing, not by an auto margin: Taffy drops the row's gaps with one. */
+.collection-links { display: flex; align-items: center; justify-content: flex-end; gap: 8px; flex: 1 0 auto; }
 .album-footer { color: var(--muted); font-size: var(--type-secondary); line-height: 18px; }
 .listen-panel { position: relative; width: var(--listen-panel-width, clamp(253px, 28vw, 354px)); padding: 10px 10px 22px; background: var(--surface); border-inline-start: 1px solid var(--border); }
 .listen-panel h1 { font-size: var(--type-title); line-height: var(--line-title); letter-spacing: var(--track-title); margin-bottom: 8px; }
@@ -733,7 +738,7 @@ time { font-variant-numeric: tabular-nums; }
 .lyrics-stage-now .now-progress .native-slider-thumb { display: none; }
 .lyrics-stage-now .now-times { position: static; inset: auto; opacity: 1; padding: 0; }
 .lyrics-stage-now .now-times time { padding: 0; background: none; color: var(--muted); font-size: 12px; line-height: 15px; }
-.lyrics-window-drag { position: absolute; z-index: 1; inset: 0 0 auto; height: 32px; }
+.lyrics-window-drag { position: absolute; z-index: 1; inset: 0 172px auto 0; height: 32px; }
 .app[data-lyrics-stage="true"] { grid-template-rows: minmax(0, 1fr); }
 .lyrics-stage-cover {
     grid-area: 1 / 1; position: relative; display: grid; place-items: center; min-width: 0; min-height: 0;

@@ -3207,6 +3207,7 @@ dependencies = [
  "dioxus",
  "dioxus-history",
  "image",
+ "log",
  "parley",
  "pollster 0.4.0",
  "quick-xml 0.41.0",

@@ -746,8 +746,13 @@ fn ArtistHero(item: Collection, tracks: Vec<Track>) -> Element {
     let favorite_target = FavoriteTarget::Collection(Box::new(item.clone()));
     let favorite = player.favorite_control(&favorite_target);
     let menu_favorite = favorite_target.clone();
+    // A square photo stretched across the page showed a blown-up strip of it: such an
+    // artist gets a round portrait over the name instead.
+    let square = !item.wide_art && !(player.settings.motion_artwork && item.motion_wide.is_some());
     let art_class = if item.wide_art {
         "artist-portrait wide"
+    } else if square {
+        "artist-portrait square"
     } else {
         "artist-portrait"
     };
@@ -775,7 +780,7 @@ fn ArtistHero(item: Collection, tracks: Vec<Track>) -> Element {
     ];
     let links = catalog || menu_link.is_some();
     rsx! {
-        header { class: "artist-hero",
+        header { class: "artist-hero", "data-portrait": if square { "square" } else { "wide" },
             Cover { art: item.portrait_art.clone().or_else(|| item.art.clone()), motion, pixels: 1600, class: art_class, eager: true }
             div { class: "artist-side-actions",
                 if let Some(url) = share {
@@ -1088,6 +1093,7 @@ mod artist_layout {
     thread_local! {
         static WIDTH: Cell<u32> = const { Cell::new(1280) };
         static LOGO: Cell<bool> = const { Cell::new(false) };
+        static SQUARE: Cell<bool> = const { Cell::new(false) };
     }
 
     fn collection(id: &str, kind: &str, name: &str) -> Collection {
@@ -1135,6 +1141,7 @@ mod artist_layout {
         controls::use_overlay();
         let width = WIDTH.get();
         let mut artist = collection("1", "artists", "Земфира");
+        artist.wide_art = !SQUARE.get();
         if LOGO.get() {
             artist.name_logo = Some("https://is1-ssl.mzstatic.com/l/1200x480bb.png".into());
         }
@@ -1213,6 +1220,26 @@ mod artist_layout {
     /// centred at its foot, share and "…" in its top-right corner; below, the latest release on
     /// the left and two columns of three top songs on the right (under the release when
     /// narrow); then the shelves.
+    /// A square photo: a round portrait centred over the name, and the header ends above the
+    /// release and the songs, with nothing of it running on under them.
+    #[test]
+    fn a_square_photo_is_a_round_portrait_over_the_name() {
+        SQUARE.set(true);
+        WIDTH.set(1280);
+        let doc = Headless::new(app, 1280, 800);
+        SQUARE.set(false);
+        let hero = rect(&doc, ".artist-hero[data-portrait=\"square\"]");
+        let portrait = rect(&doc, ".artist-portrait.square");
+        let name = rect(&doc, ".artist-hero h1");
+        assert!((portrait.width - portrait.height).abs() < 0.5 && portrait.width >= 150.0 && portrait.width <= 220.0, "{portrait:?}");
+        assert!((centre(&portrait) - 640.0).abs() < 1.5, "{portrait:?}");
+        assert!(bottom(&portrait) <= name.y, "{portrait:?} over {name:?}");
+        assert!(portrait.y >= hero.y && bottom(&portrait) <= bottom(&hero), "{portrait:?} in {hero:?}");
+        let highlights = rect(&doc, ".artist-highlights");
+        assert!(highlights.y >= bottom(&hero) - 0.5, "{highlights:?} below {hero:?}");
+        assert!(doc.pseudo_rects(".artist-hero")[1].is_none(), "no fade runs on under the songs");
+    }
+
     #[test]
     fn artist_page_follows_apple_music() {
         for width in [1280_u32, 800, 1700] {

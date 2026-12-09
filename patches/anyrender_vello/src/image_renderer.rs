@@ -78,6 +78,7 @@ impl ImageRenderer for VelloImageRenderer {
             renderer: Some(&mut self.vello_renderer),
             custom_paint_sources: Some(&mut FxHashMap::default()),
             splitter: None,
+            uploads: None,
         });
 
         let size = self.buffer_renderer.size();

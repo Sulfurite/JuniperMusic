@@ -233,6 +233,21 @@ impl Cue {
         }
     }
 
+    /// The `index`-th of `count` equal letter slots of the whole syllable, without the
+    /// emphasis timing (Bloom).
+    pub(super) fn slot(self, index: usize, count: usize) -> Self {
+        let span = u128::from(self.end.saturating_sub(self.start));
+        let at = |slot: usize| {
+            let offset = span * slot as u128 / count.max(1) as u128;
+            self.start.saturating_add(u64::try_from(offset).unwrap_or(u64::MAX))
+        };
+        Self {
+            start: at(index),
+            end: at(index + 1),
+            letter: Some(Letter { index, count, start: self.start, end: self.end, simple: false }),
+        }
+    }
+
     /// The `index`-th of `count` equal letter slots of the emphasized syllable.
     pub(super) fn split(self, index: usize, count: usize, simple: bool) -> Self {
         let word = self.emphasis(simple);

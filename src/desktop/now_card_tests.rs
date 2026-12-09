@@ -87,14 +87,15 @@ fn the_song_card_keeps_its_shape_in_every_palette() {
                         assert!(hit.contains("native-slider"), "{hit} at {x} {case}");
                     }
                 }
+                doc.hover(now.x + now.width / 2.0, now.y + now.height / 2.0);
                 let pill = doc.rect(".release-date-pill").unwrap();
                 let link = doc.rect(".release-date-pill .release-date-link").unwrap();
                 let badge = doc.rect(".release-date-pill .release-date-badge").unwrap();
                 let refresh = doc.rect(".release-date-pill .release-date-refresh").unwrap();
                 assert!(close(pill.x + pill.width / 2.0, now.x + now.width / 2.0), "{pill:?} centred under {now:?} {case}");
-                // Attached: it starts at the card's bottom edge and reaches past the bar's.
-                assert!(close(pill.y, now.y + now.height), "{pill:?} hangs from {now:?} {case}");
-                assert!(pill.y + pill.height > bar.y + bar.height + 8.0 && close(pill.height, 20.0), "{pill:?} {case}");
+                // A capsule a few pixels under the card while it is hovered.
+                assert!(close(pill.y, now.y + now.height + 5.0), "{pill:?} under {now:?} {case}");
+                assert!(close(pill.height, 22.0), "{pill:?} {case}");
                 assert!(pill.width < now.width - 16.0, "{pill:?} inside the corners of {now:?} {case}");
                 // As wide as its content: 11 px padding and a 1 px border either side.
                 assert!(close(link.x - pill.x, 12.0) && close(pill.x + pill.width - refresh.x - refresh.width, 12.0), "{link:?} {refresh:?} {pill:?} {case}");

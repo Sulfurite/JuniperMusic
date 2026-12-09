@@ -1071,6 +1071,14 @@ impl Actor {
                     return;
                 }
                 if state.status == Playback::Error {
+                    if self.state.status != Playback::Error {
+                        crate::journal::warn("playback", format!(
+                            "track {} failed at {} ms: {}",
+                            state.track_id,
+                            state.position,
+                            state.error.as_deref().unwrap_or("no reason given")
+                        ));
+                    }
                     let message = state
                         .error
                         .as_deref()
@@ -1124,6 +1132,7 @@ impl Actor {
     }
 
     async fn handle_control_error(&mut self, error: CoreError) {
+        crate::journal::warn("core", format!("call failed: {error:?}"));
         if error.connection_lost() {
             self.report(Connection::Fault(error));
             self.disconnect().await;
@@ -1144,6 +1153,7 @@ impl Actor {
     }
 
     fn failed(&self, generation: u64, message: &'static str) {
+        crate::journal::warn("playback", message);
         self.events.send(Event::PlayFailed(generation, message));
     }
 

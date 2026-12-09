@@ -696,7 +696,7 @@ pub(super) fn ReleaseDate(placement: Placement) -> Element {
     // The floating pill is centred under the song card by a full-width, click-through row,
     // so it keeps the width of its content.
     if placement == Placement::Pill {
-        rsx! { div { class: "release-date-pill-slot", {body} } }
+        rsx! { div { class: "release-date-pill-slot", div { class: "release-date-pill-reach", {body} } } }
     } else {
         body
     }
@@ -1070,24 +1070,33 @@ mod tests {
             assert_eq!(saved.position, ReleaseDatePosition::Pill, "the old inline default is reset");
 
             let now = doc.rect(".now").unwrap();
+            // Out of the way until the pointer is on the card: then a capsule just under it.
+            let hidden = doc.element_at(now.x + now.width / 2.0, now.y + now.height + 12.0).unwrap_or_default();
+            assert!(!hidden.contains("release-date-pill"), "nothing to press under a card not hovered: {hidden}");
+            doc.hover(now.x + now.width / 2.0, now.y + now.height / 2.0);
             let pill = doc.rect(".release-date-pill").unwrap();
             assert!(pill.y >= now.y + now.height, "{pill:?} below {now:?}");
             assert!((pill.x + pill.width / 2.0 - (now.x + now.width / 2.0)).abs() < 1.0, "centred: {pill:?} {now:?}");
-            // A tab as wide as its content (11 px padding and a 1 px border either side),
-            // hanging from the card's bottom edge with no gap, past the 61 px title bar.
+            // A capsule as wide as its content (11 px padding and a 1 px border either side),
+            // a few pixels under the card.
             let link = doc.rect(".release-date-pill .release-date-link").unwrap();
             let refresh = doc.rect(".release-date-pill .release-date-refresh").unwrap();
             assert!(pill.width < now.width, "{pill:?} narrower than {now:?}");
             assert!((link.x - pill.x - 12.0).abs() <= 0.5, "{link:?} {pill:?}");
             assert!((pill.x + pill.width - refresh.x - refresh.width - 12.0).abs() <= 0.5, "{refresh:?} {pill:?}");
-            assert!((pill.y - (now.y + now.height)).abs() <= 0.5, "{pill:?} hangs from {now:?}");
-            assert!(pill.y + pill.height > 61.0 && pill.height <= 23.0, "{pill:?}");
+            assert!((pill.y - (now.y + now.height) - 5.0).abs() <= 0.5, "{pill:?} under {now:?}");
+            assert!(pill.height <= 23.0, "{pill:?}");
+            // The pointer crosses the gap to it without the capsule going away.
+            doc.hover(pill.x + pill.width / 2.0, now.y + now.height + 2.0);
+            doc.hover(pill.x + pill.width / 2.0, pill.y + pill.height / 2.0);
+            let over = doc.element_at(link.x + link.width / 2.0, link.y + link.height / 2.0).unwrap_or_default();
+            assert!(over.contains("release-date"), "the date stays pressable: {over}");
             for piece in [link, refresh, doc.rect(".release-date-pill .release-date-badge").unwrap()] {
                 assert!((piece.y + piece.height / 2.0 - (pill.y + pill.height / 2.0)).abs() <= 1.0, "{piece:?} centred in {pill:?}");
             }
-            // The row that centres it lets clicks beside it through.
-            let slot = doc.rect(".release-date-pill-slot").unwrap();
-            assert!(slot.width >= now.width - 0.5, "{slot:?}");
+            // Clicks beside it go through to the page.
+            let beside = doc.element_at(now.x + 4.0, pill.y + pill.height / 2.0).unwrap_or_default();
+            assert!(!beside.contains("release-date-pill"), "{beside}");
             assert!(doc.rect(".release-date-pill .release-date-separator").is_none());
             assert!(doc.rect(".now-heading .release-date").is_none());
 

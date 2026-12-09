@@ -10,6 +10,12 @@ mod render;
 mod sizing;
 mod text;
 
+/// Pictures whose paint id the painter keeps (Juniper: tests check it does not grow).
+#[doc(hidden)]
+pub fn kept_image_blobs() -> usize {
+    render::image_blob_count()
+}
+
 use anyrender::PaintScene;
 use blitz_dom::BaseDocument;
 use layers::reset_layer_stats;

@@ -4,13 +4,14 @@ mod art;
 mod artist_data;
 mod catalog;
 mod core;
-mod crash;
 mod credentials;
 mod desktop;
 mod discord;
 mod engine;
 mod listen_together;
 mod i18n;
+mod instance;
+mod journal;
 mod lyrics;
 mod model;
 mod motion;
@@ -21,7 +22,11 @@ mod spotify;
 mod yandex;
 
 fn main() {
-    let _run = crash::record();
+    // A second launch brings the open window forward instead of opening another.
+    if !instance::claim() {
+        return;
+    }
+    let _run = journal::start();
     desktop::launch();
 }
 

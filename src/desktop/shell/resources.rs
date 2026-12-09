@@ -160,6 +160,32 @@ impl Fetches {
     }
 }
 
+/// Decoded pictures by address, while some element holds them.
+static DECODED: std::sync::LazyLock<Mutex<HashMap<String, Weak<Vec<u8>>>>> =
+    std::sync::LazyLock::new(Default::default);
+
+/// The picture an element of the same address already holds, in place of a second decoded
+/// copy: a cover shown in several places (a shelf, the queue, an album's rows) took its full
+/// size in memory for every one of them.
+pub(super) fn shared(url: &str, data: Resource) -> Resource {
+    let Resource::Image(node, kind, width, height, pixels) = data else {
+        return data;
+    };
+    let Ok(mut decoded) = DECODED.lock() else {
+        return Resource::Image(node, kind, width, height, pixels);
+    };
+    if let Some(kept) = decoded.get(url).and_then(Weak::upgrade)
+        && kept.len() == pixels.len()
+    {
+        return Resource::Image(node, kind, width, height, kept);
+    }
+    if decoded.len() >= 256 {
+        decoded.retain(|_, picture| picture.strong_count() > 0);
+    }
+    decoded.insert(url.to_owned(), Arc::downgrade(&pixels));
+    Resource::Image(node, kind, width, height, pixels)
+}
+
 impl NetProvider<Resource> for Assets {
     fn fetch(&self, doc_id: usize, request: Request, handler: BoxedHandler<Resource>) {
         if request.method != Method::GET {
@@ -191,7 +217,7 @@ impl NetProvider<Resource> for Assets {
                             if let Ok(data) = result {
                                 let _ = proxy.send_event(BlitzShellEvent::embedder_event(Load {
                                     doc_id,
-                                    data,
+                                    data: shared(url.as_str(), data),
                                     url: url.clone(),
                                 }));
                             }
@@ -207,6 +233,23 @@ impl NetProvider<Resource> for Assets {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn one_address_is_decoded_into_memory_once() {
+        let picture = |byte| Resource::Image(1, blitz_dom::util::ImageType::Image, 2, 1, Arc::new(vec![byte; 8]));
+        let pixels = |resource: &Resource| match resource {
+            Resource::Image(.., data) => data.clone(),
+            _ => unreachable!(),
+        };
+        let url = "http://juniper-media.localhost/art?url=shared-test&size=96";
+        let first = shared(url, picture(1));
+        let second = shared(url, picture(2));
+        assert!(Arc::ptr_eq(&pixels(&first), &pixels(&second)), "the second element shares the first picture");
+        drop((first, second));
+        // Once no element holds it, the next one decodes it anew.
+        let third = shared(url, picture(3));
+        assert_eq!(pixels(&third)[0], 3);
+    }
 
     #[test]
     fn only_known_embedded_and_artwork_resources_are_allowed() {

@@ -1560,13 +1560,14 @@ impl Catalog {
         let query = [(ids.as_str(), key.id.as_str())];
         let method = if favorite { Method::POST } else { Method::DELETE };
         let favorites = endpoint(&["me", "favorites"])?;
-        // The public API host first, then the host the Apple Music web player uses for
-        // favorites, then the older "love" rating, which Apple Music shows as a favorite.
-        let mut result = self.favorite_request(method.clone(), favorites.clone(), &query, None).await;
+        // The host the Apple Music web player uses for favorites first (the public API host
+        // refuses removal to web tokens, `40012 Insufficient Permissions`), then the public
+        // host, then the older "love" rating, which Apple Music shows as a favorite.
+        let mut amp = favorites.clone();
+        amp.set_host(Some(MEDIA_CATALOG_HOST)).map_err(|_| ApiError::Invalid)?;
+        let mut result = self.favorite_request(method.clone(), amp, &query, None).await;
         if matches!(result, Err(ApiError::Unavailable | ApiError::Authorization)) {
-            let mut amp = favorites;
-            amp.set_host(Some(MEDIA_CATALOG_HOST)).map_err(|_| ApiError::Invalid)?;
-            result = self.favorite_request(method, amp, &query, None).await;
+            result = self.favorite_request(method, favorites, &query, None).await;
         }
         if matches!(result, Err(ApiError::Unavailable | ApiError::Authorization)) {
             let rating = endpoint(&["me", "ratings", key.kind.api(), &key.id])?;
@@ -1578,11 +1579,19 @@ impl Catalog {
             };
         }
         self.forget_favorites();
+        if let Err(error) = &result {
+            crate::journal::warn("favorites", format!(
+                "could not {} {} {}: {error:?}",
+                if favorite { "add" } else { "remove" },
+                key.kind.api(),
+                key.id
+            ));
+        }
         result.map(|()| key)
     }
 
-    /// One favorites call. A refusal is written to crash.log with its status and the start
-    /// of Apple Music's answer (the URL holds only catalog ids), so it can be diagnosed.
+    /// One favorites call. A refusal is written to the log with its status and the start of
+    /// Apple Music's answer (the URL holds only catalog ids), so it can be diagnosed.
     async fn favorite_request(
         &self,
         method: Method,
@@ -1596,9 +1605,11 @@ impl Catalog {
             .query(query)
             .header("Authorization", self.developer.clone())
             .header("Music-User-Token", self.user.clone());
-        if let Some(body) = body {
-            request = request.json(&body);
-        }
+        request = match body {
+            Some(body) => request.json(&body),
+            // Without a length the CDN in front of the API answers `411 Length Required`.
+            None => request.header(reqwest::header::CONTENT_LENGTH, "0").body(Vec::new()),
+        };
         let response = request.send().await.map_err(network_error)?;
         let status = response.status();
         if status.is_success() {
@@ -1607,7 +1618,7 @@ impl Catalog {
         let answer = response.text().await.unwrap_or_default();
         let answer: String = answer.chars().take(300).collect();
         let ids = query.iter().map(|(key, value)| format!("{key}={value}")).collect::<Vec<_>>().join("&");
-        crate::crash::note(&format!(
+        crate::journal::info("favorites", format!(
             "favorite {method} {}{} {ids}: {status} {answer}",
             url.host_str().unwrap_or_default(),
             url.path(),

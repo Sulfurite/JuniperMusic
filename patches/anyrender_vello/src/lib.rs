@@ -1,5 +1,6 @@
 //! A [`vello`] backend for the [`anyrender`] 2D drawing abstraction
 mod glass;
+mod image_cache;
 mod image_renderer;
 mod scene;
 mod window_renderer;

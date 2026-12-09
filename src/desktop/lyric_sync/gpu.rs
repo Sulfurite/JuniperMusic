@@ -5,7 +5,7 @@
 use super::animation::{
     BLUR_MULTIPLIER, Cue, Kind, LineLook, MAX_BLUR, Mode, Phase, gradient_width, idle, line_look,
 };
-use super::{Clock, LineOptions, LineState, Motion, Origin, VocalText, linear_sweep};
+use super::{Clock, LineOptions, LineState, Motion, Origin, VocalText};
 use crate::model::LyricsRenderer;
 use dioxus::{
     native::{CustomPaintCtx, CustomPaintSource, DeviceHandle, TextureHandle, use_wgpu},
@@ -339,6 +339,7 @@ impl Painter {
         let fragment = &mut self.fragment;
         let color = |alpha: f32| Color::new([1.0, 1.0, 1.0, alpha.clamp(0.0, 1.0)]);
         for line in text.lines() {
+            let row_edge = bloom.then(|| bloom_row_edge(&line, vocal, frame.position, f64::from(style.font_size) * f64::from(scale as f32) * 0.882));
             let mut extents = vec![(f64::MAX, f64::MIN); vocal.groups.len()];
             for item in line.items() {
                 if let PositionedLayoutItem::GlyphRun(glyphs) = item
@@ -387,7 +388,7 @@ impl Painter {
                         style,
                         vocal,
                         frame.position,
-                        (line.text_range(), f64::from(line.metrics().advance)),
+                        row_edge.unwrap_or((0.0, false)),
                         (font_size, scale, blur),
                     );
                     continue;
@@ -468,12 +469,19 @@ fn paint_bloom(
     style: &VocalStyle,
     vocal: &super::VocalData,
     position: u64,
-    (row, row_advance): (std::ops::Range<usize>, f64),
+    (lit_to, rtl): (f64, bool),
     (font_size, scale, blur): (f64, f64, f64),
 ) {
     let color = |alpha: f64| Color::new([1.0, 1.0, 1.0, alpha as f32]);
     let Some(sample) = sample else {
-        let alpha = if style.state.past { 0.35 } else { 0.45 };
+        // A sung row dims from its lit white over a moment, not in one frame.
+        let alpha = if style.state.past {
+            let since = position.saturating_sub(vocal.cue.end) as f64 / BLOOM_DIM_MILLIS;
+            let t = since.clamp(0.0, 1.0);
+            0.35 + 0.65 * (1.0 - t * t * (3.0 - 2.0 * t))
+        } else {
+            0.45
+        };
         if blur > 0.0 {
             for shift in halo(blur * 0.72) {
                 draw(color(alpha / 8.0).into(), Affine::translate(shift), None);
@@ -496,8 +504,11 @@ fn paint_bloom(
         }
     }
     let edge = font_size * 0.882;
-    let highlight = bloom_highlight(linear_sweep(vocal, position), vocal.text.len(), row, row_advance, edge);
-    let gradient = Gradient::new_linear((highlight, 0.0), (highlight + edge, 0.0))
+    let gradient = if rtl {
+        Gradient::new_linear((lit_to, 0.0), (lit_to - edge, 0.0))
+    } else {
+        Gradient::new_linear((lit_to, 0.0), (lit_to + edge, 0.0))
+    }
         .with_stops([
             color(1.0),
             color(if vocal.background { 0.28 } else { 0.43 }),
@@ -505,14 +516,67 @@ fn paint_bloom(
     draw((&gradient).into(), shift, swell);
 }
 
-/// Where the lit part of one row of a Bloom line ends: `sweep` is the share of the whole line
-/// sung so far (by text). A row lights only its own share, so the second row of a wrapped
-/// line waits for the first; the soft edge (`edge` wide) starts just left of the row and
-/// leaves it just past its end, so the first letter lights as soon as the row starts.
-fn bloom_highlight(sweep: f64, text_len: usize, row: std::ops::Range<usize>, advance: f64, edge: f64) -> f64 {
-    let sung = sweep.clamp(0.0, 1.0) * text_len.max(1) as f64;
-    let local = ((sung - row.start as f64) / row.len().max(1) as f64).clamp(0.0, 1.0);
-    local * (advance + edge) - edge
+/// How long a sung Bloom row takes to dim.
+const BLOOM_DIM_MILLIS: f64 = 400.0;
+
+/// Where the lit part of one row of a Bloom line ends, in the row's pixels, and whether the
+/// row runs right to left (lit from the right). Each glyph run belongs to one segment: a
+/// sung segment is lit to its far side, the one being sung up to its share of its own width
+/// (the soft edge, `edge` wide, enters just before its first letter and leaves past its last),
+/// and the row is lit up to the furthest of them. Measured in pixels of the glyphs where they
+/// stand, so the light sits on the word being sung in any font and in rows aligned right.
+fn bloom_row_edge(line: &parley::layout::Line<'_, usize>, vocal: &super::VocalData, position: u64, edge: f64) -> (f64, bool) {
+    let mut runs = Vec::new();
+    for item in line.items() {
+        if let PositionedLayoutItem::GlyphRun(glyphs) = item
+            && let Some(segment) = vocal.segments.get(glyphs.style().brush)
+        {
+            let offset = f64::from(glyphs.offset());
+            runs.push(BloomRun {
+                left: offset,
+                right: offset + f64::from(glyphs.advance()),
+                start: segment.cue.start,
+                end: segment.cue.end,
+                rtl: glyphs.run().is_rtl(),
+            });
+        }
+    }
+    bloom_edge(&runs, position, edge)
+}
+
+#[derive(Clone, Copy, Debug)]
+struct BloomRun {
+    left: f64,
+    right: f64,
+    start: u64,
+    end: u64,
+    rtl: bool,
+}
+
+fn bloom_edge(runs: &[BloomRun], position: u64, edge: f64) -> (f64, bool) {
+    let rtl = !runs.is_empty() && runs.iter().all(|run| run.rtl);
+    let reach = |run: &BloomRun| -> Option<f64> {
+        if position < run.start {
+            return None;
+        }
+        let width = run.right - run.left;
+        let share = if position >= run.end || run.end <= run.start {
+            1.0
+        } else {
+            (position - run.start) as f64 / (run.end - run.start) as f64
+        };
+        // How far into the run, from its reading start, the light has come.
+        let lit = share * (width + edge) - edge;
+        Some(if rtl { run.right - lit } else { run.left + lit })
+    };
+    let reached = runs.iter().filter_map(reach);
+    let lit_to = if rtl { reached.reduce(f64::min) } else { reached.reduce(f64::max) };
+    let fallback = || {
+        let start = if rtl { runs.iter().map(|run| run.right).reduce(f64::max) } else { runs.iter().map(|run| run.left).reduce(f64::min) };
+        let start = start.unwrap_or(0.0);
+        if rtl { start + edge } else { start - edge }
+    };
+    (lit_to.unwrap_or_else(fallback), rtl)
 }
 
 fn halo(radius: f64) -> [(f64, f64); 8] {
@@ -524,30 +588,48 @@ fn halo(radius: f64) -> [(f64, f64); 8] {
 
 #[cfg(test)]
 mod tests {
-    use super::bloom_highlight;
+    use super::{BloomRun, bloom_edge};
 
-    /// A line wrapped into rows of 20 and 10 bytes, 300 and 150 px wide, with a 30 px edge.
+    fn run(left: f64, right: f64, start: u64, end: u64) -> BloomRun {
+        BloomRun { left, right, start, end, rtl: false }
+    }
+
+    /// Two words, the second narrow and the first wide, in a row aligned right (its glyphs
+    /// start at x = 600): the light follows each word's own pixels and ends where it ends.
+    #[test]
+    fn the_bloom_light_sits_on_the_word_being_sung() {
+        let row = [run(600.0, 700.0, 1000, 2000), run(712.0, 740.0, 2000, 2400)];
+        let edge = 30.0;
+        let at = |ms| bloom_edge(&row, ms, edge).0;
+        assert_eq!(at(500), 570.0, "nothing lit before the row starts");
+        assert!(at(1000) <= 600.0 && at(1001) > 570.0, "the first letter lights as its word starts");
+        assert!((at(1500) - (600.0 + 0.5 * 130.0 - 30.0)).abs() < 1e-9, "halfway through the first word");
+        assert_eq!(at(2000), 700.0, "the first word is lit to its end when the second starts");
+        assert!(at(2200) > 700.0 && at(2200) < 740.0, "the second word is lit as it is sung");
+        assert_eq!(at(2400), 740.0);
+        assert_eq!(at(9000), 740.0);
+        let mut last = f64::MIN;
+        for ms in (0..3000).step_by(10) {
+            assert!(at(ms) >= last, "the light only moves forward");
+            last = at(ms);
+        }
+    }
+
+    #[test]
+    fn a_right_to_left_row_lights_from_the_right() {
+        let row = [BloomRun { left: 300.0, right: 400.0, start: 0, end: 1000, rtl: true }];
+        let (before, rtl) = bloom_edge(&row, 0, 20.0);
+        assert!(rtl);
+        assert_eq!(before, 420.0);
+        assert_eq!(bloom_edge(&row, 1000, 20.0).0, 300.0);
+        assert!(bloom_edge(&row, 500, 20.0).0 < 400.0);
+    }
+
+    /// A wrapped line: the second row's words have not started while the first is sung.
     #[test]
     fn a_wrapped_bloom_line_lights_its_rows_in_order() {
-        let first = |sweep| bloom_highlight(sweep, 30, 0..20, 300.0, 30.0);
-        let second = |sweep| bloom_highlight(sweep, 30, 20..30, 150.0, 30.0);
-        // Nothing is lit before the line starts; the first row starts at once.
-        assert_eq!(first(0.0), -30.0);
-        assert!(first(0.05) > -30.0, "the first letter lights as soon as the line starts");
-        // While the first row is sung, the second stays dark.
-        for sweep in [0.1, 0.3, 0.5, 0.66] {
-            assert_eq!(second(sweep), -30.0, "the second row waits at {sweep}");
-        }
-        // The first row is fully lit when the second starts, and its light moves forward.
-        assert!(first(2.0 / 3.0) >= 300.0);
-        assert!(second(0.8) > -30.0 && second(0.8) < second(0.9));
-        assert!(second(1.0) >= 150.0);
-        // The light only ever moves forward.
-        let mut last = f64::MIN;
-        for step in 0..=100 {
-            let x = first(f64::from(step) / 100.0);
-            assert!(x >= last);
-            last = x;
-        }
+        let second = [run(0.0, 150.0, 2000, 3000)];
+        assert_eq!(bloom_edge(&second, 1500, 30.0).0, -30.0);
+        assert!(bloom_edge(&second, 2500, 30.0).0 > 0.0);
     }
 }

@@ -1550,9 +1550,11 @@ pub(in crate::desktop) mod headless {
                 return;
             };
             let loaded = self.0.clone();
+            let url = request.url.to_string();
             handler.bytes(doc_id, bytes, Arc::new(move |_, result| {
                 if let Ok(resource) = result {
-                    loaded.lock().unwrap().push(resource);
+                    // As the app's own provider does: one decoded copy per address.
+                    loaded.lock().unwrap().push(super::super::resources::shared(&url, resource));
                 }
             }));
         }
@@ -1740,6 +1742,21 @@ pub(in crate::desktop) mod headless {
                 &mut pixels,
             );
             image::RgbaImage::from_raw(width, height, pixels).expect("one RGBA pixel per point")
+        }
+
+        /// Decoded pictures the document holds: how many image elements, how many distinct
+        /// pictures and their bytes.
+        pub(in crate::desktop) fn picture_memory(&self) -> (usize, usize, usize) {
+            let mut seen = std::collections::HashSet::new();
+            let (mut elements, mut bytes) = (0, 0);
+            for (_, node) in self.doc.tree().iter() {
+                let Some(image) = node.element_data().and_then(|e| e.raster_image_data()) else { continue };
+                elements += 1;
+                if seen.insert(Arc::as_ptr(&image.data) as usize) {
+                    bytes += image.data.len();
+                }
+            }
+            (elements, seen.len(), bytes)
         }
 
         /// Slots in use in the document, including detached nodes not yet reclaimed.

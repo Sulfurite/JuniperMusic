@@ -238,6 +238,9 @@ pub(super) struct Player {
     pub(super) together: super::listen_together::Together,
 }
 
+/// How far into a song Back starts it again instead of going to the song before.
+const RESTART_AFTER_MS: u64 = 3_000;
+
 impl Player {
     pub(super) fn from_settings(settings: Settings, file: PathBuf, engine: Option<Engine>) -> Self {
         crate::i18n::apply(settings.language);
@@ -557,6 +560,9 @@ impl Player {
                 }
             }
             Event::Lyrics(id, result) if id == self.lyrics_id => {
+                if let Err(error) = &result {
+                    crate::journal::info("lyrics", format!("no lyrics for the current song: {error:?}"));
+                }
                 if let (Ok(lyrics), Some(track)) = (&result, &self.settings.queue.current) {
                     if self.lyrics_cache.len() >= 24
                         && let Some(key) = self
@@ -588,6 +594,8 @@ impl Player {
     }
 
     pub(super) fn notice(&mut self, text: &'static str) {
+        // What the user was told is what they will describe: the log keeps it beside the cause.
+        crate::journal::info("notice", text);
         self.notice = Some((text, Instant::now()));
     }
 
@@ -1033,11 +1041,17 @@ impl Player {
         }
     }
 
+    /// Back, as on every player: a few seconds into the song it starts the song again; a press
+    /// near its start goes to the song before.
     pub(super) fn previous(&mut self) {
-        if self.playable()
-            && self.radio.is_none()
-            && let Some(track) = self.settings.queue.previous()
+        if !self.playable() || self.radio.is_some() {
+            return;
+        }
+        if matches!(self.state.status, Playback::Playing | Playback::Paused)
+            && self.position() > RESTART_AFTER_MS
         {
+            self.seek_to(0);
+        } else if let Some(track) = self.settings.queue.previous() {
             self.launch(track);
         }
     }

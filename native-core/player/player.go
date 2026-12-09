@@ -57,6 +57,9 @@ type job struct {
 	offset int64
 	frames int64
 	nextID string
+	// keysSuspect is set when decoding failed on its own (not the output, the catalog or
+	// the download): only then is the native helper restarted after the error.
+	keysSuspect bool
 }
 type preparedTrack struct {
 	id, quality string
@@ -86,6 +89,74 @@ type Player struct {
 	keys        Keys
 	keyStartup  *keyStartup
 	closed      bool
+	plans       map[string]cachedPlan
+}
+
+// A resolved track: Resolve costs four round trips (storefront, song, master and media
+// playlists), and every seek and every replay of a track asked for them again.
+type cachedPlan struct {
+	plan  catalog.Plan
+	until time.Time
+}
+
+const (
+	planTTL  = 5 * time.Minute
+	maxPlans = 32
+	// How long a track prepared ahead stays usable: the rest of the playing track and
+	// some, so one prepared at the start of a long track still serves when it ends.
+	minAhead = 45 * time.Second
+	maxAhead = 6 * time.Minute
+	// How long a stop waits for the decoder before it aborts the native helper.
+	stopGrace = 3 * time.Second
+)
+
+func planKey(account, id, quality string) string { return account + "\x00" + id + "\x00" + quality }
+
+// resolve answers from the plan cache, or asks the resolver and remembers its answer.
+func (p *Player) resolve(ctx context.Context, resolver Resolver, id, quality string) (catalog.Plan, error) {
+	key := planKey(accountOf(resolver), id, quality)
+	now := time.Now()
+	p.mu.Lock()
+	if cached, ok := p.plans[key]; ok && now.Before(cached.until) {
+		p.mu.Unlock()
+		return cached.plan, nil
+	}
+	p.mu.Unlock()
+	plan, err := resolver.Resolve(ctx, id, quality)
+	if err != nil {
+		return plan, err
+	}
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if p.plans == nil {
+		p.plans = map[string]cachedPlan{}
+	}
+	if len(p.plans) >= maxPlans {
+		oldest, first := "", time.Time{}
+		for k, cached := range p.plans {
+			if now.After(cached.until) {
+				delete(p.plans, k)
+			} else if oldest == "" || cached.until.Before(first) {
+				oldest, first = k, cached.until
+			}
+		}
+		if len(p.plans) >= maxPlans {
+			delete(p.plans, oldest)
+		}
+	}
+	p.plans[key] = cachedPlan{plan, now.Add(planTTL)}
+	return plan, nil
+}
+
+// forgetPlan drops a plan whose download or decoding failed: its addresses may be stale.
+func (p *Player) forgetPlan(resolver Resolver, id, quality string) {
+	p.mu.Lock()
+	delete(p.plans, planKey(accountOf(resolver), id, quality))
+	p.mu.Unlock()
+}
+
+func aheadFor(remaining time.Duration) time.Duration {
+	return min(max(remaining+30*time.Second, minAhead), maxAhead)
 }
 
 var catalogID = regexp.MustCompile(`^[0-9]{1,24}$`)
@@ -134,7 +205,7 @@ func (p *Player) stopLocked() {
 	if j != nil {
 		select {
 		case <-j.done:
-		case <-time.After(time.Second):
+		case <-time.After(stopGrace):
 			p.mu.Lock()
 			keys := p.keys
 			p.keys = nil
@@ -211,7 +282,7 @@ func (p *Player) clearAheadLocked() {
 	}
 }
 
-func (p *Player) prepareNext(j *job, resolver Resolver, quality string, nearEnd bool) {
+func (p *Player) prepareNext(j *job, resolver Resolver, quality string, nearEnd bool, remaining time.Duration) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	if j.nextID == "" || p.job != j || j.ctx.Err() != nil {
@@ -228,7 +299,7 @@ func (p *Player) prepareNext(j *job, resolver Resolver, quality string, nearEnd 
 			return
 		}
 	}
-	p.prepareLocked(context.WithoutCancel(j.ctx), resolver, j.nextID, quality)
+	p.prepareLocked(context.WithoutCancel(j.ctx), resolver, j.nextID, quality, aheadFor(remaining))
 }
 
 // Prepare buffers one idle track in memory without opening an output device.
@@ -248,7 +319,8 @@ func (p *Player) Prepare(ctx context.Context, id, quality string) error {
 	defer p.op.Unlock()
 	p.mu.Lock()
 	defer p.mu.Unlock()
-	if p.closed || p.state.Status != "idle" && p.state.Status != "ended" {
+	// After an error the player is idle too: the next track may be prepared.
+	if p.closed || p.state.Status != "idle" && p.state.Status != "ended" && p.state.Status != "error" {
 		return nil
 	}
 	if p.keys == nil && p.keyStartup == nil {
@@ -261,22 +333,24 @@ func (p *Player) Prepare(ctx context.Context, id, quality string) error {
 		a.account == accountOf(resolver) && time.Until(a.until) > 15*time.Second {
 		return nil
 	}
-	p.prepareLocked(ctx, resolver, id, quality)
+	p.prepareLocked(ctx, resolver, id, quality, 2*time.Minute)
 	return nil
 }
 
-func (p *Player) prepareLocked(parent context.Context, resolver Resolver, id, quality string) {
+func (p *Player) prepareLocked(parent context.Context, resolver Resolver, id, quality string, keep time.Duration) {
 	p.clearAheadLocked()
 	ctx, cancel := context.WithTimeout(parent, 10*time.Second)
-	a := &preparedTrack{id: id, quality: quality, account: accountOf(resolver), until: time.Now().Add(45 * time.Second), cancel: cancel, ready: make(chan struct{})}
+	a := &preparedTrack{id: id, quality: quality, account: accountOf(resolver), until: time.Now().Add(keep), cancel: cancel, ready: make(chan struct{})}
 	p.ahead = a
 	go func() {
 		defer close(a.ready)
 		defer cancel()
-		plan, err := resolver.Resolve(ctx, a.id, a.quality)
+		plan, err := p.resolve(ctx, resolver, a.id, a.quality)
 		if err == nil && ctx.Err() == nil {
 			a.duration = plan.DurationMs
-			a.input, _ = stream.Prepare(ctx, plan, 0, 8<<20)
+			if a.input, err = stream.Prepare(ctx, plan, 0, 8<<20); err != nil && ctx.Err() == nil {
+				p.forgetPlan(resolver, a.id, a.quality)
+			}
 		}
 	}()
 }
@@ -299,12 +373,14 @@ func (p *Player) run(j *job, resolver Resolver, id, quality string, ahead *prepa
 	var input *stream.Prepared
 	var duration int64
 	if err == nil && ahead != nil && ahead.account == accountOf(resolver) {
+		// A preparation still under way is the same work a fresh start would do again;
+		// it ends within its own timeout, so wait for it rather than download twice.
 		select {
 		case <-ahead.ready:
 			if time.Now().Before(ahead.until) {
 				input, duration = ahead.input, ahead.duration
 			}
-		default:
+		case <-j.ctx.Done():
 		}
 	}
 	if ahead != nil {
@@ -312,10 +388,13 @@ func (p *Player) run(j *job, resolver Resolver, id, quality string, ahead *prepa
 	}
 	if err == nil && input == nil && j.ctx.Err() == nil {
 		var plan catalog.Plan
-		plan, err = resolver.Resolve(j.ctx, id, quality)
+		plan, err = p.resolve(j.ctx, resolver, id, quality)
 		if err == nil {
 			duration = plan.DurationMs
 			input, err = stream.Prepare(j.ctx, plan, float64(j.offset)/1000, 0)
+			if err != nil && j.ctx.Err() == nil {
+				p.forgetPlan(resolver, id, quality)
+			}
 		}
 	}
 	if err == nil && keys == nil && j.ctx.Err() == nil {
@@ -327,26 +406,36 @@ func (p *Player) run(j *job, resolver Resolver, id, quality string, ahead *prepa
 		p.state.Duration = duration
 		p.mu.Unlock()
 		startedAhead, checkedEnd := false, false
+		var callbackErr error
 		err = input.Decode(j.ctx, keys, func(f codec.Format) error {
 			if (quality == "aac") != (f.Codec == "aac") {
-				return errors.New("selected quality does not match the audio codec")
+				callbackErr = errors.New("selected quality does not match the audio codec")
+				return callbackErr
 			}
 			format = f
-			return p.openOutput(j, f)
+			callbackErr = p.openOutput(j, f)
+			return callbackErr
 		}, func(pcm []byte) error {
-			if err := p.writeOutput(j, format, pcm); err != nil {
-				return err
+			if callbackErr = p.writeOutput(j, format, pcm); callbackErr != nil {
+				return callbackErr
 			}
 			if j.nextID != "" && j.frames >= int64(format.SampleRate)/2 {
-				nearEnd := duration > 0 && j.offset+j.frames*1000/int64(format.SampleRate) >= duration-10000
+				played := j.offset + j.frames*1000/int64(format.SampleRate)
+				nearEnd := duration > 0 && played >= duration-10000
 				if !startedAhead || nearEnd && !checkedEnd {
-					p.prepareNext(j, resolver, quality, nearEnd)
+					p.prepareNext(j, resolver, quality, nearEnd, time.Duration(max(duration-played, 0))*time.Millisecond)
 					startedAhead = true
 					checkedEnd = nearEnd
 				}
 			}
 			return nil
 		})
+		if err != nil && j.ctx.Err() == nil && (callbackErr == nil || !errors.Is(err, callbackErr)) {
+			// The download or the decryption failed: the plan may be stale, and the helper
+			// may be what failed.
+			p.forgetPlan(resolver, id, quality)
+			j.keysSuspect = true
+		}
 	}
 	if err == nil && j.sink != nil {
 		if starter, ok := j.sink.(interface{ Start() error }); ok {
@@ -442,7 +531,7 @@ func (p *Player) finishJob(j *job, err error) {
 			p.clearAheadLocked()
 			p.state.Status = "error"
 			p.state.Error = classify(err)
-			if !p.state.Live && p.keys != nil {
+			if !p.state.Live && j.keysSuspect && p.keys != nil {
 				p.keys.Close()
 				p.keys = nil
 			}

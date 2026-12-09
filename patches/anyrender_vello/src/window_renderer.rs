@@ -3,6 +3,8 @@ use anyrender::{WindowHandle, WindowRenderer};
 use debug_timer::debug_timer;
 use peniko::Color;
 use rustc_hash::FxHashMap;
+
+use crate::image_cache::{ImageTextures, Uploads};
 use std::{
     sync::{Arc, atomic::{self, AtomicU64}},
     time::{Duration, Instant},
@@ -110,6 +112,7 @@ pub struct VelloWindowRenderer {
     frame_probe: Option<FrameProbe>,
 
     custom_paint_sources: FxHashMap<u64, RegisteredPaintSource>,
+    image_textures: ImageTextures,
 }
 impl VelloWindowRenderer {
     #[allow(clippy::new_without_default)]
@@ -133,6 +136,7 @@ impl VelloWindowRenderer {
             scene: VelloScene::new(),
             splitter: Splitter::default(),
             custom_paint_sources: FxHashMap::default(),
+            image_textures: ImageTextures::default(),
         }
     }
 
@@ -242,6 +246,7 @@ impl WindowRenderer for VelloWindowRenderer {
             source.textures.clear();
         }
 
+        self.image_textures.clear();
         // Set state to Suspended
         self.render_state = RenderState::Suspended;
     }
@@ -285,6 +290,11 @@ impl WindowRenderer for VelloWindowRenderer {
             renderer: Some(&mut state.renderer),
             custom_paint_sources: Some(&mut self.custom_paint_sources),
             splitter: Some(&mut self.splitter),
+            uploads: Some(Uploads {
+                textures: &mut self.image_textures,
+                device: render_surface.device(),
+                queue: render_surface.queue(),
+            }),
         });
         timer.record_time("cmd");
 
@@ -353,6 +363,8 @@ impl WindowRenderer for VelloWindowRenderer {
 
         // static COUNTER: AtomicU64 = AtomicU64::new(0);
         // println!("FRAME {}", COUNTER.fetch_add(1, atomic::Ordering::Relaxed));
+
+        self.image_textures.end_frame(&mut state.renderer);
 
         // Empty the Vello scenes (memory optimisation)
         self.scene.reset();

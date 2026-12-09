@@ -444,3 +444,35 @@ fn the_poster_shows_over_every_spicy_background() {
         assert!(poster.height >= 873.0 && poster.width >= 500.0, "{background:?}: {poster:?}");
     }
 }
+
+/// A press near the top-right buttons, or in the gaps between them, is never taken by the
+/// window-drag strip: a drag swallows the release, so the button the user aimed at did nothing.
+#[test]
+fn the_stage_buttons_corner_never_drags_the_window() {
+    let runtime = runtime();
+    let _runtime = runtime.enter();
+    for style in STYLES {
+        for [width, height] in SIZES {
+            let (doc, _ui) = stage_in(style, [width, height]);
+            let buttons = doc.rects(".lyrics-stage-actions .icon-button");
+            assert_eq!(buttons.len(), 3);
+            let left = buttons.iter().map(|b| b.x).fold(f64::MAX, f64::min) - 12.0;
+            let bottom = buttons.iter().map(|b| b.y + b.height).fold(f64::MIN, f64::max);
+            let mut y = 0.0;
+            while y <= bottom {
+                let mut x = left;
+                while x < f64::from(width) {
+                    let hit = doc.elements_at(x, y);
+                    assert!(!hit.iter().any(|e| e.contains("lyrics-window-drag")),
+                        "{style:?} {width}x{height}: a press at {x},{y} drags the window");
+                    x += 2.0;
+                }
+                y += 2.0;
+            }
+            for button in &buttons {
+                let hit = doc.elements_at(button.x + 3.0, button.y + button.height / 2.0);
+                assert!(hit.iter().any(|e| e.starts_with("button")), "{style:?}: the button's edge is pressable: {hit:?}");
+            }
+        }
+    }
+}

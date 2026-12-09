@@ -137,6 +137,38 @@ struct FrameReader {
     width: usize,
     height: usize,
     stride: i32,
+    visible: Visible,
+}
+
+/// The part of a decoded frame that is the picture. A decoder pads a frame to whole 16-pixel
+/// blocks and says which part to show in the display aperture: copying the padded rows too
+/// drew a band of repeated or stale picture along one edge of the cover.
+#[cfg(any(windows, test))]
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct Visible {
+    x: usize,
+    y: usize,
+    width: usize,
+    height: usize,
+}
+
+#[cfg(any(windows, test))]
+impl Visible {
+    fn whole(width: usize, height: usize) -> Self {
+        Self { x: 0, y: 0, width, height }
+    }
+
+    /// The aperture `(x, y, width, height)` inside a `width` x `height` frame, if it is one.
+    fn within(aperture: (i64, i64, i64, i64), width: usize, height: usize) -> Option<Self> {
+        let (x, y, w, h) = aperture;
+        let fits = |offset: i64, size: i64, room: usize| offset >= 0 && size > 0 && offset + size <= room as i64;
+        (fits(x, w, width) && fits(y, h, height)).then_some(Self {
+            x: x as usize,
+            y: y as usize,
+            width: w as usize,
+            height: h as usize,
+        })
+    }
 }
 
 #[cfg(windows)]
@@ -146,7 +178,7 @@ enum Sample {
     Frame(i64, mf::IMFSample),
 }
 
-#[cfg(windows)]
+#[cfg(any(windows, test))]
 pub(crate) struct DecodedFrame {
     pub(crate) width: u32,
     pub(crate) height: u32,
@@ -190,12 +222,31 @@ impl FrameReader {
             let stride = format
                 .GetUINT32(&MF_MT_DEFAULT_STRIDE)
                 .map_or(-(width as i32 * 4), |n| n as i32);
+            let aperture = |key: &windows::core::GUID| {
+                let mut area = [0_u8; std::mem::size_of::<MFVideoArea>()];
+                format.GetBlob(key, &mut area, None).ok()?;
+                let area: MFVideoArea = std::ptr::read_unaligned(area.as_ptr().cast());
+                Visible::within(
+                    (
+                        i64::from(area.OffsetX.value),
+                        i64::from(area.OffsetY.value),
+                        i64::from(area.Area.cx),
+                        i64::from(area.Area.cy),
+                    ),
+                    width,
+                    height,
+                )
+            };
+            let visible = aperture(&MF_MT_MINIMUM_DISPLAY_APERTURE)
+                .or_else(|| aperture(&MF_MT_GEOMETRIC_APERTURE))
+                .unwrap_or(Visible::whole(width, height));
             Some(Self {
                 reader,
                 video,
                 width,
                 height,
                 stride,
+                visible,
             })
         }
     }
@@ -228,7 +279,7 @@ impl FrameReader {
     }
 
     fn pixels(&self, sample: &mf::IMFSample) -> Option<DecodedFrame> {
-        sample_pixels(sample, self.width, self.height, self.stride)
+        sample_pixels(sample, self.width, self.height, self.stride, self.visible)
     }
 }
 
@@ -363,6 +414,7 @@ fn sample_pixels(
     width: usize,
     height: usize,
     stride: i32,
+    visible: Visible,
 ) -> Option<DecodedFrame> {
     use mf::*;
     use windows::core::Interface;
@@ -388,7 +440,7 @@ fn sample_pixels(
                 let bytes = std::slice::from_raw_parts(base, length as usize);
                 (scanline as usize)
                     .checked_sub(base as usize)
-                    .and_then(|first| bgra_frame(bytes, width, height, first, pitch))
+                    .and_then(|first| bgra_frame(bytes, visible, first, pitch))
             } else {
                 None
             };
@@ -404,8 +456,7 @@ fn sample_pixels(
             let bytes = std::slice::from_raw_parts(base, length as usize);
             let stride = linear_stride(width, height, stride, bytes.len());
             let pitch = stride.unsigned_abs() as usize;
-            let first = if stride < 0 { pitch * (height - 1) } else { 0 };
-            bgra_frame(bytes, width, height, first, stride)
+            bgra_frame(bytes, visible, first_row(bytes.len(), pitch, height, stride), stride)
         } else {
             None
         };
@@ -426,43 +477,82 @@ fn linear_stride(width: usize, height: usize, reported: i32, length: usize) -> i
     }
 }
 
-#[cfg(windows)]
-fn bgra_frame(
-    bytes: &[u8],
-    width: usize,
-    height: usize,
-    first: usize,
-    stride: i32,
-) -> Option<DecodedFrame> {
+/// Where the top row of a linear buffer starts. Bottom-up (a negative stride), the top row is
+/// the buffer's last: when the decoder padded the frame with rows of its own, the frame's
+/// height counted from the start landed on them instead.
+#[cfg(any(windows, test))]
+fn first_row(length: usize, pitch: usize, height: usize, stride: i32) -> usize {
+    if stride >= 0 || pitch == 0 {
+        return 0;
+    }
+    let rows = if length % pitch == 0 { (length / pitch).max(height) } else { height };
+    pitch * (rows.max(1) - 1)
+}
+
+/// The visible part of a frame whose top row starts at `first`, `stride` bytes per row on.
+#[cfg(any(windows, test))]
+fn bgra_frame(bytes: &[u8], visible: Visible, first: usize, stride: i32) -> Option<DecodedFrame> {
     let stride = stride as isize;
-    let row_bytes = width * 4;
-    if stride.unsigned_abs() < row_bytes {
+    let row_bytes = visible.width * 4;
+    if stride.unsigned_abs() < (visible.x + visible.width) * 4 {
         return None;
     }
-    let mut bgra = Vec::with_capacity(row_bytes * height);
-    for y in 0..height {
-        let start = first.checked_add_signed(y as isize * stride)?;
+    let mut bgra = Vec::with_capacity(row_bytes * visible.height);
+    for y in visible.y..visible.y + visible.height {
+        let start = first.checked_add_signed(y as isize * stride)?.checked_add(visible.x * 4)?;
         bgra.extend_from_slice(bytes.get(start..start.checked_add(row_bytes)?)?);
     }
     Some(DecodedFrame {
-        width: width as u32,
-        height: height as u32,
+        width: visible.width as u32,
+        height: visible.height as u32,
         bgra,
     })
 }
 
-#[cfg(all(test, windows))]
+#[cfg(test)]
 mod tests {
+    use super::{Visible, bgra_frame, first_row};
+
+    #[cfg(windows)]
     #[test]
     fn padded_rows_follow_the_reported_scanline_and_pitch() {
         assert_eq!(super::linear_stride(310, 414, 1240, 532480), 1280);
         assert_eq!(super::linear_stride(360, 360, -1440, 541696), -1472);
         assert_eq!(super::linear_stride(310, 414, 1240, 1240 * 414), 1240);
-        let bgra = [3, 2, 1, 255, 0, 0, 0, 0, 6, 5, 4, 255, 0, 0, 0, 0];
-        let frame = super::bgra_frame(&bgra, 1, 2, 8, -8).unwrap();
-        assert_eq!((frame.width, frame.height), (1, 2));
-        assert_eq!(frame.bgra, [6, 5, 4, 255, 3, 2, 1, 255]);
-        assert!(super::bgra_frame(&bgra, 1, 3, 8, -8).is_none());
     }
 
+    #[test]
+    fn a_bottom_up_frame_reads_from_its_last_row() {
+        let bgra = [3, 2, 1, 255, 0, 0, 0, 0, 6, 5, 4, 255, 0, 0, 0, 0];
+        let frame = bgra_frame(&bgra, Visible::whole(1, 2), first_row(bgra.len(), 8, 2, -8), -8).unwrap();
+        assert_eq!((frame.width, frame.height), (1, 2));
+        assert_eq!(frame.bgra, [6, 5, 4, 255, 3, 2, 1, 255]);
+        assert!(bgra_frame(&bgra, Visible::whole(1, 3), 8, -8).is_none());
+    }
+
+    /// A 2-row picture the decoder padded to 4 rows, stored bottom-up: rows of the buffer
+    /// are, from its start, two padding rows, then the bottom row (b), then the top (t).
+    /// Only the picture's rows come out, top first, and no padding.
+    #[test]
+    fn padding_rows_never_reach_the_picture() {
+        let (p, b, t) = ([9_u8, 9, 9, 9], [2_u8, 2, 2, 2], [1_u8, 1, 1, 1]);
+        let bytes: Vec<u8> = [p, p, b, t].concat();
+        let visible = Visible::within((0, 0, 1, 2), 1, 4).unwrap();
+        let frame = bgra_frame(&bytes, visible, first_row(bytes.len(), 4, 4, -4), -4).unwrap();
+        assert_eq!(frame.bgra, [t, b].concat());
+        // The frame size counted the picture only, the buffer held the padding too.
+        let frame = bgra_frame(&bytes, Visible::whole(1, 2), first_row(bytes.len(), 4, 2, -4), -4).unwrap();
+        assert_eq!(frame.bgra, [t, b].concat());
+        // Top-down, the padding follows the picture.
+        let bytes: Vec<u8> = [t, b, p, p].concat();
+        let frame = bgra_frame(&bytes, visible, first_row(bytes.len(), 4, 4, 4), 4).unwrap();
+        assert_eq!(frame.bgra, [t, b].concat());
+    }
+
+    #[test]
+    fn an_aperture_outside_the_frame_is_ignored() {
+        assert_eq!(Visible::within((0, 0, 500, 500), 512, 512), Some(Visible { x: 0, y: 0, width: 500, height: 500 }));
+        assert_eq!(Visible::within((0, 0, 600, 500), 512, 512), None);
+        assert_eq!(Visible::within((-1, 0, 10, 10), 512, 512), None);
+    }
 }
