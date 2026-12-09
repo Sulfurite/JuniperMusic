@@ -831,3 +831,6 @@ Juniper Music уже открыт	Juniper Music is already open
 Текст	Text
 Настройки текста	Lyrics settings
 Открыть страницу артиста в Apple Music	Open the artist's Apple Music page
+Файл настроек был повреждён: копия сохранена рядом, настройки сброшены.	The settings file was damaged: a copy was kept beside it and the settings were reset.
+Не удалось прочитать файл настроек: изменения в этом сеансе не сохранятся.	Couldn't read the settings file: changes in this session won't be saved.
+Настройки сохранены более новой версией Juniper: изменения в этом сеансе не сохранятся.	A newer version of Juniper saved these settings: changes in this session won't be saved.

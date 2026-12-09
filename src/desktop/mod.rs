@@ -33,8 +33,14 @@ use player::{Confirmation, LibraryTab, Player, View};
 use std::{sync::Arc, time::Duration};
 use tokio::sync::Notify;
 
+/// The settings `launch` loaded, for the first `App` to take: loading twice would find a
+/// corrupt file already moved aside and lose the notice about it.
+static STARTUP: std::sync::Mutex<Option<crate::model::Loaded>> = std::sync::Mutex::new(None);
+
 pub fn launch() {
-    let settings = Settings::load(&settings_path());
+    let loaded = Settings::load_checked(&settings_path());
+    let settings = loaded.settings.clone();
+    *STARTUP.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = Some(loaded);
     crate::i18n::apply(settings.language);
     let runtime = tokio::runtime::Builder::new_multi_thread()
         .worker_threads(2)
@@ -191,9 +197,16 @@ fn App() -> Element {
             return CopyValue::new(player);
         }
         let file = settings_path();
-        let settings = Settings::load(&file);
+        let crate::model::Loaded { settings, issue } = STARTUP
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .take()
+            .unwrap_or_else(|| Settings::load_checked(&file));
         let engine = Engine::start(move || worker_wake.notify_one()).ok();
         let mut player = Player::from_settings(settings, file, engine);
+        if let Some(issue) = issue {
+            player.notice(issue.message());
+        }
         // A package's thread wakes the loop below when it has answered.
         player.plugins.set_waker(Arc::new(move || plugin_wake.notify_one()));
         player.together.service.set_waker(Arc::new(move || together_wake.notify_one()));

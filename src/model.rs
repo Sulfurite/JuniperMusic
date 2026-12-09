@@ -660,7 +660,10 @@ pub enum LyricsBackground {
 #[derive(Clone, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Settings {
-    #[serde(default)]
+    /// The format of this file; `migrate` brings older files up to `SCHEMA_VERSION`.
+    pub schema_version: u32,
+    /// Kept at 1 for builds from before `schema_version`, which would otherwise redo their
+    /// first-run layout migration after a downgrade.
     layout_version: u8,
     /// The interface language; old settings files without it follow the system.
     pub language: crate::i18n::LanguageChoice,
@@ -697,11 +700,16 @@ pub struct Settings {
     pub queue: Queue,
     pub favorites_playlist: String,
     pub recent_searches: Vec<String>,
+    /// Set when the file on disk must not be overwritten this run: it was written by a newer
+    /// version, or could not be read or moved aside. `save` then keeps the changes in memory.
+    #[serde(skip)]
+    pub read_only: bool,
 }
 
 impl Default for Settings {
     fn default() -> Self {
         Self {
+            schema_version: SCHEMA_VERSION,
             layout_version: 1,
             language: crate::i18n::LanguageChoice::System,
             appearance: Theme::Dark,
@@ -737,6 +745,7 @@ impl Default for Settings {
             queue: Queue::default(),
             favorites_playlist: String::new(),
             recent_searches: vec![],
+            read_only: false,
         }
     }
 }
@@ -767,29 +776,168 @@ pub fn settings_path() -> PathBuf {
     }
 }
 
-impl Settings {
-    pub fn load(path: &Path) -> Self {
-        let contents = std::fs::read(path).ok().map(zeroize::Zeroizing::new);
-        let mut settings: Self = contents
-            .as_ref()
-            .and_then(|contents| serde_json::from_slice(contents).ok())
-            .unwrap_or_default();
-        // Older versions kept a YouTube Data API key here; rewrite the file without it.
-        let legacy_key = contents.as_ref().is_some_and(|contents| {
-            #[derive(Deserialize)]
-            struct Legacy {
-                #[allow(dead_code)]
-                youtube_key: serde::de::IgnoredAny,
+/// The settings format this build writes. Raise it with a step in `migrate`.
+///
+/// 0. Before `layout_version`: the sidebar was expanded and the accent was green.
+/// 1. `layout_version: 1`; files may still hold the removed YouTube Data API key.
+/// 2. `schema_version` itself.
+pub const SCHEMA_VERSION: u32 = 2;
+
+/// Why the settings did not load as they are on disk; the UI tells the user once.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum LoadIssue {
+    /// The file did not parse and was moved aside to `backup`; defaults are in use.
+    Corrupt { backup: PathBuf },
+    /// The file did not parse and could not be moved aside; it is left alone this run.
+    CorruptKept,
+    /// The file could not be read; it is left alone this run.
+    Unreadable,
+    /// A newer version wrote the file; it is left alone this run.
+    Newer { version: u32 },
+}
+
+impl LoadIssue {
+    /// What the user is told, once, after the window opens.
+    pub fn message(&self) -> &'static str {
+        use crate::i18n::t;
+        match self {
+            Self::Corrupt { .. } => t("Файл настроек был повреждён: копия сохранена рядом, настройки сброшены."),
+            Self::CorruptKept | Self::Unreadable => {
+                t("Не удалось прочитать файл настроек: изменения в этом сеансе не сохранятся.")
             }
-            serde_json::from_slice::<Legacy>(contents).is_ok()
-        });
-        if settings.layout_version == 0 {
-            settings.layout_version = 1;
-            settings.collapsed = true;
-            if settings.accent == [178, 218, 119] {
-                settings.accent = [23, 156, 255];
+            Self::Newer { .. } => {
+                t("Настройки сохранены более новой версией Juniper: изменения в этом сеансе не сохранятся.")
             }
         }
+    }
+}
+
+/// Settings as loaded, and what went wrong on the way.
+pub struct Loaded {
+    pub settings: Settings,
+    pub issue: Option<LoadIssue>,
+}
+
+/// What `migrate` did to a file.
+#[derive(Debug, Default, PartialEq, Eq)]
+struct Migration {
+    /// The version the file declared.
+    from: u32,
+    /// The file must be rewritten: it was older, or held something that must not stay on disk.
+    rewrite: bool,
+}
+
+/// Brings a parsed settings file up to `SCHEMA_VERSION`, step by step. A file from a newer
+/// version is returned as it is, with `from` above `SCHEMA_VERSION`.
+fn migrate(value: &mut serde_json::Value) -> Migration {
+    let Some(object) = value.as_object_mut() else {
+        return Migration::default();
+    };
+    let declared = |key: &str| object.get(key).and_then(serde_json::Value::as_u64);
+    let from = match declared("schema_version") {
+        Some(version) => u32::try_from(version).unwrap_or(u32::MAX),
+        None if declared("layout_version").unwrap_or(0) > 0 => 1,
+        None => 0,
+    };
+    let mut migration = Migration { from, rewrite: from < SCHEMA_VERSION };
+    if from > SCHEMA_VERSION {
+        return migration;
+    }
+    if from < 1 {
+        object.insert("layout_version".into(), 1.into());
+        object.insert("collapsed".into(), true.into());
+        if object.get("accent") == Some(&serde_json::json!([178, 218, 119])) {
+            object.insert("accent".into(), serde_json::json!([23, 156, 255]));
+        }
+    }
+    // Older versions kept a YouTube Data API key here; the file is rewritten without it.
+    // Whatever the declared version, a key never stays on disk.
+    if let Some(key) = object.remove("youtube_key") {
+        migration.rewrite = true;
+        if let serde_json::Value::String(key) = key {
+            drop(zeroize::Zeroizing::new(key));
+        }
+    }
+    object.insert("schema_version".into(), SCHEMA_VERSION.into());
+    migration
+}
+
+/// The name a settings file that did not parse is moved to, beside it.
+fn corrupt_backup(path: &Path) -> PathBuf {
+    let seconds = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |elapsed| elapsed.as_secs());
+    let stem = path.file_stem().and_then(|stem| stem.to_str()).unwrap_or("settings");
+    let mut backup = path.with_file_name(format!("{stem}.corrupt-{seconds}.json"));
+    let mut attempt = 1;
+    while backup.exists() {
+        backup = path.with_file_name(format!("{stem}.corrupt-{seconds}-{attempt}.json"));
+        attempt += 1;
+    }
+    backup
+}
+
+impl Settings {
+    pub fn load(path: &Path) -> Self {
+        Self::load_checked(path).settings
+    }
+
+    /// Loads the settings without ever losing the file on disk: a file that does not parse is
+    /// moved aside first, and one from a newer version or that cannot be read is not written.
+    pub fn load_checked(path: &Path) -> Loaded {
+        let contents = match std::fs::read(path) {
+            Ok(contents) => zeroize::Zeroizing::new(contents),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+                return Loaded { settings: Self::default(), issue: None };
+            }
+            Err(error) => {
+                crate::journal::warn("settings", format!("the settings file could not be read: {error}"));
+                let settings = Self { read_only: true, ..Self::default() };
+                return Loaded { settings, issue: Some(LoadIssue::Unreadable) };
+            }
+        };
+        let parsed = serde_json::from_slice::<serde_json::Value>(&contents).and_then(|mut value| {
+            let migration = migrate(&mut value);
+            serde_json::from_value::<Self>(value).map(|settings| (settings, migration))
+        });
+        let (mut settings, migration) = match parsed {
+            Ok(parsed) => parsed,
+            // A newer file may hold values this build cannot read; it still must not be lost.
+            Err(_) if Self::declared_version(&contents) > SCHEMA_VERSION => (Self::default(), Migration {
+                from: Self::declared_version(&contents),
+                rewrite: false,
+            }),
+            Err(error) => {
+                // The position only: the contents stay out of the log.
+                let (line, column) = (error.line(), error.column());
+                let backup = corrupt_backup(path);
+                return match std::fs::rename(path, &backup) {
+                    Ok(()) => {
+                        crate::journal::warn(
+                            "settings",
+                            format!("the settings file did not parse (line {line}, column {column}); moved aside to {}", backup.display()),
+                        );
+                        Loaded { settings: Self::default(), issue: Some(LoadIssue::Corrupt { backup }) }
+                    }
+                    Err(rename) => {
+                        crate::journal::warn(
+                            "settings",
+                            format!("the settings file did not parse (line {line}, column {column}) and could not be moved aside: {rename}"),
+                        );
+                        let settings = Self { read_only: true, ..Self::default() };
+                        Loaded { settings, issue: Some(LoadIssue::CorruptKept) }
+                    }
+                };
+            }
+        };
+        let issue = (migration.from > SCHEMA_VERSION).then(|| {
+            crate::journal::warn(
+                "settings",
+                format!("the settings file is version {}, newer than {SCHEMA_VERSION}; it is not written this run", migration.from),
+            );
+            settings.read_only = true;
+            LoadIssue::Newer { version: migration.from }
+        });
         settings.sidebar_width = settings.sidebar_width.clamp(128.0, 330.0);
         settings.window[0] = settings.window[0].clamp(650.0, 3000.0);
         settings.window[1] = settings.window[1].clamp(500.0, 2000.0);
@@ -797,13 +945,26 @@ impl Settings {
         settings.lyrics_size = settings.lyrics_size.clamp(16.0, 36.0);
         settings.lyrics_offset_ms = settings.lyrics_offset_ms.clamp(-5000, 5000);
         settings.queue.restore_play_counts();
-        if legacy_key {
+        if migration.rewrite && issue.is_none() {
             let _ = settings.save(path);
         }
-        settings
+        Loaded { settings, issue }
+    }
+
+    /// The `schema_version` a file declares, if it is at least a JSON object.
+    fn declared_version(contents: &[u8]) -> u32 {
+        #[derive(Deserialize)]
+        struct Version {
+            schema_version: u64,
+        }
+        serde_json::from_slice::<Version>(contents)
+            .map_or(0, |version| u32::try_from(version.schema_version).unwrap_or(u32::MAX))
     }
 
     pub fn save(&self, path: &Path) -> Result<(), Box<dyn std::error::Error>> {
+        if self.read_only {
+            return Ok(());
+        }
         let directory = path.parent().ok_or("недоступная папка настроек")?;
         std::fs::create_dir_all(directory)?;
         let mut file = tempfile::NamedTempFile::new_in(directory)?;
@@ -920,6 +1081,146 @@ mod tests {
         let rewritten: serde_json::Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
         assert!(rewritten.get("local_favorites").is_none());
         assert!(rewritten.get("local_artists").is_none());
+    }
+
+    /// The settings files beside `path` other than `path` itself.
+    fn backups(path: &Path) -> Vec<PathBuf> {
+        let mut found = std::fs::read_dir(path.parent().unwrap())
+            .unwrap()
+            .map(|entry| entry.unwrap().path())
+            .filter(|entry| entry != path)
+            .collect::<Vec<_>>();
+        found.sort();
+        found
+    }
+
+    #[test]
+    fn a_damaged_file_is_moved_aside_before_defaults_are_saved() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("settings.json");
+        std::fs::write(&path, br#"{"region": "de", "volume": 40,"#).unwrap();
+        let loaded = Settings::load_checked(&path);
+        let Some(LoadIssue::Corrupt { backup }) = loaded.issue else {
+            panic!("{:?}", loaded.issue);
+        };
+        let name = backup.file_name().unwrap().to_str().unwrap();
+        assert!(name.starts_with("settings.corrupt-") && name.ends_with(".json"), "{name}");
+        assert_eq!(std::fs::read(&backup).unwrap(), br#"{"region": "de", "volume": 40,"#);
+        assert!(!path.exists(), "nothing is written until the next save");
+        assert!(!loaded.settings.read_only);
+        assert_eq!(loaded.settings.region, "");
+
+        loaded.settings.save(&path).unwrap();
+        assert_eq!(backups(&path), std::slice::from_ref(&backup), "the next save keeps the copy");
+        // A second damaged file gets a copy of its own.
+        std::fs::write(&path, b"[1, 2").unwrap();
+        assert!(matches!(Settings::load_checked(&path).issue, Some(LoadIssue::Corrupt { .. })));
+        assert_eq!(backups(&path).len(), 2);
+    }
+
+    #[test]
+    fn a_value_of_the_wrong_type_counts_as_damage() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("settings.json");
+        std::fs::write(&path, br#"{"volume": "loud"}"#).unwrap();
+        assert!(matches!(Settings::load_checked(&path).issue, Some(LoadIssue::Corrupt { .. })));
+        std::fs::write(&path, b"42").unwrap();
+        assert!(matches!(Settings::load_checked(&path).issue, Some(LoadIssue::Corrupt { .. })));
+    }
+
+    #[test]
+    fn an_empty_file_is_kept_aside_like_a_damaged_one() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("settings.json");
+        std::fs::write(&path, b"").unwrap();
+        let loaded = Settings::load_checked(&path);
+        assert!(matches!(loaded.issue, Some(LoadIssue::Corrupt { .. })), "{:?}", loaded.issue);
+        assert_eq!(loaded.settings.volume, Settings::default().volume);
+        assert_eq!(backups(&path).len(), 1);
+    }
+
+    #[test]
+    fn a_missing_file_is_a_first_run() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("settings.json");
+        let loaded = Settings::load_checked(&path);
+        assert_eq!(loaded.issue, None);
+        assert!(!loaded.settings.read_only);
+        assert!(!path.exists());
+    }
+
+    #[test]
+    fn a_file_from_a_newer_version_is_never_overwritten() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("settings.json");
+        let mut future = serde_json::to_value(Settings::default()).unwrap();
+        future["schema_version"] = (SCHEMA_VERSION + 1).into();
+        future["region"] = "jp".into();
+        future["a_setting_from_the_future"] = serde_json::json!({ "on": true });
+        let written = serde_json::to_vec_pretty(&future).unwrap();
+        std::fs::write(&path, &written).unwrap();
+
+        let mut loaded = Settings::load_checked(&path);
+        assert_eq!(loaded.issue, Some(LoadIssue::Newer { version: SCHEMA_VERSION + 1 }));
+        assert!(loaded.settings.read_only);
+        assert_eq!(loaded.settings.region, "jp", "what can be read is used in memory");
+        loaded.settings.region = "de".into();
+        loaded.settings.save(&path).unwrap();
+        assert_eq!(std::fs::read(&path).unwrap(), written);
+
+        // Even when this build cannot read its values.
+        future["volume"] = "a format from the future".into();
+        let written = serde_json::to_vec(&future).unwrap();
+        std::fs::write(&path, &written).unwrap();
+        let loaded = Settings::load_checked(&path);
+        assert!(matches!(loaded.issue, Some(LoadIssue::Newer { .. })), "{:?}", loaded.issue);
+        loaded.settings.save(&path).unwrap();
+        assert_eq!(std::fs::read(&path).unwrap(), written);
+        assert!(backups(&path).is_empty());
+    }
+
+    #[test]
+    fn the_legacy_youtube_key_is_removed_and_the_version_raised() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("settings.json");
+        let mut legacy = serde_json::to_value(Settings::default()).unwrap();
+        legacy.as_object_mut().unwrap().remove("schema_version");
+        legacy["youtube_key"] = "AIza-not-a-real-key".into();
+        legacy["region"] = "de".into();
+        std::fs::write(&path, serde_json::to_vec(&legacy).unwrap()).unwrap();
+
+        let loaded = Settings::load_checked(&path);
+        assert_eq!(loaded.issue, None);
+        assert_eq!(loaded.settings.region, "de");
+        assert_eq!(loaded.settings.schema_version, SCHEMA_VERSION);
+        let rewritten = std::fs::read_to_string(&path).unwrap();
+        assert!(!rewritten.contains("youtube_key") && !rewritten.contains("AIza"), "{rewritten}");
+        let rewritten: serde_json::Value = serde_json::from_str(&rewritten).unwrap();
+        assert_eq!(rewritten["schema_version"], SCHEMA_VERSION);
+        assert_eq!(rewritten["layout_version"], 1, "older builds still see their layout as done");
+    }
+
+    #[test]
+    fn the_first_layout_migration_runs_once() {
+        let mut first = serde_json::to_value(Settings::default()).unwrap();
+        let object = first.as_object_mut().unwrap();
+        object.remove("schema_version");
+        object.remove("layout_version");
+        object.insert("collapsed".into(), false.into());
+        object.insert("accent".into(), serde_json::json!([178, 218, 119]));
+        let mut value = first.clone();
+        assert_eq!(migrate(&mut value), Migration { from: 0, rewrite: true });
+        let settings: Settings = serde_json::from_value(value).unwrap();
+        assert!(settings.collapsed);
+        assert_eq!(settings.accent, [23, 156, 255]);
+
+        // Version 1 already had it: an expanded sidebar stays expanded.
+        let mut value = first;
+        value["layout_version"] = 1.into();
+        assert_eq!(migrate(&mut value), Migration { from: 1, rewrite: true });
+        let settings: Settings = serde_json::from_value(value.clone()).unwrap();
+        assert!(!settings.collapsed);
+        assert_eq!(migrate(&mut value), Migration { from: SCHEMA_VERSION, rewrite: false });
     }
 
     /// Settings saved before the full-screen lyrics had options load with every option on, and
