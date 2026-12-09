@@ -24,6 +24,9 @@ All notable changes to Juniper Music are listed here. The format follows
   A new one must use Ctrl or Alt (or be F1–F12 or Space), may not be one text fields edit
   with, and may not belong to another action. Ctrl+F still opens search unless it is given to
   something else.
+- Settings → General → Queue and history: export the queue, recent listening and play counts
+  as JSON (song details only, no audio) to a file or the clipboard, and import such an export
+  from the clipboard: its songs go to Up Next and its history joins this one.
 - Screen readers hear the names, roles and states the interface gives its controls
   (`aria-label`, `role`, slider values, pressed, selected, expanded, disabled).
 

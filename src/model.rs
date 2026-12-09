@@ -103,7 +103,7 @@ pub struct Queue {
 impl Queue {
     fn remember(&mut self, track: Track) {
         self.history.push(track);
-        if self.history.len() > 512 {
+        if self.history.len() > HISTORY_LIMIT {
             self.history.remove(0);
         }
     }
@@ -163,7 +163,7 @@ impl Queue {
                 *count = count.saturating_add(1);
             }
             self.played.push(track.clone());
-            if self.played.len() > 128 {
+            if self.played.len() > PLAYED_LIMIT {
                 self.played.remove(0);
             }
         }
@@ -200,6 +200,131 @@ impl Queue {
 
     pub fn shuffle(&mut self) {
         self.upcoming.shuffle(&mut rand::rng());
+    }
+}
+
+/// What an export file says it is, so another JSON file is not read as one.
+pub const QUEUE_EXPORT_FORMAT: &str = "juniper-music-queue";
+const QUEUE_EXPORT_VERSION: u32 = 1;
+/// Largest export read back: far more than the lists below can hold.
+pub const MAX_QUEUE_EXPORT: usize = 8 * 1024 * 1024;
+const MAX_UPCOMING_IMPORT: usize = 5_000;
+const HISTORY_LIMIT: usize = 512;
+const PLAYED_LIMIT: usize = 128;
+const PLAY_COUNT_LIMIT: usize = 50_000;
+
+/// The queue and the listening history as an export file holds them: song details only, never
+/// audio or anything of the account.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct QueueExport {
+    pub format: String,
+    pub version: u32,
+    /// When it was written, in Unix seconds.
+    pub exported_at: i64,
+    pub current: Option<Track>,
+    pub upcoming: Vec<Track>,
+    /// Songs the queue moved past, oldest first.
+    pub history: Vec<Track>,
+    /// Songs that played, oldest first.
+    pub played: Vec<Track>,
+    /// How often each song played, by storefront and song id.
+    pub play_counts: HashMap<String, HashMap<String, u32>>,
+}
+
+/// Why an export could not be read back.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ImportError {
+    TooLarge,
+    NotJson,
+    /// JSON, but not a Juniper Music export.
+    NotAnExport,
+    /// An export from a newer Juniper Music.
+    Newer,
+}
+
+impl ImportError {
+    pub fn message(self) -> &'static str {
+        match self {
+            Self::TooLarge => crate::i18n::t("Файл слишком большой для экспорта очереди."),
+            Self::NotJson | Self::NotAnExport => crate::i18n::t("В буфере обмена нет экспорта очереди Juniper Music."),
+            Self::Newer => crate::i18n::t("Экспорт сделан более новой версией Juniper Music."),
+        }
+    }
+}
+
+impl QueueExport {
+    pub fn parse(text: &str) -> Result<Self, ImportError> {
+        if text.len() > MAX_QUEUE_EXPORT {
+            return Err(ImportError::TooLarge);
+        }
+        let value: serde_json::Value = serde_json::from_str(text.trim()).map_err(|_| ImportError::NotJson)?;
+        if value.get("format").and_then(serde_json::Value::as_str) != Some(QUEUE_EXPORT_FORMAT) {
+            return Err(ImportError::NotAnExport);
+        }
+        let export: Self = serde_json::from_value(value).map_err(|_| ImportError::NotAnExport)?;
+        if export.version > QUEUE_EXPORT_VERSION {
+            return Err(ImportError::Newer);
+        }
+        Ok(export)
+    }
+}
+
+impl Queue {
+    pub fn export(&self, exported_at: i64) -> QueueExport {
+        let mut queue = self.clone();
+        queue.restore_play_counts();
+        QueueExport {
+            format: QUEUE_EXPORT_FORMAT.to_owned(),
+            version: QUEUE_EXPORT_VERSION,
+            exported_at,
+            current: queue.current,
+            upcoming: queue.upcoming,
+            history: queue.history,
+            played: queue.played,
+            play_counts: queue.play_counts.unwrap_or_default(),
+        }
+    }
+
+    /// Puts an export's songs in Up Next, after the current song, and adds its history to this
+    /// one as older listening. Play counts keep the larger number, so importing twice changes
+    /// nothing. Returns how many songs went into Up Next.
+    pub fn import(&mut self, export: QueueExport) -> usize {
+        let upcoming: Vec<Track> = export
+            .current
+            .into_iter()
+            .chain(export.upcoming)
+            .filter(|track| !track.id.is_empty())
+            .take(MAX_UPCOMING_IMPORT)
+            .collect();
+        let added = upcoming.len();
+        self.upcoming = upcoming;
+        let older = |imported: Vec<Track>, own: &mut Vec<Track>, limit: usize| {
+            let mut merged: Vec<Track> = imported.into_iter().filter(|track| !track.id.is_empty()).collect();
+            merged.append(own);
+            let excess = merged.len().saturating_sub(limit);
+            merged.drain(..excess);
+            *own = merged;
+        };
+        older(export.history, &mut self.history, HISTORY_LIMIT);
+        older(export.played, &mut self.played, PLAYED_LIMIT);
+        self.restore_play_counts();
+        let counts = self.play_counts.get_or_insert_with(Default::default);
+        let mut room = PLAY_COUNT_LIMIT.saturating_sub(counts.values().map(HashMap::len).sum());
+        for (store, tracks) in export.play_counts {
+            for (id, count) in tracks {
+                let entry = counts.entry(store.clone()).or_default();
+                match entry.get_mut(&id) {
+                    Some(own) => *own = (*own).max(count),
+                    None if room > 0 => {
+                        entry.insert(id, count);
+                        room -= 1;
+                    }
+                    None => {}
+                }
+            }
+        }
+        added
     }
 }
 
@@ -1024,6 +1149,41 @@ impl Settings {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn a_queue_export_reads_back_and_importing_twice_changes_nothing_more() {
+        let song = |id: &str| Track { id: id.to_owned(), store: "us".to_owned(), title: id.to_owned(), duration: 1, ..Track::default() };
+        let mut queue = Queue::default();
+        queue.start(song("1"));
+        queue.log_playback();
+        queue.start(song("2"));
+        queue.log_playback();
+        queue.upcoming = vec![song("3"), song("4")];
+        let text = serde_json::to_string(&queue.export(1_800_000_000)).unwrap();
+        let export = QueueExport::parse(&text).unwrap();
+        assert_eq!(export.current.as_ref().map(|track| track.id.as_str()), Some("2"));
+        assert_eq!(export.play_counts["us"]["1"], 1);
+
+        let mut other = Queue::default();
+        other.start(song("9"));
+        other.log_playback();
+        assert_eq!(other.import(export.clone()), 3, "the current song leads Up Next");
+        assert_eq!(other.upcoming.iter().map(|track| track.id.as_str()).collect::<Vec<_>>(), ["2", "3", "4"]);
+        assert_eq!(other.current.as_ref().map(|track| track.id.as_str()), Some("9"), "what plays is left alone");
+        assert_eq!(other.recent().map(|track| track.id.as_str()).collect::<Vec<_>>(), ["9", "2", "1"]);
+        other.import(export);
+        assert_eq!(other.play_count(&song("1")), Some(1), "counts take the larger number, not the sum");
+        assert_eq!(other.play_count(&song("9")), Some(1));
+    }
+
+    #[test]
+    fn other_json_is_not_read_as_a_queue_export() {
+        assert_eq!(QueueExport::parse("not json"), Err(ImportError::NotJson));
+        assert_eq!(QueueExport::parse(r#"{"upcoming": []}"#), Err(ImportError::NotAnExport));
+        assert_eq!(QueueExport::parse(r#"{"format": "juniper-music-queue", "upcoming": 7}"#), Err(ImportError::NotAnExport));
+        assert_eq!(QueueExport::parse(r#"{"format": "juniper-music-queue", "version": 99}"#), Err(ImportError::Newer));
+        assert_eq!(QueueExport::parse(&" ".repeat(MAX_QUEUE_EXPORT + 1)), Err(ImportError::TooLarge));
+        assert!(QueueExport::parse(r#"{"format": "juniper-music-queue", "version": 1}"#).is_ok());
+    }
 
     use super::*;
 

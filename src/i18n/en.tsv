@@ -586,7 +586,7 @@ discord статус presence активность профиль	discord status
 расширения темы тема палитра каталог маркетплейс wave queue cosmic glass звёзды дата релиза артист smart	extensions themes theme palette catalog marketplace wave queue cosmic glass stars release date artist smart
 текст синхронизация сдвиг размер spicy beautiful перевод транслитерация ключ	lyrics sync offset size spicy beautiful translation romanization key
 цвет акцент светлая тёмная меню компакт анимации обложки видео	color accent light dark menu compact animations artwork video
-язык language запуск экран очередь выход мини-плеер поверх окон клавиши сочетания горячие обновления версия github	language язык startup screen queue quit exit mini player on top windows keys keyboard shortcuts hotkeys updates version github
+язык language запуск экран очередь выход мини-плеер поверх окон клавиши сочетания горячие обновления версия github экспорт импорт история	language язык startup screen queue quit exit mini player on top windows keys keyboard shortcuts hotkeys updates version github export import history
 # Radio
 Apple Music не вернул радиостанции для этого региона.	Apple Music returned no radio stations for this region.
 {} · остановлено	{} · stopped
@@ -871,3 +871,20 @@ Juniper Music уже открыт	Juniper Music is already open
 Сбросить: {}	Reset: {}
 Медиаклавиши	Media keys
 Закрыть окно, меню или поиск	Close a window, menu or search
+Файл слишком большой для экспорта очереди.	The file is too large for a queue export.
+В буфере обмена нет экспорта очереди Juniper Music.	The clipboard holds no Juniper Music queue export.
+Экспорт сделан более новой версией Juniper Music.	The export comes from a newer Juniper Music.
+Очередь и история	Queue and history
+Только сведения о песнях в JSON, без аудио.	Song details only, as JSON; no audio.
+Экспорт	Export
+Очередь, недавно прослушанное и число прослушиваний.	The queue, recently played songs and play counts.
+Очередь и история сохранены в файл.	The queue and history were saved to a file.
+Не удалось сохранить файл.	Could not save the file.
+Сохранить в файл	Save to a file
+Очередь и история скопированы.	The queue and history were copied.
+Не удалось скопировать.	Could not copy.
+Скопировать	Copy
+Импорт	Import
+Откройте файл экспорта, скопируйте его текст и нажмите «Вставить». Песни встанут в «Далее», история добавится к вашей.	Open an export file, copy its text and press “Paste”. Its songs go to Up Next and its history joins yours.
+Очередь и история загружены.	The queue and history were loaded.
+Вставить	Paste

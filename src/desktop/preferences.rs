@@ -71,7 +71,7 @@ impl Category {
     /// tries their translation, so both languages find the page.
     fn keywords(self) -> &'static str {
         match self {
-            Self::General => n_("язык language запуск экран очередь выход мини-плеер поверх окон клавиши сочетания горячие обновления версия github"),
+            Self::General => n_("язык language запуск экран очередь выход мини-плеер поверх окон клавиши сочетания горячие обновления версия github экспорт импорт история"),
             Self::Playback => n_("звук громкость качество aac lossless поток подготовка фон кроссфейд переход затухание"),
             Self::Appearance => n_("цвет акцент светлая тёмная меню компакт анимации обложки видео"),
             Self::Lyrics => n_("текст синхронизация сдвиг размер spicy beautiful перевод транслитерация ключ"),
@@ -285,7 +285,82 @@ fn GeneralSettings() -> Element {
                 button { class: "button", onclick: move |_| reveal_folder(&crate::journal::folder()), {t("Открыть папку")} }
             }
         }
+        QueueTransfer {}
         Hotkeys {}
+    }
+}
+
+/// Export and import of the queue and the listening history: song details in JSON, no audio.
+#[component]
+fn QueueTransfer() -> Element {
+    let ui = use_context::<Ui>();
+    let export = move || {
+        let now = time::OffsetDateTime::now_utc().unix_timestamp();
+        let export = ui.player.peek().settings.queue.export(now);
+        (now, serde_json::to_string_pretty(&export).unwrap_or_default())
+    };
+    rsx! {
+        Group { title: t("Очередь и история"), note: Some(t("Только сведения о песнях в JSON, без аудио.").to_owned()),
+            SettingRow { label: t("Экспорт"), hint: t("Очередь, недавно прослушанное и число прослушиваний."),
+                button { class: "button",
+                    onclick: move |_| {
+                        let (now, text) = export();
+                        spawn(async move {
+                            let saved = tokio::task::spawn_blocking(move || {
+                                let folder = crate::model::app_data().join("exports");
+                                std::fs::create_dir_all(&folder)?;
+                                let path = folder.join(format!("juniper-queue-{now}.json"));
+                                std::fs::write(&path, text).map(|()| path)
+                            }).await;
+                            match saved {
+                                Ok(Ok(path)) => {
+                                    reveal_file(&path);
+                                    ui.update(|p| p.notice(t("Очередь и история сохранены в файл.")));
+                                }
+                                _ => ui.update(|p| p.notice(t("Не удалось сохранить файл."))),
+                            }
+                        });
+                    },
+                    {t("Сохранить в файл")}
+                }
+                button { class: "button",
+                    onclick: move |_| {
+                        let (_, text) = export();
+                        spawn(async move {
+                            let copied = tokio::task::spawn_blocking(move || {
+                                arboard::Clipboard::new().and_then(|mut clipboard| clipboard.set_text(text))
+                            }).await.is_ok_and(|result| result.is_ok());
+                            ui.update(|p| p.notice(if copied { t("Очередь и история скопированы.") } else { t("Не удалось скопировать.") }));
+                        });
+                    },
+                    {t("Скопировать")}
+                }
+            }
+            SettingRow { label: t("Импорт"), hint: t("Откройте файл экспорта, скопируйте его текст и нажмите «Вставить». Песни встанут в «Далее», история добавится к вашей."),
+                button { class: "button",
+                    onclick: move |_| {
+                        spawn(async move {
+                            let text = tokio::task::spawn_blocking(|| arboard::Clipboard::new().and_then(|mut clipboard| clipboard.get_text())).await;
+                            let parsed = match text {
+                                Ok(Ok(text)) => crate::model::QueueExport::parse(&text),
+                                _ => Err(crate::model::ImportError::NotJson),
+                            };
+                            ui.update(|p| match parsed {
+                                Ok(export) => {
+                                    p.settings.queue.import(export);
+                                    p.changed();
+                                    p.notice(t("Очередь и история загружены."));
+                                }
+                                Err(error) => p.notice(error.message()),
+                            });
+                            let mut revision = ui.queue;
+                            *revision.write() += 1;
+                        });
+                    },
+                    {t("Вставить")}
+                }
+            }
+        }
     }
 }
 
