@@ -1,0 +1,83 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  CARGO_TERM_COLOR: always
+  # The headless UI tests render on the CPU; no GPU, account or network is needed.
+  RUST_BACKTRACE: 1
+
+jobs:
+  windows:
+    name: Windows (fmt, clippy, tests, release build)
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt, clippy
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Point Stylo at Python
+        shell: pwsh
+        run: echo "PYTHON3=$((Get-Command python).Source)" >> $env:GITHUB_ENV
+      - uses: Swatinem/rust-cache@v2
+      - name: Formatting
+        # The code base predates rustfmt; this reports drift without failing until it is formatted.
+        continue-on-error: true
+        run: cargo fmt --check
+      - name: Clippy
+        run: cargo clippy --all-targets --locked -- -D warnings
+      - name: Tests
+        run: cargo test --locked
+      - name: Release build
+        # The player only: Native Core is packaged by scripts/package.ps1 with its own toolchain.
+        run: cargo build --release --locked
+      - uses: actions/upload-artifact@v4
+        with:
+          name: juniper-music-windows-x64
+          path: target/release/juniper-music.exe
+          if-no-files-found: error
+
+  linux:
+    name: Linux (portable tests)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - name: Tests
+        # The whole crate builds on Linux; the Windows-only parts (window shell, system media
+        # controls, the EFS session) are cfg-gated. This covers the lyrics parsers, i18n,
+        # journal redaction, plugin manifests and sandbox limits, Listen Together's protocol,
+        # settings migration and the headless UI.
+        run: cargo test --locked
+
+  native-core:
+    name: Native Core (portable Go packages)
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: native-core
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: native-core/go.mod
+          cache-dependency-path: native-core/go.sum
+      - name: Vet
+        run: go vet ./...
+      - name: Tests
+        # No Apple SDK or account: the player runs against fakes, codecs against synthesized audio.
+        run: go test ./catalog ./stream ./codec ./player

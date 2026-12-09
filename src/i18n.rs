@@ -24,6 +24,7 @@ pub enum Language {
 }
 
 impl Language {
+    #[cfg(test)]
     pub const ALL: [Self; 2] = [Self::Russian, Self::English];
 
     pub fn code(self) -> &'static str {
@@ -260,6 +261,7 @@ pub fn tnf(n: u64, forms: &'static str, args: &[&dyn Display]) -> String {
 }
 
 /// Only the plural word for `n`, for text that shows the number elsewhere.
+#[allow(dead_code)]
 pub fn plural(n: u64, forms: &'static str) -> &'static str {
     let language = current();
     let text = match language {
@@ -494,33 +496,47 @@ pub(crate) mod tests {
         }
     }
 
-    /// Nothing the interface shows is forgotten: every Russian key in the Blitz UI and the
-    /// shared code it shows text from has an English entry.
-    #[test]
-    fn every_source_key_has_an_english_translation() {
+    /// Every Russian key of every source file but this one (its tests hold sample keys), by file.
+    fn all_source_keys() -> Vec<(String, String)> {
         let source = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
         let mut files = Vec::new();
-        rust_files(&source.join("desktop"), &mut files);
-        rust_files(&source.join("listen_together"), &mut files);
-        files.extend(
-            ["catalog.rs", "core.rs", "credentials.rs", "discord.rs", "engine.rs", "lyrics.rs", "lyrics/spicy.rs", "model.rs", "radio.rs"]
-                .map(|file| source.join(file)),
-        );
-        let mut missing = Vec::new();
-        let mut count = 0;
-        for file in files {
-            let text = std::fs::read_to_string(&file).expect("source file");
-            for key in source_keys(&text) {
-                count += 1;
-                if lookup(Language::English, &key).is_none() {
-                    missing.push(format!("{}: {key:?}", file.strip_prefix(&source).unwrap_or(&file).display()));
-                }
-            }
+        rust_files(&source, &mut files);
+        files.sort();
+        let mut keys = Vec::new();
+        for file in files.iter().filter(|file| **file != source.join("i18n.rs")) {
+            let text = std::fs::read_to_string(file).expect("source file");
+            let name = file.strip_prefix(&source).unwrap_or(file).display().to_string();
+            keys.extend(source_keys(&text).into_iter().map(|key| (name.clone(), key)));
         }
-        assert!(count > 600, "the scan found only {count} keys");
+        keys
+    }
+
+    /// Nothing the interface shows is forgotten: every Russian key in the sources has an
+    /// English entry.
+    #[test]
+    fn every_source_key_has_an_english_translation() {
+        let keys = all_source_keys();
+        assert!(keys.len() > 600, "the scan found only {} keys", keys.len());
+        let mut missing = keys
+            .iter()
+            .filter(|(_, key)| lookup(Language::English, key).is_none())
+            .map(|(file, key)| format!("{file}: {key:?}"))
+            .collect::<Vec<_>>();
         missing.sort();
         missing.dedup();
         assert!(missing.is_empty(), "no English text for:\n{}", missing.join("\n"));
+    }
+
+    /// And nothing is left over: every entry of a table is a key the sources still use.
+    #[test]
+    fn no_translation_is_orphaned() {
+        let mut used = all_source_keys().into_iter().map(|(_, key)| key).collect::<std::collections::HashSet<_>>();
+        // `russian_and_english_plurals` reads the English forms of this one.
+        used.insert("{n} песня|{n} песни|{n} песен".into());
+        for language in Language::ALL {
+            let orphans = language.table().iter().filter(|(key, _)| !used.contains(*key)).map(|(key, _)| *key).collect::<Vec<_>>();
+            assert!(orphans.is_empty(), "{language:?} entries no source uses:\n{orphans:#?}");
+        }
     }
 
     #[test]
