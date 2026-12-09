@@ -1,0 +1,64 @@
+name: Release
+
+# Push a tag such as v0.2.0 (matching `version` in Cargo.toml) to build the player and publish
+# a draft release with the zip and its SHA-256. The draft is reviewed and published by hand.
+on:
+  push:
+    tags: ["v*"]
+
+permissions:
+  contents: write
+
+jobs:
+  windows:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Point Stylo at Python
+        shell: pwsh
+        run: echo "PYTHON3=$((Get-Command python).Source)" >> $env:GITHUB_ENV
+      - uses: Swatinem/rust-cache@v2
+      - name: The tag matches Cargo.toml
+        shell: pwsh
+        run: |
+          $version = (Select-String -Path Cargo.toml -Pattern '^version = "(.+)"$').Matches[0].Groups[1].Value
+          if ("v$version" -ne $env:GITHUB_REF_NAME) { throw "Tag $env:GITHUB_REF_NAME does not match Cargo.toml version $version." }
+      - name: Tests
+        run: cargo test --locked
+      - name: Build
+        run: cargo build --release --locked
+      - name: Package
+        # The player only. Native Core needs the Apple Music Native Core 0.2.0 distribution and
+        # its own toolchain; scripts/package.ps1 builds the full package on a prepared machine.
+        shell: pwsh
+        run: |
+          $name = "JuniperMusic-$env:GITHUB_REF_NAME-windows-x64"
+          $stage = Join-Path $env:RUNNER_TEMP $name
+          New-Item -ItemType Directory -Path $stage | Out-Null
+          Copy-Item target\release\juniper-music.exe (Join-Path $stage 'Juniper Music.exe')
+          Copy-Item README.md, CHANGELOG.md, assets\Inter-OFL.txt -Destination $stage
+          Copy-Item assets\third-party -Destination $stage -Recurse
+          Copy-Item patches\anyrender_vello -Destination (Join-Path $stage 'third-party') -Recurse
+          if (Test-Path LICENSE) { Copy-Item LICENSE -Destination $stage }
+          Compress-Archive -Path $stage -DestinationPath "$name.zip"
+          $hash = (Get-FileHash "$name.zip" -Algorithm SHA256).Hash.ToLowerInvariant()
+          "$hash  $name.zip" | Out-File -Encoding ascii "$name.zip.sha256"
+          echo "ASSET=$name" >> $env:GITHUB_ENV
+      - name: Draft the release
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $notes = @"
+          Juniper Music $env:GITHUB_REF_NAME for Windows 11 x64. See CHANGELOG.md for what changed.
+
+          This archive holds the player. Keep the native-core folder of an existing installation
+          beside Juniper Music.exe, or build the full package with scripts/package.ps1.
+
+          SHA-256: $(Get-Content "$env:ASSET.zip.sha256")
+          "@
+          gh release create $env:GITHUB_REF_NAME "$env:ASSET.zip" "$env:ASSET.zip.sha256" --draft --title "Juniper Music $env:GITHUB_REF_NAME" --notes $notes

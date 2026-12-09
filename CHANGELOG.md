@@ -1,0 +1,38 @@
+# Changelog
+
+All notable changes to Juniper Music are listed here. The format follows
+[Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and versions follow
+[Semantic Versioning](https://semver.org/). A release is a `v*` tag matching `version` in
+`Cargo.toml`; `.github/workflows/release.yml` builds it.
+
+## [Unreleased]
+
+### Added
+- A settings file that does not parse is kept as `settings.corrupt-<time>.json` instead of
+  being overwritten by defaults, and the window says so once.
+- `docs/plugin-manifest.schema.json`, a JSON Schema of `plugin.json` for editors and CI.
+- Continuous integration on Windows and Linux, and a release workflow for `v*` tags.
+- Settings → General → Updates: once a day Juniper asks GitHub whether a newer release is out
+  and links to its page. Nothing is downloaded or installed. On by default; the switch turns it off.
+- Settings → Extensions → Artist data: a switch for each service (Yandex Music, Spotify).
+
+### Changed
+- Settings carry a `schema_version`; every migration of older files is in one place.
+- A settings file from a newer version of Juniper is left untouched for the session.
+- The plugin developer guide and the packaging script are part of the repository again.
+- An artist data service that fails rests for a while, longer after each failure; one whose
+  answers stop reading as expected three times in a row is off until restart.
+
+### Removed
+- An unused English entry («Пароль») and two unused methods of the artist favourites.
+
+## [0.1.0]
+
+The state of `main` up to commit `7af6a00`: the native Blitz player for Windows 11 x64 with
+Apple Music playback through Native Core, the library, search, artist pages, synchronized lyrics
+(Apple Music TTML, Spicy Lyrics, LRCLIB) with the Beautiful Lyrics and Spicy presets, the
+full-window lyrics stage, radio, themes, Liquid Glass, the plugin API with its catalogue,
+Listen Together, Discord Rich Presence, and the Russian and English interface.
+
+[Unreleased]: https://github.com/Sulfurite/JuniperMusic/compare/7af6a00...HEAD
+[0.1.0]: https://github.com/Sulfurite/JuniperMusic/tree/7af6a00
