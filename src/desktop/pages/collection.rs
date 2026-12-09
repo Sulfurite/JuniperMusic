@@ -48,9 +48,7 @@ pub(super) fn CollectionHeader(item: Collection, tracks: Vec<Track>) -> Element 
         .filter(|text| !text.is_empty())
         .collect::<Vec<_>>()
         .join(" · ");
-    let motion = player
-        .settings
-        .motion_artwork
+    let motion = (player.settings.motion_artwork && super::super::motion_allowed(&player.settings))
         .then(|| item.motion_square.clone())
         .flatten();
     let album = item.kind.ends_with("albums");

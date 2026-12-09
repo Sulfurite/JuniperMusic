@@ -35,6 +35,9 @@ All notable changes to Juniper Music are listed here. The format follows
   passes over hidden ones; Shift+Tab goes back; Enter and Space activate focused options,
   menu items and tabs as they do buttons.
 
+- Video covers and the moving starfield stop when Windows' "Animation effects" are off, as
+  the rest of the interface already did; before, only the Animations switch stopped them.
+
 ### Removed
 - An unused English entry («Пароль») and two unused methods of the artist favourites.
 

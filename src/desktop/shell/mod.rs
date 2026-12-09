@@ -49,6 +49,7 @@ pub(super) fn later(window: Window, action: impl FnOnce(&Window) + 'static) {
     });
 }
 
+/// Windows' "Animation effects" (Settings → Accessibility → Visual effects); on elsewhere.
 pub(super) fn system_animations_enabled() -> bool {
     #[cfg(windows)]
     {
@@ -58,6 +59,7 @@ pub(super) fn system_animations_enabled() -> bool {
         }
         const SPI_GETCLIENTAREAANIMATION: u32 = 0x1042;
         let mut enabled = 1;
+        // SAFETY: SPI_GETCLIENTAREAANIMATION writes a single BOOL to `enabled`.
         unsafe { SystemParametersInfoW(SPI_GETCLIENTAREAANIMATION, 0, &mut enabled, 0) };
         enabled != 0
     }

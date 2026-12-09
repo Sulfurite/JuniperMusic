@@ -181,6 +181,12 @@ impl Ui {
     }
 }
 
+/// Whether the interface may move: the Animations switch and Windows' own animation setting
+/// both allow it. Motion covers, the moving starfield and lyric animations follow it.
+pub(super) fn motion_allowed(settings: &Settings) -> bool {
+    settings.animations && shell::system_animations_enabled()
+}
+
 #[component]
 fn App() -> Element {
     let wake = use_hook(|| Arc::new(Notify::new()));
@@ -366,7 +372,7 @@ fn App() -> Element {
     let panel_open = player.queue_panel_open || player.lyrics_open;
     let mini = settings.mini;
     let lyric_stage = !mini && player.lyrics_stage && settings.extensions.lyric_stage;
-    let animations = settings.animations && shell::system_animations_enabled();
+    let animations = motion_allowed(settings);
     let theme_tokens = plugin_theme.map_or_else(|| themes::tokens(settings.palette), |plugin| plugin.tokens());
     let cover_tone = player
         .cover_tone
@@ -413,7 +419,7 @@ fn App() -> Element {
             "data-palette": settings.palette.key(),
             "data-plugin-theme": plugin_theme.map(|plugin| plugin.manifest.id.as_str()),
             "data-stars": settings.extensions.cosmic_sky.to_string(),
-            "data-stars-motion": (settings.extensions.cosmic_motion && settings.animations).to_string(),
+            "data-stars-motion": (settings.extensions.cosmic_motion && animations).to_string(),
             "data-mini-expanded": player.mini_expanded.to_string(),
             "data-lyrics-stage": lyric_stage.to_string(),
             "data-lyrics-style": settings.extensions.lyrics_style.key(),

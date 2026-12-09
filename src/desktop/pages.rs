@@ -180,7 +180,7 @@ fn PageBody(page: VisiblePage, view: View, tab: LibraryTab) -> Element {
     let page = &page.0;
     let data = page.collection.as_ref().or(player.collection.as_ref());
     let artist = data.filter(|item| view == View::Collection && is_artist(item));
-    let animation = player.settings.motion_artwork;
+    let animation = player.settings.motion_artwork && super::motion_allowed(&player.settings);
     let album_artist = data
         .filter(|item| view == View::Collection && item.kind.ends_with("albums"))
         .map(|item| item.artist.as_str());

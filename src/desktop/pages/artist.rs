@@ -126,7 +126,7 @@ pub(super) fn ArtistHero(item: Collection, tracks: Vec<Track>) -> Element {
     let menu_favorite = favorite_target.clone();
     // A small photo stretched across the page showed a blurred, blown-up strip of it: such an
     // artist gets a round portrait over the name instead. A large one still covers the page.
-    let square = item.small_art && !item.wide_art && !(player.settings.motion_artwork && item.motion_wide.is_some());
+    let square = item.small_art && !item.wide_art && !(player.settings.motion_artwork && super::super::motion_allowed(&player.settings) && item.motion_wide.is_some());
     let art_class = if item.wide_art {
         "artist-portrait wide"
     } else if square {
@@ -134,9 +134,7 @@ pub(super) fn ArtistHero(item: Collection, tracks: Vec<Track>) -> Element {
     } else {
         "artist-portrait"
     };
-    let motion = player
-        .settings
-        .motion_artwork
+    let motion = (player.settings.motion_artwork && super::super::motion_allowed(&player.settings))
         .then(|| {
             item.motion_wide
                 .clone()

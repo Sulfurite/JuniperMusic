@@ -105,7 +105,7 @@ impl StageBackdrop {
         if settings.extensions.lyric_stage_options.background != LyricStageBackground::Artwork {
             return None;
         }
-        let animate = settings.animations && super::super::shell::system_animations_enabled();
+        let animate = super::super::motion_allowed(settings);
         let grain = settings.extensions.lyric_stage_options.grain;
         if settings.extensions.lyrics_style != LyricsStyle::Spicy {
             return Some(Self { mode: LyricsBackground::Dynamic, artist: None, animated: animate, blur: 0.0, fps: 30, grain });
@@ -184,7 +184,7 @@ pub(super) fn LyricsPanel(#[props(default)] stage: bool) -> Element {
         .copied()
         .unwrap_or_default()
         .clamp(-5000, 5000);
-    let animate = player.settings.animations && super::super::shell::system_animations_enabled();
+    let animate = super::super::motion_allowed(&player.settings);
     let background = if spicy && options.artwork_background {
         options.background
     } else {
