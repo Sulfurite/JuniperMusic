@@ -282,6 +282,10 @@ fn App() -> Element {
                 structural |= player.poll_settings_write();
                 player.check_updates_when_due();
                 player.check_crossfade();
+                if player.check_sleep_timer() {
+                    structural = true;
+                    playback = true;
+                }
                 if player
                     .dirty
                     .is_some_and(|time| time.elapsed() >= Duration::from_millis(400))

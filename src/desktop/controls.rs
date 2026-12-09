@@ -1,7 +1,7 @@
 use super::{
     Ui,
     media::Cover,
-    player::{CollectionAction, Player, TrackAction, View, supports_collection_play},
+    player::{CollectionAction, Player, SleepTimer, TrackAction, View, supports_collection_play},
     release_date::{Placement, ReleaseDate},
     request_close, search, shell, time_text,
 };
@@ -1241,10 +1241,34 @@ fn NowPlaying() -> Element {
                 ContextMenu { label: t("Действия с треком"), class: "now-menu",
                     if let Some(quality) = quality { div { class: "menu-note", "{quality}" } }
                     TrackMenu { track }
+                    SleepMenu {}
                 }
             }
             if !edge_progress { NowProgress {} }
             ReleaseDate { placement: Placement::Pill }
+        }
+    }
+}
+
+/// The sleep timer: stop at the end of the song or after some minutes.
+#[component]
+fn SleepMenu() -> Element {
+    let ui = use_context::<Ui>();
+    let _ = ui.playback.read();
+    let sleep = ui.player.peek().sleep;
+    rsx! {
+        Submenu { label: t("Таймер сна"),
+            if let Some(sleep) = sleep { div { class: "menu-note", {sleep.describe()} } }
+            button { onclick: move |_| ui.update(|p| p.set_sleep(Some(SleepTimer::AfterSong))), {t("В конце песни")} }
+            for minutes in [15_u64, 30, 45, 60, 90] {
+                button { key: "{minutes}",
+                    onclick: move |_| ui.update(|p| p.set_sleep(Some(SleepTimer::At(std::time::Instant::now() + std::time::Duration::from_secs(minutes * 60))))),
+                    {tf("Через {} мин", &[&minutes])}
+                }
+            }
+            if sleep.is_some() {
+                button { onclick: move |_| ui.update(|p| p.set_sleep(None)), {t("Выключить таймер")} }
+            }
         }
     }
 }

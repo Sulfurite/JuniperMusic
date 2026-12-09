@@ -848,3 +848,10 @@ Juniper Music уже открыт	Juniper Music is already open
 Плавный переход	Crossfade
 Конец песни затихает, следующая нарастает. Песни не накладываются: ядро играет одну за раз.	The end of a song fades out and the next one fades in. They do not overlap: the core plays one song at a time.
 Выключен	Off
+Таймер сна: музыка остановлена.	Sleep timer: the music has stopped.
+Остановится в конце песни	Stops at the end of the song
+Остановится через {} мин	Stops in {} min
+Таймер сна	Sleep timer
+В конце песни	At the end of the song
+Через {} мин	In {} min
+Выключить таймер	Turn off the timer

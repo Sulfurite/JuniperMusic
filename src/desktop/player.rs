@@ -1,5 +1,5 @@
 use crate::{
-    i18n::{n_, t},
+    i18n::{n_, t, tf},
     artist_data::{ArtistInfo, Lookup, Provider},
     catalog::{
         ApiError, ArtistSection, Collection, FavoriteKey, FavoriteTarget, Page, Storefront,
@@ -176,6 +176,27 @@ fn favorite_error(error: ApiError) -> &'static str {
     }
 }
 
+/// When the sleep timer stops the music.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(super) enum SleepTimer {
+    /// At the end of the song that plays when it ends, instead of going on to the next.
+    AfterSong,
+    /// Pauses at this moment.
+    At(Instant),
+}
+
+impl SleepTimer {
+    pub(super) fn describe(self) -> String {
+        match self {
+            Self::AfterSong => t("Остановится в конце песни").to_owned(),
+            Self::At(deadline) => {
+                let minutes = deadline.saturating_duration_since(Instant::now()).as_secs().div_ceil(60).max(1);
+                tf("Остановится через {} мин", &[&minutes])
+            }
+        }
+    }
+}
+
 pub(super) struct Player {
     pub(super) engine: Option<Engine>,
     pub(super) connection: Connection,
@@ -205,6 +226,8 @@ pub(super) struct Player {
     pub(super) end_gate: EndGate,
     /// The generation whose ending is fading out for a crossfade.
     fade_out: Option<u64>,
+    /// When playback stops by itself; set from the player's menu, for this run only.
+    pub(super) sleep: Option<SleepTimer>,
     pub(super) logged_playback: Option<u64>,
     pub(super) state: State,
     pub(super) synced: Instant,
@@ -288,6 +311,7 @@ impl Player {
             generation: 0,
             end_gate: EndGate::default(),
             fade_out: None,
+            sleep: None,
             logged_playback: None,
             state: State::default(),
             synced: Instant::now(),
@@ -500,7 +524,12 @@ impl Player {
                     self.seek_to(position);
                 }
                 if self.end_gate.consume(generation, self.state.status) && self.radio.is_none() {
-                    self.next(true);
+                    if self.sleep == Some(SleepTimer::AfterSong) {
+                        self.sleep = None;
+                        self.notice(t("Таймер сна: музыка остановлена."));
+                    } else {
+                        self.next(true);
+                    }
                     // `launch_at` fades the next song in; with none started the volume comes back.
                     self.cancel_fade();
                 }
@@ -1389,6 +1418,24 @@ impl Player {
         self.send(Command::Fade { to: 0.0, over: Duration::from_millis(remaining) });
     }
 
+    pub(super) fn set_sleep(&mut self, sleep: Option<SleepTimer>) {
+        self.sleep = sleep;
+    }
+
+    /// Pauses playback once the sleep timer's time has come; returns whether it did.
+    pub(super) fn check_sleep_timer(&mut self) -> bool {
+        let Some(SleepTimer::At(deadline)) = self.sleep else { return false };
+        if Instant::now() < deadline {
+            return false;
+        }
+        self.sleep = None;
+        if self.playback_running() {
+            self.toggle();
+        }
+        self.notice(t("Таймер сна: музыка остановлена."));
+        true
+    }
+
     /// Brings the volume back when the listener interrupts a fading ending.
     pub(super) fn cancel_fade(&mut self) {
         if self.fade_out.take().is_some() {
@@ -1610,6 +1657,26 @@ mod tests {
         playing_at(&mut player, 25_000);
         player.check_crossfade();
         assert_eq!(player.fade_out, None);
+    }
+
+    #[test]
+    fn sleep_timer_stops_at_the_end_of_the_song_or_when_its_time_comes() {
+        let mut player = signed_in();
+        player.settings.queue.upcoming.push(song("2"));
+        player.launch(song("1"));
+        player.set_sleep(Some(SleepTimer::AfterSong));
+        let generation = player.generation;
+        player.receive(Event::Playback(generation, State { status: Playback::Ended, ..State::default() }));
+        assert_eq!(player.generation, generation, "no next song starts");
+        assert_eq!(player.sleep, None, "the timer is used up");
+        assert_eq!(player.settings.queue.upcoming.len(), 1);
+
+        player.set_sleep(Some(SleepTimer::At(Instant::now() + Duration::from_secs(60))));
+        assert!(!player.check_sleep_timer());
+        player.set_sleep(Some(SleepTimer::At(Instant::now())));
+        assert!(player.check_sleep_timer());
+        assert_eq!(player.sleep, None);
+        assert!(player.notice.is_some());
     }
 
     #[test]

@@ -18,6 +18,8 @@ All notable changes to Juniper Music are listed here. The format follows
 - Settings → Playback → Crossfade (off by default, 2–12 s): the end of a song fades out and
   the next one fades in, also after a skip during the fade or when a Listen Together host
   moves on. Native Core plays one song at a time, so the two do not overlap.
+- A sleep timer in the player's menu: stop at the end of the song, or pause after 15 to
+  90 minutes. It lasts until it fires or the app closes.
 - Screen readers hear the names, roles and states the interface gives its controls
   (`aria-label`, `role`, slider values, pressed, selected, expanded, disabled).
 
