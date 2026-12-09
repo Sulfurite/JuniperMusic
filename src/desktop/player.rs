@@ -228,6 +228,8 @@ pub(super) struct Player {
     fade_out: Option<u64>,
     /// When playback stops by itself; set from the player's menu, for this run only.
     pub(super) sleep: Option<SleepTimer>,
+    /// The action whose new hotkey the settings wait for.
+    pub(super) hotkey_capture: Option<super::hotkeys::Action>,
     pub(super) logged_playback: Option<u64>,
     pub(super) state: State,
     pub(super) synced: Instant,
@@ -312,6 +314,7 @@ impl Player {
             end_gate: EndGate::default(),
             fade_out: None,
             sleep: None,
+            hotkey_capture: None,
             logged_playback: None,
             state: State::default(),
             synced: Instant::now(),

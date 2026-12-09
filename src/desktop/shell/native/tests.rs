@@ -772,3 +772,31 @@ fn screen_readers_get_aria_names_roles_and_values() {
     let song = node("song");
     assert_eq!((song.role(), song.label(), song.is_selected()), (Role::ListBoxOption, Some("Песня"), Some(true)));
 }
+
+#[test]
+fn only_bound_hotkeys_leave_the_page_and_text_fields_keep_their_own() {
+    use crate::model::Hotkey;
+    use winit::keyboard::ModifiersState;
+
+    let ctrl_j = Hotkey { key: "j".to_owned(), ctrl: true, ..Hotkey::default() };
+    let ctrl_a = Hotkey { key: "a".to_owned(), ctrl: true, ..Hotkey::default() };
+    let bound = [ctrl_j, ctrl_a];
+    let press = |bound: &[Hotkey], capture, letter: &str, code, text_input| {
+        shortcut_in(bound, capture, &WinitKey::Character(letter.into()), PhysicalKey::Code(code), ModifiersState::CONTROL, text_input, false)
+    };
+    // A bound hotkey works in any layout and in a text field.
+    assert!(matches!(
+        press(&bound, false, "о", KeyCode::KeyJ, true),
+        Some(WindowEvent::Shortcut { key: Key::Character(key), .. }) if key == "j"
+    ));
+    // Select all stays with the field even when bound, and works as a hotkey elsewhere.
+    assert!(press(&bound, false, "a", KeyCode::KeyA, true).is_none());
+    assert!(press(&bound, false, "a", KeyCode::KeyA, false).is_some());
+    // An unbound key is typed, not taken, unless the settings wait for a new hotkey.
+    assert!(press(&[], false, "q", KeyCode::KeyQ, false).is_none());
+    assert!(press(&[], true, "q", KeyCode::KeyQ, true).is_some());
+    let f5 = shortcut_in(&[], true, &WinitKey::Named(NamedKey::F5), PhysicalKey::Code(KeyCode::F5), ModifiersState::empty(), false, false);
+    assert!(matches!(f5, Some(WindowEvent::Shortcut { key: Key::F5, .. })));
+    let shift = shortcut_in(&[], true, &WinitKey::Named(NamedKey::Shift), PhysicalKey::Code(KeyCode::ShiftLeft), ModifiersState::SHIFT, false, false);
+    assert!(shift.is_none(), "a modifier alone is not a hotkey");
+}

@@ -1,6 +1,7 @@
 #[cfg(windows)]
 mod artwork;
 mod controls;
+mod hotkeys;
 mod listen_together;
 mod lyric_sync;
 mod marketplace;
@@ -373,6 +374,7 @@ fn App() -> Element {
     let mini = settings.mini;
     let lyric_stage = !mini && player.lyrics_stage && settings.extensions.lyric_stage;
     let animations = motion_allowed(settings);
+    shell::bind_hotkeys(hotkeys::bound(settings));
     let theme_tokens = plugin_theme.map_or_else(|| themes::tokens(settings.palette), |plugin| plugin.tokens());
     let cover_tone = player
         .cover_tone

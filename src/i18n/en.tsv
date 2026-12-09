@@ -518,7 +518,6 @@ discord статус presence активность профиль	discord status
 Попробуем ещё раз через минуту.	We'll try again in a minute.
 Портал разработчика	Developer portal
 Почта или телефон	Email or phone
-Предыдущий / следующий	Previous / next
 Применить сейчас	Apply now
 Приоритет источников	Source priority
 Пробел	Space
@@ -855,3 +854,20 @@ Juniper Music уже открыт	Juniper Music is already open
 В конце песни	At the end of the song
 Через {} мин	In {} min
 Выключить таймер	Turn off the timer
+Громче	Volume up
+Тише	Volume down
+Остановить	Stop
+Альбом текущего трека	Album of the current track
+Это сочетание нужно полям ввода или системе.	Text fields or the system need this shortcut.
+Нужен Ctrl или Alt, клавиша F1–F12 или пробел.	Use Ctrl or Alt, a key from F1 to F12, or Space.
+Это сочетание уже у другого действия.	Another action already has this shortcut.
+Нажмите «Изменить», затем новое сочетание; Esc — отмена.	Press “Change”, then the new shortcut; Esc cancels.
+Нажмите сочетание…	Press a shortcut…
+Не назначено	Not set
+Изменить: {}	Change: {}
+Изменить	Change
+Отключить: {}	Turn off: {}
+Отключить	Turn off
+Сбросить: {}	Reset: {}
+Медиаклавиши	Media keys
+Закрыть окно, меню или поиск	Close a window, menu or search

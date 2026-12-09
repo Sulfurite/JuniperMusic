@@ -1,4 +1,5 @@
 use super::{
+    hotkeys,
     Ui,
     media::Cover,
     player::{CollectionAction, Player, SleepTimer, TrackAction, View, supports_collection_play},
@@ -1446,20 +1447,8 @@ pub(super) fn native_shortcut(ui: Ui, key: Key, modifiers: Modifiers) {
 }
 
 fn run_shortcut(ui: Ui, key: Key, modifiers: Modifiers) -> bool {
-    let control = modifiers.contains(Modifiers::CONTROL);
-    let shift = modifiers.contains(Modifiers::SHIFT);
-    let alt = modifiers.contains(Modifiers::ALT);
-    if control
-        && shift
-        && !alt
-        && let Key::Character(character) = &key
-    {
-        let window = shell::window();
-        match character.to_ascii_lowercase().as_str() {
-            "m" => shell::later(window, move |window| toggle_mini(ui, window)),
-            "f" => shell::later(window, |window| window.toggle_fullscreen()),
-            _ => return false,
-        }
+    if let Some(action) = ui.player.peek().hotkey_capture {
+        capture_hotkey(ui, action, &key, modifiers);
         return true;
     }
     if key == Key::Escape && ui.player.peek().lyrics_options {
@@ -1474,58 +1463,98 @@ fn run_shortcut(ui: Ui, key: Key, modifiers: Modifiers) -> bool {
         search::close(ui);
         return true;
     }
-    if control && !alt && !shift && matches!(&key, Key::Character(key) if matches!(key.as_str(), "f" | "k")) {
-        if search::is_open(ui) {
-            search::close(ui);
-        } else {
-            if ui.player.peek().settings.mini {
-                shell::later(shell::window(), move |window| toggle_mini(ui, window));
-            }
-            search::open(ui, "");
-        }
+    let hotkey = hotkeys::of(&key, modifiers);
+    let bound = hotkey.as_ref().and_then(|hotkey| hotkeys::action_for(&ui.player.peek().settings, hotkey));
+    let search_alias = modifiers == Modifiers::CONTROL && matches!(&key, Key::Character(key) if key == "f");
+    if let Some(action) = bound.or(search_alias.then_some(hotkeys::Action::Search)) {
+        run_hotkey(ui, action);
         return true;
     }
-    let action: fn(&mut Player) = match (control, alt, shift, &key) {
-        (false, true, false, Key::ArrowLeft) | (_, _, _, Key::BrowserBack) => Player::go_back,
-        (false, true, false, Key::ArrowRight) | (_, _, _, Key::BrowserForward) => {
-            Player::go_forward
-        }
-        (true, false, false, Key::ArrowLeft) => Player::previous,
-        (true, false, false, Key::ArrowRight) => |p| p.next(false),
-        (true, false, false, Key::ArrowUp) => {
-            |p| p.set_volume((p.effective_volume() + 5.0).min(100.0))
-        }
-        (true, false, false, Key::ArrowDown) => {
-            |p| p.set_volume((p.effective_volume() - 5.0).max(0.0))
-        }
-        (false, false, false, Key::Character(key)) if key == " " => Player::toggle,
-        (_, _, _, Key::MediaPlayPause) => Player::toggle,
-        (_, _, _, Key::MediaPlay) => |p| {
+    let action: fn(&mut Player) = match &key {
+        Key::BrowserBack => Player::go_back,
+        Key::BrowserForward => Player::go_forward,
+        Key::MediaPlayPause => Player::toggle,
+        Key::MediaPlay => |p| {
             if !p.playback_running() {
                 p.toggle();
             }
         },
-        (_, _, _, Key::MediaPause) => |p| {
+        Key::MediaPause => |p| {
             if p.playback_running() {
                 p.toggle();
             }
         },
-        (_, _, _, Key::MediaTrackPrevious) => Player::previous,
-        (_, _, _, Key::MediaTrackNext) => |p| p.next(false),
-        (_, _, _, Key::MediaStop) => |p| p.send(Command::Stop(p.generation)),
-        (false, false, false, Key::Escape) if ui.player.peek().lyrics_stage => {
-            |p| p.lyrics_stage = false
-        }
-        (true, false, false, Key::Character(key)) => match key.as_str() {
-            "." => |p| p.send(Command::Stop(p.generation)),
-            "," => |p| p.navigate(View::Settings),
-            "l" => Player::open_current_album,
-            _ => return false,
-        },
+        Key::MediaTrackPrevious => Player::previous,
+        Key::MediaTrackNext => |p| p.next(false),
+        Key::MediaStop => |p| p.send(Command::Stop(p.generation)),
+        Key::Escape if modifiers.is_empty() && ui.player.peek().lyrics_stage => |p| p.lyrics_stage = false,
         _ => return false,
     };
     ui.update(action);
     true
+}
+
+/// Does what a hotkey is for.
+fn run_hotkey(ui: Ui, action: hotkeys::Action) {
+    use hotkeys::Action;
+    let player: fn(&mut Player) = match action {
+        Action::MiniPlayer => {
+            shell::later(shell::window(), move |window| toggle_mini(ui, window));
+            return;
+        }
+        Action::Fullscreen => {
+            shell::later(shell::window(), |window| window.toggle_fullscreen());
+            return;
+        }
+        Action::Search => {
+            if search::is_open(ui) {
+                search::close(ui);
+            } else {
+                if ui.player.peek().settings.mini {
+                    shell::later(shell::window(), move |window| toggle_mini(ui, window));
+                }
+                search::open(ui, "");
+            }
+            return;
+        }
+        Action::PlayPause => Player::toggle,
+        Action::Previous => Player::previous,
+        Action::Next => |p| p.next(false),
+        Action::VolumeUp => |p| p.set_volume((p.effective_volume() + 5.0).min(100.0)),
+        Action::VolumeDown => |p| p.set_volume((p.effective_volume() - 5.0).max(0.0)),
+        Action::Stop => |p| p.send(Command::Stop(p.generation)),
+        Action::Back => Player::go_back,
+        Action::Forward => Player::go_forward,
+        Action::Settings => |p| p.navigate(View::Settings),
+        Action::CurrentAlbum => Player::open_current_album,
+    };
+    ui.update(player);
+}
+
+/// Waits for the settings' new hotkey: Escape gives up, a refused one says why and keeps waiting.
+fn capture_hotkey(ui: Ui, action: hotkeys::Action, key: &Key, modifiers: Modifiers) {
+    if *key == Key::Escape && modifiers.is_empty() {
+        stop_hotkey_capture(ui);
+        return;
+    }
+    let Some(hotkey) = hotkeys::of(key, modifiers) else { return };
+    match hotkeys::check(&ui.player.peek().settings, action, &hotkey) {
+        Ok(()) => {
+            ui.settings(|s| hotkeys::set(s, action, Some(hotkey)));
+            stop_hotkey_capture(ui);
+        }
+        Err(refusal) => ui.update(|p| p.notice(refusal.message())),
+    }
+}
+
+pub(super) fn start_hotkey_capture(ui: Ui, action: hotkeys::Action) {
+    shell::capture_keys(true);
+    ui.update(|p| p.hotkey_capture = Some(action));
+}
+
+pub(super) fn stop_hotkey_capture(ui: Ui) {
+    shell::capture_keys(false);
+    ui.update(|p| p.hotkey_capture = None);
 }
 
 #[cfg(test)]

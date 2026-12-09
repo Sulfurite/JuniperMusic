@@ -264,7 +264,49 @@ pub(super) fn scroll_node(doc: &mut BaseDocument, id: usize, x: f64, y: f64) {
     }
 }
 
+/// The hotkeys the window passes on to the app; `None` until the settings bind them.
+static BOUND: std::sync::RwLock<Option<Vec<crate::model::Hotkey>>> = std::sync::RwLock::new(None);
+/// Set while the settings wait for a new hotkey: every key goes to the app.
+static CAPTURE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// The hotkeys in use, from the settings.
+pub(in crate::desktop) fn bind_hotkeys(hotkeys: Vec<crate::model::Hotkey>) {
+    let mut bound = BOUND.write().unwrap_or_else(std::sync::PoisonError::into_inner);
+    if bound.as_ref() != Some(&hotkeys) {
+        *bound = Some(hotkeys);
+    }
+}
+
+/// Sends every key to the app while the settings wait for a new hotkey.
+pub(in crate::desktop) fn capture_keys(on: bool) {
+    CAPTURE.store(on, std::sync::atomic::Ordering::Relaxed);
+}
+
 pub(super) fn shortcut(
+    key: &WinitKey,
+    physical_key: PhysicalKey,
+    mods: winit::keyboard::ModifiersState,
+    text_input: bool,
+    control: bool,
+) -> Option<WindowEvent> {
+    let bound = BOUND.read().unwrap_or_else(std::sync::PoisonError::into_inner);
+    let defaults;
+    let bound = match bound.as_ref() {
+        Some(bound) => bound.as_slice(),
+        None => {
+            defaults = super::super::super::hotkeys::default_bound();
+            defaults.as_slice()
+        }
+    };
+    let capture = CAPTURE.load(std::sync::atomic::Ordering::Relaxed);
+    shortcut_in(bound, capture, key, physical_key, mods, text_input, control)
+}
+
+/// Turns a key press into a window shortcut when it is a fixed key (media keys, Escape) or a
+/// bound hotkey that does not take a key away from a text field or a focused control.
+pub(super) fn shortcut_in(
+    bound: &[crate::model::Hotkey],
+    capture: bool,
     key: &WinitKey,
     physical_key: PhysicalKey,
     mods: winit::keyboard::ModifiersState,
@@ -275,62 +317,46 @@ pub(super) fn shortcut(
     let shift = mods.shift_key();
     let alt = mods.alt_key();
     let meta = mods.super_key();
-    let key = match key {
-        WinitKey::Named(NamedKey::BrowserBack) => Key::BrowserBack,
-        WinitKey::Named(NamedKey::BrowserForward) => Key::BrowserForward,
-        WinitKey::Named(NamedKey::MediaPlayPause) => Key::MediaPlayPause,
-        WinitKey::Named(NamedKey::MediaTrackNext) => Key::MediaTrackNext,
-        WinitKey::Named(NamedKey::MediaTrackPrevious) => Key::MediaTrackPrevious,
-        WinitKey::Named(NamedKey::MediaStop) => Key::MediaStop,
-        WinitKey::Named(NamedKey::ArrowLeft)
-            if (ctrl ^ alt) && !shift && !meta && (!text_input || alt) =>
-        {
-            Key::ArrowLeft
-        }
-        WinitKey::Named(NamedKey::ArrowRight)
-            if (ctrl ^ alt) && !shift && !meta && (!text_input || alt) =>
-        {
-            Key::ArrowRight
-        }
-        WinitKey::Named(NamedKey::ArrowUp) if ctrl && !alt && !shift && !meta && !text_input => {
-            Key::ArrowUp
-        }
-        WinitKey::Named(NamedKey::ArrowDown) if ctrl && !alt && !shift && !meta && !text_input => {
-            Key::ArrowDown
-        }
-        WinitKey::Named(NamedKey::Space) if !text_input && !control && mods.is_empty() => {
-            Key::Character(" ".into())
-        }
-        WinitKey::Character(value)
-            if !text_input && !control && mods.is_empty() && value.as_str() == " " =>
-        {
-            Key::Character(" ".into())
-        }
-        WinitKey::Character(value) if ctrl && !alt && !meta => {
-            let value = if value.is_ascii() {
-                value.to_ascii_lowercase()
-            } else {
-                match physical_key {
-                    PhysicalKey::Code(KeyCode::KeyF) => "f",
-                    PhysicalKey::Code(KeyCode::KeyK) => "k",
-                    PhysicalKey::Code(KeyCode::KeyL) => "l",
-                    PhysicalKey::Code(KeyCode::KeyM) => "m",
-                    PhysicalKey::Code(KeyCode::Comma) => ",",
-                    PhysicalKey::Code(KeyCode::Period) => ".",
-                    _ => return None,
-                }
-                .into()
+    let fixed = match key {
+        WinitKey::Named(NamedKey::BrowserBack) => Some(Key::BrowserBack),
+        WinitKey::Named(NamedKey::BrowserForward) => Some(Key::BrowserForward),
+        WinitKey::Named(NamedKey::MediaPlayPause) => Some(Key::MediaPlayPause),
+        WinitKey::Named(NamedKey::MediaTrackNext) => Some(Key::MediaTrackNext),
+        WinitKey::Named(NamedKey::MediaTrackPrevious) => Some(Key::MediaTrackPrevious),
+        WinitKey::Named(NamedKey::MediaStop) => Some(Key::MediaStop),
+        WinitKey::Named(NamedKey::Escape) if mods.is_empty() && (capture || !text_input) => Some(Key::Escape),
+        WinitKey::Named(NamedKey::F9) if mods.is_empty() => Some(Key::F9),
+        _ => None,
+    };
+    let key = match fixed {
+        Some(key) => key,
+        None if meta => return None,
+        None => {
+            let key = app_key(key, physical_key, ctrl || alt)?;
+            let hotkey = crate::model::Hotkey {
+                key: super::super::super::hotkeys::key_name(&key)?,
+                ctrl,
+                alt,
+                shift,
             };
-            if (shift && !matches!(value.as_str(), "m" | "f"))
-                || (!shift && !matches!(value.as_str(), "." | "," | "f" | "k" | "l"))
+            // Ctrl+F opens search too, unless the user gave it to something else.
+            let search_alias = ctrl && !alt && !shift && hotkey.key == "f";
+            let modifier_keys = matches!(
+                key,
+                Key::Control | Key::Shift | Key::Alt | Key::AltGraph | Key::Meta | Key::Super
+            );
+            if capture {
+                if modifier_keys {
+                    return None;
+                }
+            } else if !(bound.contains(&hotkey) || search_alias)
+                || (text_input && !passes_text_input(&hotkey))
+                || (control && hotkey.key == "Space")
             {
                 return None;
             }
-            Key::Character(value)
+            key
         }
-        WinitKey::Named(NamedKey::Escape) if mods.is_empty() && !text_input => Key::Escape,
-        WinitKey::Named(NamedKey::F9) if mods.is_empty() => Key::F9,
-        _ => return None,
     };
     let mut modifiers = Modifiers::empty();
     modifiers.set(Modifiers::CONTROL, ctrl);
@@ -338,4 +364,129 @@ pub(super) fn shortcut(
     modifiers.set(Modifiers::ALT, alt);
     modifiers.set(Modifiers::META, meta);
     Some(WindowEvent::Shortcut { key, modifiers })
+}
+
+/// Whether a hotkey may act while a text field has focus: it needs Ctrl or Alt and must not be
+/// one the field edits with (select all, clipboard, undo, moving by words, deleting words).
+fn passes_text_input(hotkey: &crate::model::Hotkey) -> bool {
+    let function = hotkey.key.len() > 1 && hotkey.key.starts_with('F') && hotkey.key[1..].parse::<u8>().is_ok();
+    if function {
+        return true;
+    }
+    if !(hotkey.ctrl || hotkey.alt) {
+        return false;
+    }
+    let editing_letter = matches!(hotkey.key.as_str(), "a" | "c" | "v" | "x" | "z" | "y");
+    let caret_key = matches!(
+        hotkey.key.as_str(),
+        "ArrowLeft" | "ArrowRight" | "ArrowUp" | "ArrowDown" | "Home" | "End" | "Backspace" | "Delete"
+    );
+    !(hotkey.ctrl && !hotkey.alt && (editing_letter || caret_key))
+}
+
+/// The key as the app names it. With Ctrl or Alt held, a character key is named by its place
+/// on a US keyboard, so a hotkey works in any layout (Ctrl+F is Ctrl+А in Russian).
+fn app_key(key: &WinitKey, physical_key: PhysicalKey, modified: bool) -> Option<Key> {
+    Some(match key {
+        WinitKey::Named(NamedKey::Space) => Key::Character(" ".into()),
+        WinitKey::Named(NamedKey::ArrowLeft) => Key::ArrowLeft,
+        WinitKey::Named(NamedKey::ArrowRight) => Key::ArrowRight,
+        WinitKey::Named(NamedKey::ArrowUp) => Key::ArrowUp,
+        WinitKey::Named(NamedKey::ArrowDown) => Key::ArrowDown,
+        WinitKey::Named(NamedKey::Home) => Key::Home,
+        WinitKey::Named(NamedKey::End) => Key::End,
+        WinitKey::Named(NamedKey::PageUp) => Key::PageUp,
+        WinitKey::Named(NamedKey::PageDown) => Key::PageDown,
+        WinitKey::Named(NamedKey::Insert) => Key::Insert,
+        WinitKey::Named(NamedKey::Delete) => Key::Delete,
+        WinitKey::Named(NamedKey::Backspace) => Key::Backspace,
+        WinitKey::Named(NamedKey::Enter) => Key::Enter,
+        WinitKey::Named(NamedKey::Tab) => Key::Tab,
+        WinitKey::Named(NamedKey::Escape) => Key::Escape,
+        WinitKey::Named(NamedKey::Control) => Key::Control,
+        WinitKey::Named(NamedKey::Shift) => Key::Shift,
+        WinitKey::Named(NamedKey::Alt) => Key::Alt,
+        WinitKey::Named(NamedKey::AltGraph) => Key::AltGraph,
+        WinitKey::Named(NamedKey::Super) => Key::Super,
+        WinitKey::Named(named) => function_key(*named)?,
+        WinitKey::Character(value) if value.as_str() == " " => Key::Character(" ".into()),
+        WinitKey::Character(value) => match (modified, us_key(physical_key)) {
+            (true, Some(latin)) => Key::Character(latin.into()),
+            _ => Key::Character(value.to_lowercase()),
+        },
+        _ => return None,
+    })
+}
+
+fn function_key(key: NamedKey) -> Option<Key> {
+    Some(match key {
+        NamedKey::F1 => Key::F1,
+        NamedKey::F2 => Key::F2,
+        NamedKey::F3 => Key::F3,
+        NamedKey::F4 => Key::F4,
+        NamedKey::F5 => Key::F5,
+        NamedKey::F6 => Key::F6,
+        NamedKey::F7 => Key::F7,
+        NamedKey::F8 => Key::F8,
+        NamedKey::F9 => Key::F9,
+        NamedKey::F10 => Key::F10,
+        NamedKey::F11 => Key::F11,
+        NamedKey::F12 => Key::F12,
+        _ => return None,
+    })
+}
+
+/// The character a key prints on a US keyboard.
+fn us_key(physical_key: PhysicalKey) -> Option<&'static str> {
+    let PhysicalKey::Code(code) = physical_key else { return None };
+    Some(match code {
+        KeyCode::KeyA => "a",
+        KeyCode::KeyB => "b",
+        KeyCode::KeyC => "c",
+        KeyCode::KeyD => "d",
+        KeyCode::KeyE => "e",
+        KeyCode::KeyF => "f",
+        KeyCode::KeyG => "g",
+        KeyCode::KeyH => "h",
+        KeyCode::KeyI => "i",
+        KeyCode::KeyJ => "j",
+        KeyCode::KeyK => "k",
+        KeyCode::KeyL => "l",
+        KeyCode::KeyM => "m",
+        KeyCode::KeyN => "n",
+        KeyCode::KeyO => "o",
+        KeyCode::KeyP => "p",
+        KeyCode::KeyQ => "q",
+        KeyCode::KeyR => "r",
+        KeyCode::KeyS => "s",
+        KeyCode::KeyT => "t",
+        KeyCode::KeyU => "u",
+        KeyCode::KeyV => "v",
+        KeyCode::KeyW => "w",
+        KeyCode::KeyX => "x",
+        KeyCode::KeyY => "y",
+        KeyCode::KeyZ => "z",
+        KeyCode::Digit0 => "0",
+        KeyCode::Digit1 => "1",
+        KeyCode::Digit2 => "2",
+        KeyCode::Digit3 => "3",
+        KeyCode::Digit4 => "4",
+        KeyCode::Digit5 => "5",
+        KeyCode::Digit6 => "6",
+        KeyCode::Digit7 => "7",
+        KeyCode::Digit8 => "8",
+        KeyCode::Digit9 => "9",
+        KeyCode::Comma => ",",
+        KeyCode::Period => ".",
+        KeyCode::Slash => "/",
+        KeyCode::Semicolon => ";",
+        KeyCode::Quote => "'",
+        KeyCode::BracketLeft => "[",
+        KeyCode::BracketRight => "]",
+        KeyCode::Minus => "-",
+        KeyCode::Equal => "=",
+        KeyCode::Backquote => "`",
+        KeyCode::Backslash => "\\",
+        _ => return None,
+    })
 }

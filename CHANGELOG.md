@@ -20,6 +20,10 @@ All notable changes to Juniper Music are listed here. The format follows
   moves on. Native Core plays one song at a time, so the two do not overlap.
 - A sleep timer in the player's menu: stop at the end of the song, or pause after 15 to
   90 minutes. It lasts until it fires or the app closes.
+- Settings → General → Keyboard shortcuts: each hotkey can be changed, turned off or reset.
+  A new one must use Ctrl or Alt (or be F1–F12 or Space), may not be one text fields edit
+  with, and may not belong to another action. Ctrl+F still opens search unless it is given to
+  something else.
 - Screen readers hear the names, roles and states the interface gives its controls
   (`aria-label`, `role`, slider values, pressed, selected, expanded, disabled).
 

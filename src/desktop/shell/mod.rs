@@ -11,7 +11,7 @@ pub(super) use native::launch_fixture;
 pub(super) use native::headless::Headless;
 
 pub(super) use native::{
-    Window, focus, launch, return_focus, reveal_selected, take_focus, use_window, use_window_events, window,
+    Window, bind_hotkeys, capture_keys, focus, launch, return_focus, reveal_selected, take_focus, use_window, use_window_events, window,
 };
 
 /// Window events the interface reacts to.

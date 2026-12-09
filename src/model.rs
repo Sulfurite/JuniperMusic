@@ -250,6 +250,17 @@ pub struct State {
 #[derive(Default)]
 pub struct EndGate(Option<u64>);
 
+/// A key with its modifiers. `key` is a lowercase Latin character (the key's place on a US
+/// keyboard, whatever the layout) or a key name such as "Space", "ArrowLeft" or "F5".
+#[derive(Clone, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Hotkey {
+    pub key: String,
+    pub ctrl: bool,
+    pub alt: bool,
+    pub shift: bool,
+}
+
 /// Longest crossfade offered in the settings, in seconds.
 pub const CROSSFADE_MAX: u8 = 12;
 
@@ -723,6 +734,9 @@ pub struct Settings {
     pub queue: Queue,
     pub favorites_playlist: String,
     pub recent_searches: Vec<String>,
+    /// Hotkeys the user changed, by action name; the others keep their defaults. A hotkey
+    /// with an empty key turns its action's hotkey off.
+    pub hotkeys: std::collections::BTreeMap<String, Hotkey>,
     /// Ask GitHub once a day whether a newer version is out.
     pub check_updates: bool,
     /// When that was last asked, in Unix seconds.
@@ -773,6 +787,7 @@ impl Default for Settings {
             queue: Queue::default(),
             favorites_playlist: String::new(),
             recent_searches: vec![],
+            hotkeys: std::collections::BTreeMap::new(),
             check_updates: true,
             update_checked_at: 0,
             read_only: false,
@@ -1009,6 +1024,7 @@ impl Settings {
 
 #[cfg(test)]
 mod tests {
+
     use super::*;
 
     fn track(id: &str) -> Track {

@@ -285,8 +285,45 @@ fn GeneralSettings() -> Element {
                 button { class: "button", onclick: move |_| reveal_folder(&crate::journal::folder()), {t("Открыть папку")} }
             }
         }
-        Group { title: t("Сочетания клавиш"),
-            for (action, key) in [(t("Воспроизведение / пауза"), t("Пробел")), (t("Предыдущий / следующий"), "Ctrl + ← / →"), (t("Громкость"), "Ctrl + ↑ / ↓"), (t("Назад / вперёд"), "Mouse 4 / 5"), (t("Поиск"), "Ctrl + K / F"), (t("Настройки"), "Ctrl + ,"), (t("Во весь экран"), "Ctrl + Shift + F")] {
+        Hotkeys {}
+    }
+}
+
+/// The hotkeys: each can be changed, turned off or reset; the fixed keys are listed below them.
+#[component]
+fn Hotkeys() -> Element {
+    use super::hotkeys::{self, Action};
+    let ui = use_context::<Ui>();
+    let _ = ui.structure.read();
+    let player = ui.player.peek();
+    let capture = player.hotkey_capture;
+    let rows = Action::ALL.map(|action| (action, hotkeys::binding(&player.settings, action), player.settings.hotkeys.contains_key(action.name())));
+    // Leaving the settings while waiting for a hotkey gives up waiting.
+    use_drop(move || if ui.player.peek().hotkey_capture.is_some() { super::controls::stop_hotkey_capture(ui) });
+    rsx! {
+        Group { title: t("Сочетания клавиш"), note: Some(t("Нажмите «Изменить», затем новое сочетание; Esc — отмена.").to_owned()),
+            for (action, hotkey, changed) in rows {
+                SettingRow { key: "{action.name()}", label: action.label(),
+                    if capture == Some(action) {
+                        kbd { class: "hotkey-waiting", {t("Нажмите сочетание…")} }
+                    } else if let Some(hotkey) = &hotkey {
+                        kbd { {hotkeys::text(hotkey)} }
+                    } else {
+                        span { class: "setting-value", {t("Не назначено")} }
+                    }
+                    button { class: "button", "aria-label": crate::i18n::tf("Изменить: {}", &[&action.label()]),
+                        onclick: move |_| super::controls::start_hotkey_capture(ui, action), {t("Изменить")} }
+                    if hotkey.is_some() {
+                        button { class: "button", "aria-label": crate::i18n::tf("Отключить: {}", &[&action.label()]),
+                            onclick: move |_| ui.settings(|s| hotkeys::set(s, action, None)), {t("Отключить")} }
+                    }
+                    if changed {
+                        button { class: "button", "aria-label": crate::i18n::tf("Сбросить: {}", &[&action.label()]),
+                            onclick: move |_| ui.settings(|s| { s.hotkeys.remove(action.name()); }), {t("Сбросить")} }
+                    }
+                }
+            }
+            for (action, key) in [(t("Назад / вперёд"), "Mouse 4 / 5"), (t("Медиаклавиши"), "⏯ ⏮ ⏭ ⏹"), (t("Закрыть окно, меню или поиск"), "Esc")] {
                 SettingRow { key: "{action}", label: action, kbd { "{key}" } }
             }
         }
