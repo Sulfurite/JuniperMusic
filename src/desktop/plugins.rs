@@ -1009,3 +1009,5 @@ fn save_storage(file: &Path, storage: &Map<String, Value>) {
 pub(super) mod tests;
 #[cfg(test)]
 mod network_tests;
+#[cfg(test)]
+mod schema_tests;

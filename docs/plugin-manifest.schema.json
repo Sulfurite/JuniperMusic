@@ -1,0 +1,786 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://github.com/Sulfurite/JuniperMusic/blob/main/docs/plugin-manifest.schema.json",
+  "title": "Juniper Music plugin manifest (plugin.json), API version 1",
+  "description": "Generated from src/desktop/plugins/manifest.rs; docs/plugins.md explains each field. Juniper's own checks are the authority: a few rules (no control characters, at least one non-space character, translations naming existing settings) are not expressible here.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "api",
+    "id",
+    "kind",
+    "name",
+    "version",
+    "author"
+  ],
+  "properties": {
+    "api": {
+      "type": "integer",
+      "minimum": 1,
+      "maximum": 1,
+      "description": "The plugin API version the package targets."
+    },
+    "id": {
+      "type": "string",
+      "minLength": 3,
+      "maxLength": 64,
+      "pattern": "^[a-z0-9]+([.-][a-z0-9]+)*$",
+      "description": "Reverse-DNS style id. Third-party packages may not start with `juniper`, `builtin` or `theme-`."
+    },
+    "kind": {
+      "enum": [
+        "extension",
+        "theme"
+      ]
+    },
+    "name": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 48
+    },
+    "version": {
+      "type": "string",
+      "pattern": "^[0-9]{1,9}\\.[0-9]{1,9}\\.[0-9]{1,9}(-[A-Za-z0-9.]{0,32})?$"
+    },
+    "author": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 48
+    },
+    "description": {
+      "type": "string",
+      "maxLength": 240
+    },
+    "tags": {
+      "type": "array",
+      "maxItems": 5,
+      "items": {
+        "type": "string",
+        "minLength": 1,
+        "maxLength": 20
+      }
+    },
+    "note": {
+      "type": "string",
+      "maxLength": 160
+    },
+    "homepage": {
+      "type": "string",
+      "maxLength": 200,
+      "pattern": "^https://\\S+$"
+    },
+    "updated": {
+      "type": "string",
+      "pattern": "^2[0-9]{3}-[0-9]{1,2}-[0-9]{1,2}$",
+      "description": "YYYY-MM-DD"
+    },
+    "permissions": {
+      "type": "array",
+      "uniqueItems": true,
+      "items": {
+        "enum": [
+          "now-playing",
+          "lyrics",
+          "navigation",
+          "playback-control",
+          "notifications",
+          "storage",
+          "network"
+        ]
+      }
+    },
+    "network": {
+      "type": "array",
+      "maxItems": 16,
+      "uniqueItems": true,
+      "items": {
+        "type": "string",
+        "pattern": "^(\\*\\.)?[a-z0-9]([a-z0-9-]*[a-z0-9])?(\\.[a-z0-9]([a-z0-9-]*[a-z0-9])?)+$"
+      },
+      "description": "Hosts the `network` permission reaches: `api.example.com` or `*.example.com`. HTTPS only."
+    },
+    "preview": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 128,
+      "pattern": "^(?![/])(?!.*[\\\\:])(?!.*(^|/)\\.{1,2}(/|$))(?!.*//)[^/].*$",
+      "description": "A file inside the package: relative, `/` separators, no `..`, drive letters or backslashes."
+    },
+    "main": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 128,
+      "pattern": "^(?![/])(?!.*[\\\\:])(?!.*(^|/)\\.{1,2}(/|$))(?!.*//)[^/].*$",
+      "description": "A file inside the package: relative, `/` separators, no `..`, drive letters or backslashes."
+    },
+    "styles": {
+      "type": "array",
+      "maxItems": 8,
+      "items": {
+        "type": "string",
+        "minLength": 1,
+        "maxLength": 128,
+        "pattern": "^(?![/])(?!.*[\\\\:])(?!.*(^|/)\\.{1,2}(/|$))(?!.*//)[^/].*$",
+        "description": "A file inside the package: relative, `/` separators, no `..`, drive letters or backslashes."
+      }
+    },
+    "theme": {
+      "$ref": "#/$defs/theme"
+    },
+    "settings": {
+      "type": "array",
+      "maxItems": 24,
+      "items": {
+        "$ref": "#/$defs/setting"
+      }
+    },
+    "contributes": {
+      "$ref": "#/$defs/contributes"
+    },
+    "translations": {
+      "type": "object",
+      "maxProperties": 16,
+      "propertyNames": {
+        "pattern": "^[a-z-]{2,8}$"
+      },
+      "additionalProperties": {
+        "$ref": "#/$defs/translation"
+      }
+    }
+  },
+  "allOf": [
+    {
+      "if": {
+        "properties": {
+          "kind": {
+            "const": "theme"
+          }
+        },
+        "required": [
+          "kind"
+        ]
+      },
+      "then": {
+        "required": [
+          "theme"
+        ],
+        "properties": {
+          "main": false,
+          "styles": {
+            "maxItems": 0
+          },
+          "permissions": {
+            "maxItems": 0
+          },
+          "settings": {
+            "maxItems": 0
+          },
+          "contributes": {
+            "properties": {
+              "page": false,
+              "menu": {
+                "maxItems": 0
+              },
+              "features": {
+                "maxItems": 0
+              }
+            }
+          }
+        }
+      },
+      "else": {
+        "properties": {
+          "theme": false
+        }
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "permissions": {
+            "contains": {
+              "const": "network"
+            }
+          }
+        },
+        "required": [
+          "permissions"
+        ]
+      },
+      "then": {
+        "required": [
+          "network"
+        ],
+        "properties": {
+          "network": {
+            "minItems": 1
+          }
+        }
+      },
+      "else": {
+        "properties": {
+          "network": {
+            "maxItems": 0
+          }
+        }
+      }
+    }
+  ],
+  "$defs": {
+    "theme": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "appearance": {
+          "enum": [
+            "dark",
+            "light",
+            "follow"
+          ]
+        },
+        "tokens": {
+          "type": "object",
+          "propertyNames": {
+            "enum": [
+              "accent",
+              "accent-text",
+              "accent-tint",
+              "on-accent",
+              "bg",
+              "rail",
+              "rail-text",
+              "bar",
+              "surface",
+              "raised",
+              "text",
+              "muted",
+              "border",
+              "hover",
+              "pressed",
+              "track",
+              "play-background",
+              "play-foreground",
+              "artist-page",
+              "flyout",
+              "modal-shade",
+              "glass",
+              "glass-strong",
+              "glass-bar",
+              "now-radius",
+              "control-radius"
+            ]
+          },
+          "additionalProperties": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 120
+          }
+        },
+        "css": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^(?![/])(?!.*[\\\\:])(?!.*(^|/)\\.{1,2}(/|$))(?!.*//)[^/].*$",
+          "description": "A file inside the package: relative, `/` separators, no `..`, drive letters or backslashes."
+        },
+        "scheme": {
+          "type": "object",
+          "maxProperties": 64,
+          "propertyNames": {
+            "pattern": "^[a-z0-9-]{1,32}$"
+          },
+          "additionalProperties": {
+            "type": "string",
+            "pattern": "^#[0-9A-Fa-f]{6}$"
+          }
+        },
+        "light-scheme": {
+          "type": "object",
+          "maxProperties": 64,
+          "propertyNames": {
+            "pattern": "^[a-z0-9-]{1,32}$"
+          },
+          "additionalProperties": {
+            "type": "string",
+            "pattern": "^#[0-9A-Fa-f]{6}$"
+          }
+        },
+        "edge-progress": {
+          "type": "boolean"
+        },
+        "sidebar-fade": {
+          "type": "boolean"
+        }
+      }
+    },
+    "setting": {
+      "type": "object",
+      "required": [
+        "key",
+        "label",
+        "type"
+      ],
+      "properties": {
+        "key": {
+          "type": "string",
+          "pattern": "^[a-z0-9_-]{1,40}$"
+        },
+        "label": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 60
+        },
+        "hint": {
+          "type": "string",
+          "maxLength": 160
+        },
+        "type": {
+          "enum": [
+            "toggle",
+            "choice",
+            "text",
+            "number",
+            "secret"
+          ]
+        }
+      },
+      "oneOf": [
+        {
+          "properties": {
+            "type": {
+              "const": "toggle"
+            },
+            "key": true,
+            "label": true,
+            "hint": true,
+            "default": {
+              "type": "boolean"
+            }
+          },
+          "additionalProperties": false
+        },
+        {
+          "properties": {
+            "type": {
+              "const": "choice"
+            },
+            "key": true,
+            "label": true,
+            "hint": true,
+            "options": {
+              "type": "array",
+              "minItems": 1,
+              "maxItems": 12,
+              "items": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": [
+                  "value",
+                  "label"
+                ],
+                "properties": {
+                  "value": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 40
+                  },
+                  "label": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 40
+                  }
+                }
+              }
+            },
+            "default": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "options",
+            "default"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "properties": {
+            "type": {
+              "const": "text"
+            },
+            "key": true,
+            "label": true,
+            "hint": true,
+            "default": {
+              "type": "string",
+              "maxLength": 2000
+            },
+            "max-length": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 2000
+            }
+          },
+          "additionalProperties": false
+        },
+        {
+          "properties": {
+            "type": {
+              "const": "number"
+            },
+            "key": true,
+            "label": true,
+            "hint": true,
+            "min": {
+              "type": "number"
+            },
+            "max": {
+              "type": "number"
+            },
+            "step": {
+              "type": "number",
+              "minimum": 0
+            },
+            "default": {
+              "type": "number"
+            }
+          },
+          "required": [
+            "min",
+            "max",
+            "default"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "properties": {
+            "type": {
+              "const": "secret"
+            },
+            "key": true,
+            "label": true,
+            "hint": true,
+            "max-length": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 2000
+            }
+          },
+          "additionalProperties": false
+        }
+      ]
+    },
+    "contributes": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "page": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "title",
+            "view"
+          ],
+          "properties": {
+            "title": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 32
+            },
+            "icon": {
+              "enum": [
+                "note",
+                "star",
+                "home",
+                "browse",
+                "library",
+                "album",
+                "artist",
+                "playlist",
+                "history",
+                "lyrics",
+                "queue",
+                "info",
+                "stats"
+              ]
+            },
+            "view": {
+              "$ref": "#/$defs/view"
+            }
+          }
+        },
+        "menu": {
+          "type": "array",
+          "maxItems": 4,
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "id",
+              "label",
+              "where"
+            ],
+            "properties": {
+              "id": {
+                "type": "string",
+                "pattern": "^[a-z0-9_-]{1,40}$"
+              },
+              "label": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 40
+              },
+              "where": {
+                "enum": [
+                  "track"
+                ]
+              }
+            }
+          }
+        },
+        "features": {
+          "type": "array",
+          "uniqueItems": true,
+          "items": {
+            "enum": [
+              "beautiful-lyrics",
+              "spicy-lyrics",
+              "release-info",
+              "starfield",
+              "starfield-motion",
+              "liquid-glass",
+              "mini-player",
+              "smart-queue",
+              "queue-time",
+              "lyrics-stage",
+              "artist-stats",
+              "listen-together"
+            ]
+          }
+        }
+      }
+    },
+    "view": {
+      "description": "A declarative view: at most 200 nodes, 8 levels deep. Text may hold `{path}` templates.",
+      "oneOf": [
+        {
+          "type": "object",
+          "properties": {
+            "type": {
+              "const": "column"
+            },
+            "children": {
+              "type": "array",
+              "items": {
+                "$ref": "#/$defs/view"
+              }
+            }
+          },
+          "required": [
+            "type",
+            "children"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "type": {
+              "const": "row"
+            },
+            "children": {
+              "type": "array",
+              "items": {
+                "$ref": "#/$defs/view"
+              }
+            }
+          },
+          "required": [
+            "type",
+            "children"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "type": {
+              "const": "heading"
+            },
+            "text": {
+              "type": "string",
+              "maxLength": 500
+            }
+          },
+          "required": [
+            "type",
+            "text"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "type": {
+              "const": "text"
+            },
+            "text": {
+              "type": "string",
+              "maxLength": 500
+            },
+            "tone": {
+              "enum": [
+                "normal",
+                "muted",
+                "accent"
+              ]
+            }
+          },
+          "required": [
+            "type",
+            "text"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "type": {
+              "const": "button"
+            },
+            "label": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 500
+            },
+            "action": {
+              "anyOf": [
+                {
+                  "enum": [
+                    "player:toggle",
+                    "player:play",
+                    "player:pause",
+                    "player:next",
+                    "player:previous"
+                  ]
+                },
+                {
+                  "type": "string",
+                  "pattern": "^[a-z0-9_-]{1,40}$"
+                }
+              ]
+            },
+            "primary": {
+              "type": "boolean"
+            }
+          },
+          "required": [
+            "type",
+            "label",
+            "action"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "type": {
+              "const": "progress"
+            },
+            "value": {
+              "type": "string",
+              "maxLength": 500
+            },
+            "label": {
+              "type": "string",
+              "maxLength": 500
+            }
+          },
+          "required": [
+            "type",
+            "value"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "type": {
+              "const": "divider"
+            }
+          },
+          "required": [
+            "type"
+          ],
+          "additionalProperties": false
+        }
+      ]
+    },
+    "translation": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "name": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 48
+        },
+        "description": {
+          "type": "string",
+          "maxLength": 240
+        },
+        "tags": {
+          "type": "array",
+          "maxItems": 5,
+          "items": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 20
+          }
+        },
+        "note": {
+          "type": "string",
+          "maxLength": 160
+        },
+        "page-title": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 32
+        },
+        "menu": {
+          "type": "object",
+          "additionalProperties": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 40
+          }
+        },
+        "settings": {
+          "type": "object",
+          "additionalProperties": {
+            "type": "object",
+            "additionalProperties": false,
+            "properties": {
+              "label": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 60
+              },
+              "hint": {
+                "type": "string",
+                "maxLength": 160
+              },
+              "options": {
+                "type": "object",
+                "additionalProperties": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 40
+                }
+              }
+            }
+          }
+        }
+      }
+    }
+  }
+}

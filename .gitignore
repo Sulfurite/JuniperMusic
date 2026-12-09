@@ -2,5 +2,7 @@
 /juniper-settings.json
 /dist/
 /.claude/
-/scripts/
-/docs/
+# Working notes of the WebView → Blitz migration, kept locally.
+/docs/migration/
+# Compares WebView and Blitz layout dumps; the WebView build is gone.
+/scripts/layout-diff.py
