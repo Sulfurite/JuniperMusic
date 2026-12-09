@@ -1,6 +1,6 @@
 # Juniper Music
 
-Juniper Music is an independent Apple Music desktop player for Windows 11 x64. The native interface uses Rust, Dioxus Native, Blitz, and Vello. Audio uses the bundled Apple Music Native Core 0.2.0 with Juniper's sign-in and startup patches.
+Juniper Music is an independent Apple Music desktop player for Windows 11 x64. The native interface uses Rust, Dioxus Native, Blitz, and Vello. Audio uses Juniper's build of Apple Music Native Core 0.2.0, whose source lives in [`native-core/`](native-core).
 
 ## Getting started
 
@@ -22,7 +22,8 @@ Session storage requires a Windows installation and NTFS volume that support EFS
 | Playback | Play, pause, seek, volume, previous and next, shuffle, repeat, persistent queue, and listening history. Audio supports Lossless, Hi-Res Lossless, and AAC where the core provides it. |
 | Lyrics | Apple Music TTML and LRCLIB work without a key. An optional Spicy Lyrics Developer API key adds community synchronization and credits. Click a timed line to seek or adjust global and individual timing. |
 | Lyrics presets | Beautiful Lyrics and an unofficial Spicy-style adaptation with Spring and Bloom an­imations, a full-window view, transliteration, and supplied translations. Source data controls timing and language availability. |
-| Music videos | The song menu finds the song's clip in the Apple Music catalogue. Its preview plays inside the app with sound, pausing the music and resuming it afterwards. The full clip opens in Apple Music, because Native Core plays audio only. |
+| Full-window lyrics | The artwork on the left, a full-height poster that dissolves into the blurred background, or no artwork. Separate options choose the playback controls (buttons, a progress bar, or none), blur for distant lines, film grain, the title corner, and Up Next. |
+| Radio | Apple Music's live stations play through the core's AAC decoder. Personal, artist, and genre stations play through the queue and keep adding songs as they go. |
 | Themes and extensions | System, dark, and light themes, Nord Dark, Catppuccin Mocha, Sleek Cherry, Sleek Deep, and SharkBlue. Optional Black Cosmic Sky, Liquid Glass, release date, queue duration, and Smart Wave continuation. |
 | Third-party plugins | Extensions and themes from other developers install as folders under `%LOCALAPPDATA%\JuniperMusic\plugins` and appear in **Settings → Extensions**. They see only what their declared permissions allow and never your Apple Music account. See the [plugin developer guide](docs/plugins.md). |
 | Window controls | Resizable sidebar with a compact mode, an always-on-top mini-player, and keyboard and mouse navigation. |
@@ -55,18 +56,29 @@ The executable is `target\release\juniper-music.exe`. To use an existing portabl
 
 ### Package with Native Core
 
-Install Go, Python, Git, and MinGW-w64 UCRT with `gcc`, `g++`, and `ar` on `PATH`. Pass the extracted Windows x64 distribution of Apple Music Native Core 0.2.0 to the packager.
+Install Go, Python, Git, and MinGW-w64 UCRT with `gcc`, `g++`, and `ar` on `PATH`. Pass the extracted Windows x64 distribution of Apple Music Native Core 0.2.0 to the packager: it supplies the native helper and its runtime.
 
 ```powershell
 .\scripts\package.ps1 -CoreDirectory 'C:\path\to\apple-music-native-core' -OutputDirectory '.\dist\package'
 ```
 
-The script builds the player and patches the core from its corresponding-source archive. It creates `dist\JuniperMusic-windows-x64.zip` with both executables, runtime libraries, source patches, and third-party notices.
+The script builds the player and Juniper's core from `native-core/` (`amcore-juniper.exe`, with AAC). It creates `dist\JuniperMusic-windows-x64.zip` with both executables, runtime libraries, the core's source, and third-party notices.
+
+To build only the core, run in `native-core`:
+
+```powershell
+python scripts/build_aac.py
+go build -tags amcore_aac -trimpath '-ldflags=-s -w' -o amcore-juniper.exe ./cmd/amcore
+```
+
+Put `amcore-juniper.exe` beside `amcore.exe` in the app's `native-core` directory.
+
+`native-core/` is Native Core 0.2.0 by InkCitrus (MIT; see its `LICENSE` and `THIRD_PARTY.md`) with Juniper's changes: sign-in through the app, a native helper that starts once and is shared, a clear `sessionRefresh` error, no crash when Windows has no audio output, recovery from a stalled output, and retries for dropped media downloads.
 
 ## Local data and services
 
 Settings, the saved queue, and caches use `%LOCALAPPDATA%\JuniperMusic` by default. An existing `juniper-settings.json` beside the executable selects portable settings. For isolated testing, set the process variable `JUNIPER_APP_DATA` to a separate data directory. Playback resumes when you choose a track or press Play.
 
-Juniper relays Apple Music sign-in fields to the bundled core over its standard input. The core session stays on the PC in an EFS-protected directory. The optional Spicy Lyrics key is stored in Windows Credential Manager. Music video previews stream from Apple's servers. Song metadata goes to LRCLIB when other lyrics sources are unavailable. The optional artist data extension uses Yandex Music for monthly listener counts and upcoming releases.
+Juniper relays Apple Music sign-in fields to the bundled core over its standard input. The core session stays on the PC in an EFS-protected directory. The optional Spicy Lyrics key is stored in Windows Credential Manager. Song metadata goes to LRCLIB when other lyrics sources are unavailable. The optional artist data extension uses Yandex Music for monthly listener counts and upcoming releases.
 
 [Native Core release](https://github.com/InkCitrus/apple-music-native-core/releases/tag/v0.2.0) · [Native Core protocol](https://github.com/InkCitrus/apple-music-native-core/blob/v0.2.0/docs/PROTOCOL.md) · [Third-party sources and licenses](assets/third-party/SOURCES.md) · [Inter license](assets/Inter-OFL.txt)
