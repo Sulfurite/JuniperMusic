@@ -1,5 +1,5 @@
 use crate::{
-    artist_data::{CACHE_LIFETIME, Lookup},
+    artist_data::{ArtistDataProvider, ArtistInfo, CACHE_LIFETIME, FetchError, Lookup},
     catalog::{http_client, limited_body},
     lyrics::{artist_key, latin_key},
 };
@@ -113,7 +113,7 @@ struct RelationUrl {
     resource: String,
 }
 
-async fn musicbrainz<T: serde::de::DeserializeOwned>(request: RequestBuilder) -> Option<T> {
+async fn musicbrainz<T: serde::de::DeserializeOwned>(request: RequestBuilder) -> Result<T, FetchError> {
     let request = request.header(
         reqwest::header::USER_AGENT,
         concat!(
@@ -130,23 +130,47 @@ async fn musicbrainz<T: serde::de::DeserializeOwned>(request: RequestBuilder) ->
         *next = Some(Instant::now() + Duration::from_secs(1));
         drop(next);
 
-        let response = request.try_clone()?.send().await.ok()?;
+        let response = request
+            .try_clone()
+            .ok_or(FetchError::Unavailable)?
+            .send()
+            .await
+            .map_err(|_| FetchError::Unavailable)?;
         if attempt == 0 && response.status() == StatusCode::SERVICE_UNAVAILABLE {
             continue;
         }
-        let bytes = limited_body(response.error_for_status().ok()?, 2 * 1024 * 1024)
+        let response = response
+            .error_for_status()
+            .map_err(|_| FetchError::Unavailable)?;
+        let bytes = limited_body(response, 2 * 1024 * 1024)
             .await
-            .ok()?;
-        return serde_json::from_slice(&bytes).ok();
+            .map_err(|_| FetchError::Unavailable)?;
+        return serde_json::from_slice(&bytes).map_err(|_| FetchError::Format);
     }
-    None
+    Err(FetchError::Unavailable)
 }
 
-pub async fn monthly_listeners(lookup: Lookup) -> Option<(u64, Duration)> {
+/// Spotify's public artist page, found through MusicBrainz: monthly listeners.
+pub struct SpotifyPage;
+
+impl ArtistDataProvider for SpotifyPage {
+    async fn fetch(&self, lookup: Lookup) -> Result<Option<ArtistInfo>, FetchError> {
+        Ok(monthly_listeners(lookup).await?.map(|(count, cache_lifetime)| ArtistInfo {
+            monthly_listeners: Some(count),
+            upcoming: None,
+            cache_lifetime,
+        }))
+    }
+}
+
+pub async fn monthly_listeners(lookup: Lookup) -> Result<Option<(u64, Duration)>, FetchError> {
     monthly_listeners_in(lookup, &crate::model::app_data().join("spotify-artists")).await
 }
 
-async fn monthly_listeners_in(lookup: Lookup, directory: &Path) -> Option<(u64, Duration)> {
+async fn monthly_listeners_in(
+    lookup: Lookup,
+    directory: &Path,
+) -> Result<Option<(u64, Duration)>, FetchError> {
     let path = cache_path(directory, &lookup.apple_id);
     let cached = if let Some(path) = path.clone() {
         tokio::task::spawn_blocking(move || CachedArtist::load(&path))
@@ -157,31 +181,37 @@ async fn monthly_listeners_in(lookup: Lookup, directory: &Path) -> Option<(u64, 
         None
     };
     if let Some(count) = cached.as_ref().and_then(CachedArtist::fresh_count) {
-        return Some(count);
+        return Ok(Some(count));
     }
 
-    let client = CLIENT.as_ref()?;
+    let client = CLIENT.as_ref().ok_or(FetchError::Unavailable)?;
     let artist = if let Some(cached) = cached {
         match fetch_profile(client, &cached.spotify_id).await {
-            Ok(profile) => CachedArtist::new(profile.artist_id()?, profile.stats.monthly_listeners),
+            Ok(profile) => {
+                let id = profile.artist_id().ok_or(FetchError::Format)?;
+                Some(CachedArtist::new(id, profile.stats.monthly_listeners))
+            }
             Err(ProfileError::Missing) => find_artist(client, &lookup).await?,
-            Err(ProfileError::Unavailable) => return None,
+            Err(ProfileError::Failed(error)) => return Err(error),
         }
     } else {
         find_artist(client, &lookup).await?
+    };
+    let Some(artist) = artist else {
+        return Ok(None);
     };
 
     let count = artist.fresh_count();
     if let Some(path) = path {
         let _ = tokio::task::spawn_blocking(move || artist.save(&path)).await;
     }
-    count
+    Ok(count)
 }
 
-async fn find_artist(client: &Client, lookup: &Lookup) -> Option<CachedArtist> {
+async fn find_artist(client: &Client, lookup: &Lookup) -> Result<Option<CachedArtist>, FetchError> {
     let expected = artist_key(&lookup.name);
     if expected.is_empty() {
-        return None;
+        return Ok(None);
     }
     let query = artist_search_query(&lookup.name);
     let search: Search = musicbrainz(client.get(MUSICBRAINZ).query(&[
@@ -209,14 +239,16 @@ async fn find_artist(client: &Client, lookup: &Lookup) -> Option<CachedArtist> {
         })
         .take(5)
     {
-        let Some(links) = musicbrainz::<Links>(
+        let links = match musicbrainz::<Links>(
             client
                 .get(format!("{MUSICBRAINZ}/{}", artist.id))
                 .query(&[("inc", "url-rels"), ("fmt", "json")]),
         )
         .await
-        else {
-            continue;
+        {
+            Ok(links) => links,
+            Err(FetchError::Format) => return Err(FetchError::Format),
+            Err(FetchError::Unavailable) => continue,
         };
         let urls: Vec<_> = links
             .relations
@@ -238,7 +270,7 @@ async fn find_artist(client: &Client, lookup: &Lookup) -> Option<CachedArtist> {
         candidates.extend(ids);
     }
     if lookup.songs.is_empty() {
-        return None;
+        return Ok(None);
     }
     resolve_profiles(client, candidates, &lookup.songs, false).await
 }
@@ -259,20 +291,28 @@ async fn resolve_profiles(
     ids: BTreeSet<String>,
     songs: &[String],
     linked: bool,
-) -> Option<CachedArtist> {
+) -> Result<Option<CachedArtist>, FetchError> {
     let mut jobs = JoinSet::new();
     for id in ids.into_iter().take(5) {
         let client = client.clone();
         jobs.spawn(async move { fetch_profile(&client, &id).await });
     }
     let mut profiles = Vec::new();
+    let mut failure = None;
     while let Some(result) = jobs.join_next().await {
-        if let Ok(Ok(profile)) = result {
-            profiles.push(profile);
+        match result {
+            Ok(Ok(profile)) => profiles.push(profile),
+            Ok(Err(ProfileError::Failed(error))) => failure = failure.max(Some(error)),
+            Ok(Err(ProfileError::Missing)) | Err(_) => {}
         }
     }
-    let (id, count) = select_artist(&profiles, songs, linked)?;
-    Some(CachedArtist::new(id, count))
+    // Pages that no longer read mean the format changed, not that the artist is unknown.
+    if profiles.is_empty()
+        && let Some(error) = failure
+    {
+        return Err(error);
+    }
+    Ok(select_artist(&profiles, songs, linked).map(|(id, count)| CachedArtist::new(id, count)))
 }
 
 fn select_artist<'a>(
@@ -400,8 +440,9 @@ struct Track {
 }
 
 enum ProfileError {
+    /// The page is gone: the artist moved.
     Missing,
-    Unavailable,
+    Failed(FetchError),
 }
 
 async fn fetch_profile(client: &Client, id: &str) -> Result<SpotifyProfile, ProfileError> {
@@ -410,19 +451,20 @@ async fn fetch_profile(client: &Client, id: &str) -> Result<SpotifyProfile, Prof
         .timeout(Duration::from_secs(5))
         .send()
         .await
-        .map_err(|_| ProfileError::Unavailable)?;
+        .map_err(|_| ProfileError::Failed(FetchError::Unavailable))?;
     if matches!(response.status(), StatusCode::NOT_FOUND | StatusCode::GONE) {
         return Err(ProfileError::Missing);
     }
     let response = response
         .error_for_status()
-        .map_err(|_| ProfileError::Unavailable)?;
+        .map_err(|_| ProfileError::Failed(FetchError::Unavailable))?;
     let bytes = limited_body(response, 2 * 1024 * 1024)
         .await
-        .map_err(|_| ProfileError::Unavailable)?;
-    spotify_profile(&bytes, id).ok_or(ProfileError::Unavailable)
+        .map_err(|_| ProfileError::Failed(FetchError::Unavailable))?;
+    spotify_profile(&bytes, id).ok_or(ProfileError::Failed(FetchError::Format))
 }
 
+/// The artist's entry in the page's `initialState` script: base64 JSON.
 fn spotify_profile(bytes: &[u8], id: &str) -> Option<SpotifyProfile> {
     let html = std::str::from_utf8(bytes).ok()?;
     let (_, script) = html.split_once(r#"<script id="initialState""#)?;
@@ -455,6 +497,31 @@ mod tests {
         let profile = spotify_profile(html.as_bytes(), id).unwrap();
         assert_eq!(profile.stats.monthly_listeners, Some(59_956_042));
         assert!(spotify_profile(html.as_bytes(), "another-artist").is_none());
+    }
+
+    fn fixture(name: &str) -> Vec<u8> {
+        std::fs::read(Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures").join(name)).unwrap()
+    }
+
+    /// The saved page, the MusicBrainz answers and what is read from them; a page whose state
+    /// moved must fail as a format change.
+    #[test]
+    fn reads_the_fixture_pages() {
+        let id = "0AbCdEfGhIjKlMnOpQrStU";
+        let profile = spotify_profile(&fixture("spotify/artist.html"), id).expect("the fixture page reads");
+        assert_eq!(profile.stats.monthly_listeners, Some(987_654));
+        assert_eq!(profile.artist_id(), Some(id));
+        let songs = ["First Light".to_owned()];
+        assert_eq!(select_artist(std::slice::from_ref(&profile), &songs, false), Some((id, Some(987_654))));
+        assert!(spotify_profile(&fixture("spotify/artist-changed.html"), id).is_none());
+
+        let search: Search = serde_json::from_slice(&fixture("musicbrainz/search.json")).unwrap();
+        assert_eq!(search.artists[0].name, "Juniper Fixture");
+        assert_eq!(artist_key(&search.artists[0].aliases[0].name), artist_key("Джунипер Фикстура"));
+        let links: Links = serde_json::from_slice(&fixture("musicbrainz/url-rels.json")).unwrap();
+        let urls: Vec<_> = links.relations.iter().filter_map(|relation| Url::parse(&relation.url.resource).ok()).collect();
+        assert_eq!(urls.iter().filter_map(spotify_artist_id).collect::<Vec<_>>(), [id]);
+        assert_eq!(urls.iter().find_map(apple_artist_id), Some("1234567890"));
     }
 
     #[test]
@@ -513,6 +580,7 @@ mod tests {
             directory.path(),
         )
         .await
+        .unwrap()
         .unwrap();
         assert_eq!(count, 42);
         assert!(remaining <= Duration::from_secs(5 * 60));
@@ -563,7 +631,10 @@ mod tests {
             )
             .await
             .expect("artist lookup fits the engine timeout");
-            let (count, _) = count.unwrap_or_else(|| panic!("{name}: missing Spotify count"));
+            let (count, _) = count
+                .ok()
+                .flatten()
+                .unwrap_or_else(|| panic!("{name}: missing Spotify count"));
             assert!(count > 0);
             eprintln!("{name}: {count} in {:.2?}", started.elapsed());
         }
@@ -584,6 +655,8 @@ mod tests {
             directory.path(),
         )
         .await
+        .ok()
+        .flatten()
         .expect("expired count refreshes directly from Spotify");
         assert!(count > 0);
         assert!(CachedArtist::load(&path).unwrap().fresh_count().is_some());

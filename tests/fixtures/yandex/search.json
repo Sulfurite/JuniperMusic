@@ -1,0 +1,42 @@
+{
+  "invocationInfo": {
+    "hostname": "fixture",
+    "req-id": "fixture",
+    "exec-duration-millis": 1
+  },
+  "result": {
+    "type": "artist",
+    "page": 0,
+    "perPage": 10,
+    "text": "Juniper Fixture",
+    "artists": {
+      "total": 2,
+      "perPage": 10,
+      "order": 0,
+      "results": [
+        {
+          "id": 101,
+          "name": "Juniper Fixture",
+          "various": false,
+          "composer": false,
+          "genres": [
+            "pop"
+          ],
+          "cover": {
+            "type": "from-artist-photos",
+            "uri": "avatars.yandex.net/get-music-content/0000/fixture/%%"
+          }
+        },
+        {
+          "id": 202,
+          "name": "Juniper Fixture",
+          "various": false,
+          "composer": false,
+          "genres": [
+            "rock"
+          ]
+        }
+      ]
+    }
+  }
+}

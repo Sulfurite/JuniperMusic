@@ -1011,7 +1011,7 @@ impl Player {
             .and_then(|page| Some((page, page.collection.as_ref()?)))
             .filter(|(_, item)| self.view == View::Collection && item.kind == "artists" && extensions.artist_data);
         for provider in Provider::ALL {
-            let target = artist.filter(|_| provider.enabled(source));
+            let target = artist.filter(|_| provider.enabled(source) && provider.allowed(extensions.artist_providers));
             let previous = self.artist_data_active.get(&provider).map(|(id, _)| id.as_str());
             if previous == target.map(|(_, item)| item.id.as_str()) {
                 continue;
@@ -1495,6 +1495,13 @@ mod tests {
         player.refresh_artist_data();
         assert_eq!(count(&player, Provider::Yandex), Some(100));
         assert_eq!(count(&player, Provider::Spotify), Some(200));
+
+        // A service switched off is not asked and shows nothing; the other one stays.
+        player.settings.extensions.artist_providers.spotify = false;
+        player.refresh_artist_data();
+        assert!(!player.artist_data_active.contains_key(&Provider::Spotify));
+        assert_eq!(count(&player, Provider::Spotify), None);
+        assert_eq!(count(&player, Provider::Yandex), Some(100));
     }
 
     #[test]

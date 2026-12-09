@@ -1,0 +1,13 @@
+{
+  "type": "artist-upcoming-release",
+  "release": {
+    "releaseDate": "2999-03-01T00:00:00+03:00",
+    "album": {
+      "id": 9001,
+      "title": "Evergreen",
+      "cover": {
+        "uri": "avatars.yandex.net/get-music-content/0000/upcoming/%%"
+      }
+    }
+  }
+}

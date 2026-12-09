@@ -833,3 +833,8 @@ Juniper Music уже открыт	Juniper Music is already open
 Файл настроек был повреждён: копия сохранена рядом, настройки сброшены.	The settings file was damaged: a copy was kept beside it and the settings were reset.
 Не удалось прочитать файл настроек: изменения в этом сеансе не сохранятся.	Couldn't read the settings file: changes in this session won't be saved.
 Настройки сохранены более новой версией Juniper: изменения в этом сеансе не сохранятся.	A newer version of Juniper saved these settings: changes in this session won't be saved.
+Неофициальный API: слушатели за месяц и предстоящие релизы.	Unofficial API: monthly listeners and upcoming releases.
+Публичная страница артиста: слушатели за месяц.	The public artist page: monthly listeners.
+Отключено до перезапуска: сервис изменил формат ответа.	Off until restart: the service changed the format of its answers.
+Сервис не ответил, повтор через {}.	The service didn't answer; retrying in {}.
+{n} мин.	{n} min

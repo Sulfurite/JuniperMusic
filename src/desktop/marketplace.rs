@@ -12,8 +12,9 @@ use super::{
     preferences::SpicyOptions,
 };
 use crate::{
+    artist_data::{self, Provider},
     i18n::{t, tf},
-    model::{ArtistListenersSource, WaveMode},
+    model::{ArtistListenersSource, ArtistProviders, WaveMode},
 };
 use dioxus::prelude::*;
 
@@ -398,6 +399,7 @@ pub(super) fn Detail() -> Element {
     let installed = item.installed(&player);
     let wave_mode = player.settings.extensions.wave_mode;
     let artist_listeners = player.settings.extensions.artist_listeners;
+    let artist_providers = player.settings.extensions.artist_providers;
     drop(player);
     let info = item.info();
     rsx! {
@@ -436,7 +438,7 @@ pub(super) fn Detail() -> Element {
                     }
                 }
                 div { class: "market-options",
-                    FeatureOptions { item, installed, wave_mode, artist_listeners }
+                    FeatureOptions { item, installed, wave_mode, artist_listeners, artist_providers }
                     if let Some(note) = item.0.manifest.display_note() {
                         p { class: "market-note", "{note}" }
                     }
@@ -452,6 +454,24 @@ pub(super) fn Detail() -> Element {
     }
 }
 
+/// What an artist data source gives, and how it has been doing this run.
+fn provider_hint(provider: Provider) -> String {
+    let what = match provider {
+        Provider::Yandex => t("Неофициальный API: слушатели за месяц и предстоящие релизы."),
+        Provider::Spotify => t("Публичная страница артиста: слушатели за месяц."),
+    };
+    let health = artist_data::health(provider);
+    let status = if health.disabled {
+        t("Отключено до перезапуска: сервис изменил формат ответа.").to_owned()
+    } else if let Some(left) = health.paused_for(std::time::Instant::now()) {
+        let minutes = left.as_secs().div_ceil(60).max(1);
+        tf("Сервис не ответил, повтор через {}.", &[&crate::i18n::tn(minutes, "{n} мин.")])
+    } else {
+        return what.to_owned();
+    };
+    format!("{what} {status}")
+}
+
 /// The services whose options the app draws in a package's dialog.
 const OPTIONS: [Feature; 5] = [
     Feature::SpicyLyrics, Feature::ReleaseInfo, Feature::SmartQueue, Feature::ArtistStats, Feature::LyricsStage,
@@ -465,6 +485,7 @@ fn has_options(item: Item) -> bool {
 #[component]
 fn FeatureOptions(
     item: Item, installed: bool, wave_mode: WaveMode, artist_listeners: ArtistListenersSource,
+    artist_providers: ArtistProviders,
 ) -> Element {
     let ui = use_context::<Ui>();
     if !has_options(item) {
@@ -506,6 +527,22 @@ fn FeatureOptions(
                                 });
                             }
                         },
+                    }
+                }
+                for provider in Provider::ALL {
+                    super::preferences::Switch {
+                        label: provider.label(),
+                        hint: provider_hint(provider),
+                        checked: provider.allowed(artist_providers),
+                        change: move |on: bool| ui.update(|p| {
+                            let providers = &mut p.settings.extensions.artist_providers;
+                            match provider {
+                                Provider::Yandex => providers.yandex = on,
+                                Provider::Spotify => providers.spotify = on,
+                            }
+                            p.refresh_artist_data();
+                            p.changed();
+                        }),
                     }
                 }
             }

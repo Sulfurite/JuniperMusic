@@ -1,0 +1,17 @@
+{
+  "result": {
+    "artist": {
+      "id": 202,
+      "name": "Juniper Fixture"
+    },
+    "stats": {
+      "lastMonthListeners": 12
+    },
+    "popularTracks": [
+      {
+        "id": "9",
+        "title": "Someone Else"
+      }
+    ]
+  }
+}

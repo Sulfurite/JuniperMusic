@@ -1,0 +1,23 @@
+{
+  "created": "2026-12-10T00:00:00.000Z",
+  "count": 1,
+  "offset": 0,
+  "artists": [
+    {
+      "id": "0f0e0d0c-0b0a-4909-8807-060504030201",
+      "type": "Group",
+      "score": 100,
+      "name": "Juniper Fixture",
+      "sort-name": "Juniper Fixture",
+      "aliases": [
+        {
+          "name": "Джунипер Фикстура",
+          "sort-name": "Фикстура",
+          "type": "Artist name",
+          "locale": "ru",
+          "primary": null
+        }
+      ]
+    }
+  ]
+}

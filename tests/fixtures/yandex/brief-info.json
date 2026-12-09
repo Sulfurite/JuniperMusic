@@ -1,0 +1,35 @@
+{
+  "invocationInfo": {
+    "hostname": "fixture"
+  },
+  "result": {
+    "artist": {
+      "id": 101,
+      "name": "Juniper Fixture"
+    },
+    "stats": {
+      "lastMonthListeners": 1234567,
+      "lastMonthListenersDelta": -42
+    },
+    "upcomingAlbum": {
+      "title": "Evergreen",
+      "id": 9001
+    },
+    "popularTracks": [
+      {
+        "id": "1",
+        "title": "First Light"
+      },
+      {
+        "id": "2",
+        "title": "Second Wind (Live)"
+      },
+      {
+        "id": "3",
+        "title": "Not On Apple"
+      }
+    ],
+    "albums": [],
+    "similarArtists": []
+  }
+}

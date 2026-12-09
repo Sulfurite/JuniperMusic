@@ -1,0 +1,27 @@
+{
+  "id": "0f0e0d0c-0b0a-4909-8807-060504030201",
+  "name": "Juniper Fixture",
+  "relations": [
+    {
+      "type": "streaming",
+      "url": {
+        "id": "a",
+        "resource": "https://open.spotify.com/artist/0AbCdEfGhIjKlMnOpQrStU"
+      }
+    },
+    {
+      "type": "streaming",
+      "url": {
+        "id": "b",
+        "resource": "https://music.apple.com/us/artist/juniper-fixture/1234567890"
+      }
+    },
+    {
+      "type": "official homepage",
+      "url": {
+        "id": "c",
+        "resource": "https://example.com/"
+      }
+    }
+  ]
+}

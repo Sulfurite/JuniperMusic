@@ -376,6 +376,21 @@ impl ArtistListenersSource {
     }
 }
 
+/// The outside services of the artist data (`artist_data`), each with its own switch. Both
+/// are on by default, as they were before the switches.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct ArtistProviders {
+    pub yandex: bool,
+    pub spotify: bool,
+}
+
+impl Default for ArtistProviders {
+    fn default() -> Self {
+        Self { yandex: true, spotify: true }
+    }
+}
+
 #[derive(Clone, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Extensions {
@@ -394,6 +409,8 @@ pub struct Extensions {
     #[serde(rename = "yandex_artist")]
     pub artist_data: bool,
     pub artist_listeners: ArtistListenersSource,
+    /// Which outside services the artist data may ask at all.
+    pub artist_providers: ArtistProviders,
     /// Listen Together: rooms to hear the same song with someone else.
     pub listen_together: bool,
     /// Third-party packages (desktop::plugins) by id: on or off, and their settings.
@@ -426,6 +443,7 @@ impl Default for Extensions {
             wave_mode: WaveMode::Off,
             artist_data: true,
             artist_listeners: ArtistListenersSource::default(),
+            artist_providers: ArtistProviders::default(),
             listen_together: false,
             plugins: std::collections::BTreeMap::new(),
             plugin_theme: None,

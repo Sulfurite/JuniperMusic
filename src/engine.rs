@@ -450,14 +450,8 @@ impl Actor {
                 if let Some(lookup) = lookup {
                     let events = self.events.clone();
                     let job = tokio::spawn(async move {
-                        let info = tokio::time::timeout(
-                            Duration::from_secs(12),
-                            artist_data::artist(provider, lookup),
-                        )
-                        .await
-                        .ok()
-                        .flatten()
-                        .map(Arc::new);
+                        // The lookup keeps its own time limit, which counts against the source.
+                        let info = artist_data::artist(provider, lookup).await.map(Arc::new);
                         events.send(Event::ArtistData(id, provider, info));
                     });
                     self.artist_data.insert(provider, job);
