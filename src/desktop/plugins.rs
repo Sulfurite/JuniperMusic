@@ -741,12 +741,6 @@ impl Host {
         self.features = None;
     }
 
-    pub fn reload(&mut self) {
-        if let Some(folder) = self.folder.clone() {
-            self.load(&folder);
-        }
-    }
-
     /// Reloads only when a package folder appeared, went away or had its files changed, so the
     /// packages running keep running when nothing did.
     pub fn refresh(&mut self) {

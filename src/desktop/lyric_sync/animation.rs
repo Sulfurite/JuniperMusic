@@ -622,7 +622,7 @@ impl Motion {
             let duration = letter.end.saturating_sub(letter.start) as f64;
             let count = letter.count as f64;
             let stagger = (0.4 * duration / count).min(400.0);
-            let phase = (2.0 * duration / count).min(3000.0).max(1.0);
+            let phase = (2.0 * duration / count).clamp(1.0, 3000.0);
             let age = frame.position.saturating_sub(letter.start) as f64
                 - letter.index as f64 * stagger;
             let flame = if age < phase {

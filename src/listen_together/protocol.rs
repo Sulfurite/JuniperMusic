@@ -355,12 +355,13 @@ pub(crate) mod tests {
         ] {
             assert!(matches!(decode(text), Err(Invalid::Malformed(_))), "{text}");
         }
-        let mut bad = Vec::new();
-        bad.push(Message::Hello { v: 1, name: "n".repeat(MAX_NAME + 1) });
-        bad.push(Message::Hello { v: 1, name: "a\u{7}b".into() });
-        bad.push(Message::Seek { position: MAX_TIME + 1, at: 1 });
-        bad.push(Message::Seek { position: 1, at: 0 });
-        bad.push(Message::Seek { position: 1, at: MAX_TIMESTAMP + 1 });
+        let mut bad = vec![
+            Message::Hello { v: 1, name: "n".repeat(MAX_NAME + 1) },
+            Message::Hello { v: 1, name: "a\u{7}b".into() },
+            Message::Seek { position: MAX_TIME + 1, at: 1 },
+            Message::Seek { position: 1, at: 0 },
+            Message::Seek { position: 1, at: MAX_TIMESTAMP + 1 },
+        ];
         for broken in [
             Song { id: "".into(), ..song("1") },
             Song { id: "1; DROP".into(), ..song("1") },

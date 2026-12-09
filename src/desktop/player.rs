@@ -224,6 +224,7 @@ pub(super) struct Player {
     pub(super) artist_data: HashMap<Provider, Arc<ArtistInfo>>,
     artist_data_active: HashMap<Provider, (String, u64)>,
     artist_data_request: u64,
+    #[allow(clippy::type_complexity)]
     artist_data_cache: HashMap<(String, Provider), (Instant, Option<Arc<ArtistInfo>>)>,
     pub(super) lyrics_id: u64,
     pub(super) lyrics: Option<Result<Arc<Lyrics>, LyricsError>>,
@@ -1114,16 +1115,6 @@ impl Player {
         self.send(Command::Favorite(target, wanted));
     }
 
-    /// Whether the artist is an Apple Music favorite (the artist page's heart).
-    pub(super) fn artist_is_saved(&self, artist: &Collection) -> bool {
-        self.has_catalog() && self.collection_favorite(artist)
-    }
-
-    /// Adds the artist to, or removes it from, the Apple Music favorites.
-    pub(super) fn toggle_saved_artist(&mut self, artist: Collection) {
-        self.toggle_favorite(FavoriteTarget::Collection(Box::new(artist)));
-    }
-
     pub(super) fn is_favorite(&self, target: &FavoriteTarget) -> bool {
         match target {
             FavoriteTarget::Song(track) => self.remote_favorite(track),
@@ -1579,7 +1570,6 @@ mod tests {
             id: "909".to_owned(),
         }])));
         assert!(player.collection_favorite(&artist));
-        assert!(player.artist_is_saved(&artist));
         let mut playlist = artist.clone();
         playlist.kind = "library-playlists".to_owned();
         assert!(!player.collection_favorite(&playlist));

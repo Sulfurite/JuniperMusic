@@ -374,7 +374,7 @@ fn Card(item: Item, installed: bool) -> Element {
                 }
                 strong { class: "market-name", "{info.name}" }
                 span { class: "market-author", "{info.author}" }
-                span { class: "market-description", title: "{info.description}", {card_text(&info.description)} }
+                span { class: "market-description", title: "{info.description}", {card_text(info.description)} }
                 span { class: "market-updated", {tf("Обновлено: {}", &[&date_text(info.updated)])} }
                 span { class: "market-tags",
                     if third_party { span { class: "market-tag market-third-party", {t("Сторонний")} } }
@@ -494,7 +494,7 @@ fn FeatureOptions(
                         label: t("Как показывать слушателей"),
                         value: artist_listeners.choice().0,
                         options: ArtistListenersSource::CHOICES.iter()
-                            .map(|&(_, key, label)| DropdownOption::new(key, t(label))).collect::<Vec<_>>().into(),
+                            .map(|&(_, key, label)| DropdownOption::new(key, t(label))).collect::<Vec<_>>(),
                         change: move |value: String| {
                             if let Some((source, _, _)) = ArtistListenersSource::CHOICES.into_iter()
                                 .find(|&(_, key, _)| key == value)
@@ -530,6 +530,20 @@ fn FeatureOptions(
             }
         }
     }
+}
+
+/// Characters of a description a card shows: three lines of the narrowest card. Blitz has no
+/// `line-clamp` ellipsis, so the card cuts the text at a word and adds one itself; the details
+/// show all of it.
+const CARD_TEXT: usize = 96;
+
+fn card_text(text: &str) -> String {
+    if text.chars().count() <= CARD_TEXT {
+        return text.to_owned();
+    }
+    let cut: String = text.chars().take(CARD_TEXT).collect();
+    let cut = cut.rsplit_once(' ').map_or(cut.as_str(), |(head, _)| head);
+    format!("{}…", cut.trim_end_matches([',', ';', ':', ' ', '—', '-']))
 }
 
 #[cfg(test)]
@@ -636,18 +650,4 @@ mod tests {
         assert_eq!(player.settings.palette, Palette::Default);
         assert!(!item(&player, "theme-default").removable());
     }
-}
-
-/// Characters of a description a card shows: three lines of the narrowest card. Blitz has no
-/// `line-clamp` ellipsis, so the card cuts the text at a word and adds one itself; the details
-/// show all of it.
-const CARD_TEXT: usize = 96;
-
-fn card_text(text: &str) -> String {
-    if text.chars().count() <= CARD_TEXT {
-        return text.to_owned();
-    }
-    let cut: String = text.chars().take(CARD_TEXT).collect();
-    let cut = cut.rsplit_once(' ').map_or(cut.as_str(), |(head, _)| head);
-    format!("{}…", cut.trim_end_matches([',', ';', ':', ' ', '—', '-']))
 }

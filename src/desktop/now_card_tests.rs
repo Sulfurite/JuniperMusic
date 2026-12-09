@@ -151,11 +151,13 @@ fn player_snapshots() {
                     let (mut doc, ui) = open_with(player, width, height);
                     go(&mut doc, ui, Route::Collection("albums"));
                     doc.screenshot(&format!("{prefix}{width}-{key}-{appearance}{look}"));
-                    if stars && glass && theme == Theme::Dark {
-                        if let Some(star) = doc.rect(".now-favorite") {
-                            doc.hover(star.x + star.width / 2.0, star.y + star.height / 2.0);
-                            doc.screenshot(&format!("{prefix}{width}-{key}-{appearance}{look}-star-hover"));
-                        }
+                    if stars
+                        && glass
+                        && theme == Theme::Dark
+                        && let Some(star) = doc.rect(".now-favorite")
+                    {
+                        doc.hover(star.x + star.width / 2.0, star.y + star.height / 2.0);
+                        doc.screenshot(&format!("{prefix}{width}-{key}-{appearance}{look}-star-hover"));
                     }
                 }
             }

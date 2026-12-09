@@ -374,6 +374,7 @@ impl Gpu {
         }
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn paint(
         &mut self,
         mut ctx: CustomPaintCtx<'_>,

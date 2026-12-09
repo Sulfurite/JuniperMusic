@@ -807,6 +807,8 @@ pub(super) fn Dialog() -> Element {
 }
 
 #[cfg(test)]
+// Dates read as `2026 - 01 - 04`, as they are written.
+#[allow(clippy::zero_prefixed_literal)]
 mod tests {
     use super::*;
 

@@ -113,13 +113,12 @@ pub(in crate::desktop) fn reveal_selected(list: &'static str, start: bool) {
 }
 
 fn send(action: Action) {
-    match try_consume_context::<Window>() {
-        Some(window) => window.send(action),
-        None => {
-            #[cfg(test)]
-            headless::record(action);
-        }
-    }
+    let Some(window) = try_consume_context::<Window>() else {
+        #[cfg(test)]
+        headless::record(action);
+        return;
+    };
+    window.send(action);
 }
 
 impl Window {
@@ -207,6 +206,8 @@ impl Window {
         }
     }
 
+    /// Used by the Windows-only motion artwork player.
+    #[cfg_attr(not(windows), allow(dead_code))]
     pub(in crate::desktop) fn redraw_notifier(&self) -> impl Fn() + Send + Sync + 'static + use<> {
         let native = self.native.clone();
         move || native.request_redraw()
@@ -748,6 +749,8 @@ impl ApplicationHandler<BlitzShellEvent> for Launcher {
             let mut view = View::init(config, event_loop, &self.app.proxy);
             let id = view.window_id();
             let renderer = view.renderer.clone();
+            // Tests build `Window` from stand-in types; here the conversions are the identity.
+            #[allow(clippy::useless_conversion)]
             let shell = Window {
                 native: view.window.clone().into(),
                 proxy: self.app.proxy.clone().into(),

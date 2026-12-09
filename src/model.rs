@@ -878,6 +878,8 @@ fn corrupt_backup(path: &Path) -> PathBuf {
 }
 
 impl Settings {
+    /// The settings without what went wrong, for tests and probes; the app uses `load_checked`.
+    #[cfg(test)]
     pub fn load(path: &Path) -> Self {
         Self::load_checked(path).settings
     }

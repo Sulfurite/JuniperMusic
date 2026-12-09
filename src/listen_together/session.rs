@@ -626,7 +626,7 @@ mod tests {
         for message in start.send {
             replies.extend(host.receive(message, T0 + 20, &playing("1", 10_000)).send);
         }
-        let kinds = replies.iter().map(|message| crate::listen_together::protocol::encode(message)).collect::<Vec<_>>();
+        let kinds = replies.iter().map(crate::listen_together::protocol::encode).collect::<Vec<_>>();
         assert!(matches!(&replies[0], Message::Welcome { permissions: Permissions { guest_control: true, shared_queue: true }, .. }), "{kinds:?}");
         assert!(matches!(&replies[1], Message::TrackChange { song, position: 10_000, playing: true, next: Some(_), .. } if song.id == "1"));
         assert!(matches!(&replies[2], Message::QueueState { songs } if songs.len() == 1));

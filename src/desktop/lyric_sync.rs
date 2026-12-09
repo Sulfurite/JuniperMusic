@@ -152,7 +152,7 @@ impl Entry {
             entries.push(Self {
                 start: line.time,
                 end,
-                line: Some(index).filter(|_| !line.text.is_empty()),
+                line: (!line.text.is_empty()).then_some(index),
             });
             covered_until = covered_until.max(end);
         }

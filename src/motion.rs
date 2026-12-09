@@ -1,7 +1,10 @@
 use crate::catalog::limited_body;
 use reqwest::{Client, Url};
 
+// The motion artwork player that downloads these is Windows-only (desktop::artwork).
+#[cfg_attr(not(windows), allow(dead_code))]
 const MAX_PLAYLIST: usize = 128 * 1024;
+#[cfg_attr(not(windows), allow(dead_code))]
 const MAX_VIDEO: usize = 3 * 1024 * 1024;
 
 pub fn manifest_url(raw: &str) -> Option<Url> {
@@ -18,11 +21,13 @@ fn is_media_url(url: &Url) -> bool {
         && url.fragment().is_none()
 }
 
+#[cfg_attr(not(windows), allow(dead_code))]
 async fn read_playlist(client: &Client, url: Url) -> Option<String> {
     let response = client.get(url).send().await.ok()?.error_for_status().ok()?;
     String::from_utf8(limited_body(response, MAX_PLAYLIST).await.ok()?).ok()
 }
 
+#[cfg_attr(not(windows), allow(dead_code))]
 pub(crate) async fn download(client: &Client, raw: &str) -> Option<Vec<u8>> {
     let master = manifest_url(raw)?;
     let text = read_playlist(client, master.clone()).await?;
@@ -485,7 +490,7 @@ fn first_row(length: usize, pitch: usize, height: usize, stride: i32) -> usize {
     if stride >= 0 || pitch == 0 {
         return 0;
     }
-    let rows = if length % pitch == 0 { (length / pitch).max(height) } else { height };
+    let rows = if length.is_multiple_of(pitch) { (length / pitch).max(height) } else { height };
     pitch * (rows.max(1) - 1)
 }
 
@@ -507,6 +512,15 @@ fn bgra_frame(bytes: &[u8], visible: Visible, first: usize, stride: i32) -> Opti
         height: visible.height as u32,
         bgra,
     })
+}
+
+/// The download runs as a detached Tokio task (the desktop's motion prefetch), so its future
+/// must be `Send`.
+#[cfg(test)]
+#[allow(dead_code)]
+fn download_is_send(client: &'static Client, raw: &'static str) {
+    fn send<T: Send>(_: T) {}
+    send(download(client, raw));
 }
 
 #[cfg(test)]
@@ -555,13 +569,4 @@ mod tests {
         assert_eq!(Visible::within((0, 0, 600, 500), 512, 512), None);
         assert_eq!(Visible::within((-1, 0, 10, 10), 512, 512), None);
     }
-}
-
-/// The download runs as a detached Tokio task (the desktop's motion prefetch), so its future
-/// must be `Send`.
-#[cfg(test)]
-#[allow(dead_code)]
-fn download_is_send(client: &'static Client, raw: &'static str) {
-    fn send<T: Send>(_: T) {}
-    send(download(client, raw));
 }

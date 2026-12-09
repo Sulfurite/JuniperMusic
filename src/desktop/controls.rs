@@ -523,7 +523,7 @@ fn DropdownList(
     } else {
         (format!("bottom:{:.0}px;", height - anchor.y + GAP), above)
     };
-    let room = room.min(TALLEST).max(1.0);
+    let room = room.clamp(1.0, TALLEST);
     let list_width = anchor.width.max(120.0);
     let left = anchor.x.clamp(EDGE, (width - list_width - EDGE).max(EDGE));
     let id = use_hook(|| format!("dropdown-list-{}", next_control_id()));
@@ -1417,26 +1417,6 @@ fn toggle_mini(ui: Ui, window: &shell::Window) {
 }
 
 /// A letter shortcut names its physical key on layouts without Latin letters.
-
-#[cfg(test)]
-mod tests {
-    use super::slider_value;
-
-    #[test]
-    fn slider_geometry_clamps_and_preserves_a_partial_final_step() {
-        assert_eq!(slider_value(8.0, 10.0, 80.0, 0.0, 230.0, 100.0), 0.0);
-        assert_eq!(slider_value(55.0, 10.0, 80.0, 0.0, 230.0, 100.0), 100.0);
-        assert_eq!(slider_value(90.0, 10.0, 80.0, 0.0, 230.0, 100.0), 230.0);
-        assert_eq!(slider_value(96.0, 10.0, 80.0, 0.0, 230.0, 100.0), 230.0);
-    }
-
-    #[test]
-    fn slider_geometry_steps_relative_to_negative_minimum() {
-        assert_eq!(slider_value(60.0, 10.0, 100.0, -5000.0, 5000.0, 100.0), 0.0);
-        assert_eq!(slider_value(37.0, 10.0, 100.0, 16.0, 36.0, 1.0), 21.0);
-    }
-}
-
 pub(super) fn native_shortcut(ui: Ui, key: Key, modifiers: Modifiers) {
     run_shortcut(ui, key, modifiers);
 }
@@ -1522,4 +1502,23 @@ fn run_shortcut(ui: Ui, key: Key, modifiers: Modifiers) -> bool {
     };
     ui.update(action);
     true
+}
+
+#[cfg(test)]
+mod tests {
+    use super::slider_value;
+
+    #[test]
+    fn slider_geometry_clamps_and_preserves_a_partial_final_step() {
+        assert_eq!(slider_value(8.0, 10.0, 80.0, 0.0, 230.0, 100.0), 0.0);
+        assert_eq!(slider_value(55.0, 10.0, 80.0, 0.0, 230.0, 100.0), 100.0);
+        assert_eq!(slider_value(90.0, 10.0, 80.0, 0.0, 230.0, 100.0), 230.0);
+        assert_eq!(slider_value(96.0, 10.0, 80.0, 0.0, 230.0, 100.0), 230.0);
+    }
+
+    #[test]
+    fn slider_geometry_steps_relative_to_negative_minimum() {
+        assert_eq!(slider_value(60.0, 10.0, 100.0, -5000.0, 5000.0, 100.0), 0.0);
+        assert_eq!(slider_value(37.0, 10.0, 100.0, 16.0, 36.0, 1.0), 21.0);
+    }
 }

@@ -20,10 +20,9 @@ pub use session::{Command, Local, Role};
 use crate::i18n::{t, tf};
 use protocol::{ByeReason, Message, RateLimit};
 use session::{Closed, Session};
-use std::{
-    collections::HashMap,
-    sync::{Arc, Mutex},
-};
+use std::sync::Arc;
+#[cfg(test)]
+use std::{collections::HashMap, sync::Mutex};
 use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender, error::TryRecvError, unbounded_channel};
 
 /// Called by the network when something arrived, so the app polls without waiting for its tick.
@@ -42,8 +41,11 @@ const INVALID_LIMIT: u32 = 20;
 /// What happens on a data channel, as the network reports it.
 #[derive(Debug)]
 pub enum LinkEvent {
-    /// The channel is open; `peer` names the other side.
-    Open { peer: String },
+    /// The channel is open; `peer` names the other side (read by the tests only).
+    Open {
+        #[cfg_attr(not(test), allow(dead_code))]
+        peer: String,
+    },
     Message(String),
     /// The channel is gone, with the reason when there is one.
     Closed(Option<String>),
@@ -143,6 +145,7 @@ pub trait Network: Send {
 pub struct MemoryNetwork {
     rooms: Arc<Mutex<HashMap<String, UnboundedSender<RoomEvent>>>>,
     /// Every channel opened, to cut them all at once.
+    #[allow(clippy::type_complexity)]
     channels: Arc<Mutex<Vec<(UnboundedSender<LinkEvent>, UnboundedSender<LinkEvent>)>>>,
 }
 
@@ -215,7 +218,7 @@ impl Network for Unavailable {
 
 /// The network the app uses: WebRTC over the PeerJS server where it is built in.
 pub fn default_network() -> Box<dyn Network> {
-    return Box::new(peer::PeerJs);
+    Box::new(peer::PeerJs)
 }
 
 /// A new room code.

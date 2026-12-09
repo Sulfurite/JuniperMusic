@@ -191,11 +191,14 @@ pub struct ThemeSection {
     /// The scheme's light sibling, used under the light appearance (`appearance: follow`).
     #[serde(default)]
     pub light_scheme: BTreeMap<String, String>,
-    /// The progress bar runs along the bottom edge of the title bar.
+    /// The progress bar runs along the bottom edge of the title bar. Part of the manifest
+    /// format; the app reads it for the bundled themes from `themes::edge_progress`.
     #[serde(default)]
+    #[allow(dead_code)]
     pub edge_progress: bool,
-    /// The sidebar's list fades out at the edge it scrolls under.
+    /// The sidebar's list fades out at the edge it scrolls under; see `themes::use_sidebar_fade`.
     #[serde(default)]
+    #[allow(dead_code)]
     pub sidebar_fade: bool,
 }
 

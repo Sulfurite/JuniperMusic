@@ -1006,15 +1006,14 @@ impl Actor {
             self.handle_control_error(*error).await;
             return;
         }
-        if let Some(volume) = self.volume_after_start.take() {
-            if let Err(error) = self
+        if let Some(volume) = self.volume_after_start.take()
+            && let Err(error) = self
                 .control::<Value>("volume", Some(json!({"percent": volume})))
                 .await
                 && error.connection_lost()
             {
                 return;
             }
-        }
         if self.requested != Some(started.playback.generation) {
             if let Some(next) = self.queued_audio.take() {
                 self.start_play(next);

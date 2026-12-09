@@ -145,7 +145,7 @@ fn track(id: u32, title: &str) -> Track {
         album: format!("アルバム {}", id % 5),
         genre: ["Pop", "Рок", "Jazz"][id as usize % 3].into(),
         duration: u64::from(id % 9) * 31_000,
-        date_added: (id % 4 != 0).then_some(1_600_000_000 + i64::from(id) * 86_400),
+        date_added: (!id.is_multiple_of(4)).then_some(1_600_000_000 + i64::from(id) * 86_400),
         ..Track::default()
     }
 }
@@ -581,7 +581,6 @@ mod whole_app {
     #[test]
     fn pictures_leave_memory_with_their_page() {
         const ART: &str = "https://is1-ssl.mzstatic.com/image/thumb/Music/v4/a/b/c/{w}x{h}bb.jpg";
-        const ROW_COVER: &str = ".cards[data-one-row=\"true\"] .music-card .cover";
         let covers = |kind: &str, count: u32| (1..=count).map(|n| {
             let mut item = collection_item(n, kind);
             // A few distinct covers, each shown many times, like an artist's discography.
@@ -1200,7 +1199,6 @@ mod whole_app {
 
         /// An Apple Music artwork template; headless windows draw `Headless::photo` for it.
         const ART: &str = "https://is1-ssl.mzstatic.com/image/thumb/Music/v4/a/b/c/{w}x{h}bb.jpg";
-        const ROW_COVER: &str = ".cards[data-one-row=\"true\"] .music-card .cover";
 
         fn artist_page(full: bool) -> Arc<Page> {
             let mut artist = collection("artists1", "artists", "Dora");

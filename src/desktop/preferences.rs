@@ -1269,6 +1269,22 @@ fn valid_apple_code(value: &str) -> bool {
     value.len() == 6 && value.bytes().all(|byte| byte.is_ascii_digit())
 }
 
+/// Shows `path` selected in Explorer.
+fn reveal_file(path: &std::path::Path) {
+    #[cfg(windows)]
+    let _ = std::process::Command::new("explorer").arg(format!("/select,{}", path.display())).spawn();
+    #[cfg(not(windows))]
+    reveal_folder(path.parent().unwrap_or(path));
+}
+
+fn reveal_folder(folder: &std::path::Path) {
+    let _ = std::fs::create_dir_all(folder);
+    #[cfg(windows)]
+    let _ = std::process::Command::new("explorer").arg(folder).spawn();
+    #[cfg(not(windows))]
+    let _ = std::process::Command::new("xdg-open").arg(folder).spawn();
+}
+
 #[cfg(test)]
 mod tests {
     use super::Category;
@@ -1433,20 +1449,4 @@ mod tests {
             assert!(select.x + select.width <= detail.x + detail.width + 0.5, "{select:?} in {detail:?}");
         }
     }
-}
-
-/// Shows `path` selected in Explorer.
-fn reveal_file(path: &std::path::Path) {
-    #[cfg(windows)]
-    let _ = std::process::Command::new("explorer").arg(format!("/select,{}", path.display())).spawn();
-    #[cfg(not(windows))]
-    reveal_folder(path.parent().unwrap_or(path));
-}
-
-fn reveal_folder(folder: &std::path::Path) {
-    let _ = std::fs::create_dir_all(folder);
-    #[cfg(windows)]
-    let _ = std::process::Command::new("explorer").arg(folder).spawn();
-    #[cfg(not(windows))]
-    let _ = std::process::Command::new("xdg-open").arg(folder).spawn();
 }

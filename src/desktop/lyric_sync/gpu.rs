@@ -95,6 +95,7 @@ struct Painter {
     clock: Clock,
     painted: Signal<bool>,
     /// Text layout for (style, width, scale); rebuilt only when one of them changes.
+    #[allow(clippy::type_complexity)]
     layout: Option<(VocalStyle, (u32, u32), f64, Layout<usize>)>,
     /// Inputs of the cached fragment.
     last: Option<(VocalStyle, u64, (u32, u32), f64)>,
@@ -396,7 +397,7 @@ impl Painter {
                         .draw(
                             Fill::NonZero,
                             glyphs.positioned_glyphs().map(|g| Glyph {
-                                id: u32::from(g.id),
+                                id: g.id,
                                 x: g.x,
                                 y: g.y,
                             }),
@@ -435,7 +436,7 @@ impl Painter {
                         (Origin::Right, false) | (Origin::Left, true) => right,
                         (Origin::Center, _) => (left + right) * 0.5,
                     };
-                    transform = transform * around((origin, middle), piece_scale, piece_lift * em);
+                    transform *= around((origin, middle), piece_scale, piece_lift * em);
                 }
                 if !singing {
                     // Mixed.css: unsung and sung lines are drawn only by their text-shadow.

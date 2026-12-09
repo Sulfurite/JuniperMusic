@@ -161,6 +161,7 @@ impl FavoriteKey {
 
 /// A song or a collection to add to (or remove from) the Apple Music favorites.
 #[derive(Clone, PartialEq)]
+#[allow(clippy::large_enum_variant)]
 pub enum FavoriteTarget {
     Song(Track),
     Collection(Box<Collection>),
@@ -1828,7 +1829,7 @@ impl Catalog {
         let response = request.send().await.map_err(network_error)?;
         let status = response.status();
         if !status.is_success() {
-            crate::journal::warn("catalog", &format!("{method} {} answered {status}", url.path()));
+            crate::journal::warn("catalog", format!("{method} {} answered {status}", url.path()));
         }
         match status {
             status if status.is_success() => Ok(response),
