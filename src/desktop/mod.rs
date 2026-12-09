@@ -281,6 +281,7 @@ fn App() -> Element {
                 queue |= together_playback;
                 structural |= player.poll_settings_write();
                 player.check_updates_when_due();
+                player.check_crossfade();
                 if player
                     .dirty
                     .is_some_and(|time| time.elapsed() >= Duration::from_millis(400))

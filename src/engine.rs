@@ -105,6 +105,8 @@ pub enum Command {
         quality: Quality,
     },
     Volume(f32),
+    /// Moves the volume to `to` over `over`, once the requested song plays; `Volume` cancels it.
+    Fade { to: f32, over: Duration },
     /// Adds (`true`) or removes an item from the Apple Music favorites.
     Favorite(catalog::FavoriteTarget, bool),
     /// Every Apple Music favorite; the argument is the "Favorite Songs" playlist override.
@@ -179,6 +181,8 @@ impl Engine {
                         queued_audio: None,
                         pause_after_start: false,
                         volume_after_start: None,
+                        volume: 100.0,
+                        fade: None,
                         stores: None,
                         favorites: Vec::new(),
                         favorite_index: None,
@@ -266,6 +270,9 @@ struct Actor {
     queued_audio: Option<Resolved>,
     pause_after_start: bool,
     volume_after_start: Option<f32>,
+    /// The volume last given to the core.
+    volume: f32,
+    fade: Option<Fade>,
     stores: Option<JoinHandle<()>>,
     favorites: Vec<JoinHandle<()>>,
     favorite_index: Option<JoinHandle<()>>,
@@ -276,6 +283,27 @@ struct Actor {
     auth_cancelled: bool,
 }
 
+/// Steps between volume changes of a fade.
+const FADE_STEP: Duration = Duration::from_millis(40);
+
+/// A volume ramp of a crossfade: the end of a song fades out, the next one fades in.
+struct Fade {
+    from: f32,
+    to: f32,
+    over: Duration,
+    /// Set by the first step that finds the song playing.
+    started: Option<Instant>,
+}
+
+impl Fade {
+    /// The volume `progress` (0..=1) of the way through, on an S-curve that softens both ends.
+    fn at(&self, progress: f32) -> f32 {
+        let progress = progress.clamp(0.0, 1.0);
+        let eased = progress * progress * (3.0 - 2.0 * progress);
+        self.from + (self.to - self.from) * eased
+    }
+}
+
 impl Actor {
     async fn run(&mut self, mut inbox: mpsc::UnboundedReceiver<Command>) {
         let (resolved, mut ready) = mpsc::unbounded_channel();
@@ -283,6 +311,8 @@ impl Actor {
         let mut poll = tokio::time::interval(Duration::from_millis(200));
         poll.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
         let mut last_poll = Instant::now();
+        let mut fade_tick = tokio::time::interval(FADE_STEP);
+        fade_tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
         loop {
             tokio::select! {
                 biased;
@@ -304,6 +334,7 @@ impl Actor {
                         }
                     }
                 },
+                _ = fade_tick.tick(), if self.fade.is_some() => self.step_fade().await,
                 _ = poll.tick() => {
                     if self.auth.is_some() { self.poll_auth().await; }
                     if self.active.is_some() || last_poll.elapsed() >= Duration::from_secs(1) {
@@ -335,7 +366,8 @@ impl Actor {
             | Command::Stop(_)
             | Command::Toggle
             | Command::Seek { .. }
-            | Command::Volume(_) => self.playback_command(command, resolved).await,
+            | Command::Volume(_)
+            | Command::Fade { .. } => self.playback_command(command, resolved).await,
             Command::Lyrics(..)
             | Command::CoverTone(_) => self.lyrics_command(command),
             Command::Page(..)
@@ -359,6 +391,8 @@ impl Actor {
                 self.prewarm = prewarm;
                 self.report(Connection::Connecting(t("Проверяем Native Core…")));
                 self.disconnect().await;
+                self.volume = volume;
+                self.fade = None;
                 if let Err(fault) = self.connect(paths, volume).await {
                     self.disconnect().await;
                     self.report(fault);
@@ -552,19 +586,11 @@ impl Actor {
                 }
             }
             Command::Volume(percent) => {
-                if self.starting_audio.is_some() {
-                    self.volume_after_start = Some(percent);
-                    return;
-                }
-                if let Some(core) = &self.core {
-                    let result = core
-                        .rpc
-                        .call::<Value>("volume", Some(json!({"percent": percent})))
-                        .await;
-                    if let Err(error) = result {
-                        self.handle_control_error(error).await;
-                    }
-                }
+                self.fade = None;
+                self.set_volume(percent).await;
+            }
+            Command::Fade { to, over } => {
+                self.fade = Some(Fade { from: self.volume, to, over, started: None });
             }
             _ => unreachable!("only playback commands come here"),
         }
@@ -1008,6 +1034,54 @@ impl Actor {
             .is_some_and(|hello| hello.formats.iter().any(|f| f == codec))
     }
 
+    /// Gives the core a volume now, or once the song that is starting has started.
+    async fn set_volume(&mut self, percent: f32) {
+        self.volume = percent;
+        if self.starting_audio.is_some() {
+            self.volume_after_start = Some(percent);
+            return;
+        }
+        if let Some(core) = &self.core {
+            let result = core
+                .rpc
+                .call::<Value>("volume", Some(json!({"percent": percent})))
+                .await;
+            if let Err(error) = result {
+                self.handle_control_error(error).await;
+            }
+        }
+    }
+
+    /// Moves a fade one step; it waits while a song is starting, and a stop ends it at its
+    /// louder end, which is the listener's own volume.
+    async fn step_fade(&mut self) {
+        let Some(fade) = &mut self.fade else { return };
+        let volume = if self.requested.is_none() {
+            let volume = fade.from.max(fade.to);
+            self.fade = None;
+            volume
+        } else if self.starting_audio.is_some()
+            || self.active.as_ref().map(|active| active.generation) != self.requested
+        {
+            return;
+        } else {
+            let started = *fade.started.get_or_insert_with(Instant::now);
+            let progress = if fade.over.is_zero() {
+                1.0
+            } else {
+                (started.elapsed().as_secs_f32() / fade.over.as_secs_f32()).min(1.0)
+            };
+            let volume = fade.at(progress);
+            if progress >= 1.0 {
+                self.fade = None;
+            }
+            volume
+        };
+        if (volume - self.volume).abs() >= 0.05 || self.fade.is_none() {
+            self.set_volume(volume).await;
+        }
+    }
+
     fn start_play(&mut self, play: Resolved) {
         if self.requested != Some(play.generation) {
             return;
@@ -1235,6 +1309,7 @@ impl Actor {
         self.queued_audio = None;
         self.pause_after_start = false;
         self.volume_after_start = None;
+        self.fade = None;
         abort(&mut self.stores);
         for task in self.favorites.drain(..) {
             task.abort();
@@ -1281,6 +1356,18 @@ fn abort<T>(task: &mut Option<JoinHandle<T>>) {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn a_fade_eases_between_its_ends() {
+        let fade = super::Fade { from: 80.0, to: 0.0, over: Duration::from_secs(4), started: None };
+        assert_eq!(fade.at(0.0), 80.0);
+        assert_eq!(fade.at(0.5), 40.0);
+        assert_eq!(fade.at(1.0), 0.0);
+        assert_eq!(fade.at(7.0), 0.0, "a late step stops at the end");
+        assert!(fade.at(0.1) > 77.0, "the start is soft");
+        let fade_in = super::Fade { from: 0.0, to: 60.0, ..fade };
+        assert!(fade_in.at(0.25) < fade_in.at(0.75));
+    }
+
     use super::*;
     use crate::radio::Station;
 

@@ -15,6 +15,9 @@ All notable changes to Juniper Music are listed here. The format follows
 - Settings → General → Updates: once a day Juniper asks GitHub whether a newer release is out
   and links to its page. Nothing is downloaded or installed. On by default; the switch turns it off.
 - Settings → Extensions → Artist data: a switch for each service (Yandex Music, Spotify).
+- Settings → Playback → Crossfade (off by default, 2–12 s): the end of a song fades out and
+  the next one fades in, also after a skip during the fade or when a Listen Together host
+  moves on. Native Core plays one song at a time, so the two do not overlap.
 - Screen readers hear the names, roles and states the interface gives its controls
   (`aria-label`, `role`, slider values, pressed, selected, expanded, disabled).
 

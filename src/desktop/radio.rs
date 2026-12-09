@@ -47,6 +47,7 @@ impl Player {
     /// Tunes in to `station`. A live broadcast plays through the core and the queue resumes
     /// with the next song played; a song station replaces what comes next with its songs.
     pub(super) fn play_station(&mut self, station: Station) {
+        self.cancel_fade();
         if !self.playable() {
             self.notice(t("Подключите Apple Music в настройках."));
             return;

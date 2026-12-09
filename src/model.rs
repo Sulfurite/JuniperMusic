@@ -250,6 +250,9 @@ pub struct State {
 #[derive(Default)]
 pub struct EndGate(Option<u64>);
 
+/// Longest crossfade offered in the settings, in seconds.
+pub const CROSSFADE_MAX: u8 = 12;
+
 impl EndGate {
     pub fn consume(&mut self, generation: u64, status: Playback) -> bool {
         if status == Playback::Ended && self.0 != Some(generation) {
@@ -711,6 +714,8 @@ pub struct Settings {
     pub window: [f32; 2],
     pub region: String,
     pub volume: f32,
+    /// Seconds over which a song fades out and the next fades in; 0 turns it off.
+    pub crossfade: u8,
     pub quality: Quality,
     pub repeat: Repeat,
     pub shuffle: bool,
@@ -760,6 +765,7 @@ impl Default for Settings {
             window: [1192.0, 764.0],
             region: String::new(),
             volume: 25.0,
+            crossfade: 0,
             quality: Quality::default(),
             repeat: Repeat::default(),
             shuffle: false,

@@ -72,7 +72,7 @@ impl Category {
     fn keywords(self) -> &'static str {
         match self {
             Self::General => n_("язык language запуск экран очередь выход мини-плеер поверх окон клавиши сочетания горячие обновления версия github"),
-            Self::Playback => n_("звук громкость качество aac lossless поток подготовка фон"),
+            Self::Playback => n_("звук громкость качество aac lossless поток подготовка фон кроссфейд переход затухание"),
             Self::Appearance => n_("цвет акцент светлая тёмная меню компакт анимации обложки видео"),
             Self::Lyrics => n_("текст синхронизация сдвиг размер spicy beautiful перевод транслитерация ключ"),
             Self::Extensions => n_("расширения темы тема палитра каталог маркетплейс wave queue cosmic glass звёзды дата релиза артист smart"),
@@ -972,6 +972,17 @@ fn AudioSettings() -> Element {
                         state.write().set_volume(volume as f32);
                         ui.changed(false);
                     },
+                }
+            }
+            SettingRow { label: t("Плавный переход"), hint: t("Конец песни затихает, следующая нарастает. Песни не накладываются: ядро играет одну за раз."), dropdown: true,
+                Dropdown { label: t("Плавный переход"), value: player.settings.crossfade.to_string(),
+                    change: move |value: String| if let Ok(seconds) = value.parse::<u8>() {
+                        ui.settings(|s| s.crossfade = seconds.min(crate::model::CROSSFADE_MAX));
+                    },
+                    options: (0..=crate::model::CROSSFADE_MAX).step_by(2).map(|seconds| {
+                        let label = if seconds == 0 { t("Выключен").to_owned() } else { tf("{} с", &[&seconds]) };
+                        DropdownOption::new(seconds.to_string(), label)
+                    }).collect(),
                 }
             }
         }

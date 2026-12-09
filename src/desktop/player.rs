@@ -203,6 +203,8 @@ pub(super) struct Player {
     pub(super) update: Option<crate::update::Release>,
     pub(super) generation: u64,
     pub(super) end_gate: EndGate,
+    /// The generation whose ending is fading out for a crossfade.
+    fade_out: Option<u64>,
     pub(super) logged_playback: Option<u64>,
     pub(super) state: State,
     pub(super) synced: Instant,
@@ -285,6 +287,7 @@ impl Player {
             update: None,
             generation: 0,
             end_gate: EndGate::default(),
+            fade_out: None,
             logged_playback: None,
             state: State::default(),
             synced: Instant::now(),
@@ -498,6 +501,8 @@ impl Player {
                 }
                 if self.end_gate.consume(generation, self.state.status) && self.radio.is_none() {
                     self.next(true);
+                    // `launch_at` fades the next song in; with none started the volume comes back.
+                    self.cancel_fade();
                 }
             }
             Event::PlayFailed(generation, message) if generation == self.generation => {
@@ -932,6 +937,9 @@ impl Player {
     }
 
     pub(super) fn launch_at(&mut self, track: Track, position: u64) {
+        // A song started while the last one fades out, by its end, a skip or the Listen
+        // Together host, fades in.
+        let fade_in = self.fade_out.take().is_some();
         self.radio = None;
         // Any song but the station's own ends a song station.
         if self.station_flow.as_ref().is_some_and(|flow| !flow.plays(&track.id)) {
@@ -967,9 +975,14 @@ impl Player {
                 .map(|next| Box::new(next.clone())),
             quality: self.settings.quality,
         });
+        if fade_in {
+            let over = Duration::from_secs(u64::from(self.settings.crossfade.min(crate::model::CROSSFADE_MAX)));
+            self.send(Command::Fade { to: self.effective_volume(), over });
+        }
     }
 
     pub(super) fn toggle(&mut self) {
+        self.cancel_fade();
         if !self.playable() {
             self.notice(t("Подключите Apple Music в настройках."));
             return;
@@ -1354,6 +1367,35 @@ impl Player {
         }
     }
 
+    /// Starts fading out the end of the song when it is within the crossfade, so the next one
+    /// can fade in. The core plays one song at a time, so the two do not overlap.
+    pub(super) fn check_crossfade(&mut self) {
+        let window = u64::from(self.settings.crossfade.min(crate::model::CROSSFADE_MAX)) * 1000;
+        if window == 0
+            || self.fade_out == Some(self.generation)
+            || self.radio.is_some()
+            || self.state.status != Playback::Playing
+            || self.settings.repeat == Repeat::One
+            // A song shorter than three crossfades would spend most of itself fading.
+            || self.duration() < window * 3
+        {
+            return;
+        }
+        let remaining = self.duration().saturating_sub(self.position());
+        if remaining > window {
+            return;
+        }
+        self.fade_out = Some(self.generation);
+        self.send(Command::Fade { to: 0.0, over: Duration::from_millis(remaining) });
+    }
+
+    /// Brings the volume back when the listener interrupts a fading ending.
+    pub(super) fn cancel_fade(&mut self) {
+        if self.fade_out.take().is_some() {
+            self.send(Command::Volume(self.effective_volume()));
+        }
+    }
+
     pub(super) fn set_volume(&mut self, volume: f32) {
         let previous = self.effective_volume();
         self.muted = false;
@@ -1406,6 +1448,7 @@ impl Player {
     }
 
     pub(super) fn seek_to(&mut self, position: u64) {
+        self.cancel_fade();
         let position = position.min(self.duration());
         self.state.position = position;
         self.synced = Instant::now();
@@ -1522,6 +1565,51 @@ mod tests {
         assert!(!player.artist_data_active.contains_key(&Provider::Spotify));
         assert_eq!(count(&player, Provider::Spotify), None);
         assert_eq!(count(&player, Provider::Yandex), Some(100));
+    }
+
+    #[test]
+    fn crossfade_starts_in_the_last_seconds_and_a_skip_fades_the_next_song_in() {
+        let mut player = signed_in();
+        player.settings.crossfade = 4;
+        player.launch(Track { duration: 200_000, ..song("1") });
+        player.settings.queue.upcoming.push(Track { duration: 200_000, ..song("2") });
+        let playing_at = |player: &mut Player, position| {
+            player.state.status = Playback::Playing;
+            player.state.position = position;
+            player.synced = Instant::now();
+        };
+
+        playing_at(&mut player, 150_000);
+        player.check_crossfade();
+        assert_eq!(player.fade_out, None, "not yet in the last four seconds");
+        playing_at(&mut player, 197_000);
+        player.check_crossfade();
+        assert_eq!(player.fade_out, Some(player.generation));
+
+        // A seek back interrupts the fade; the volume comes back.
+        player.seek_to(10_000);
+        assert_eq!(player.fade_out, None);
+
+        playing_at(&mut player, 197_000);
+        player.check_crossfade();
+        player.next(false);
+        assert_eq!(player.fade_out, None, "the next song took over the fade and fades in");
+        assert_eq!(player.settings.queue.current.as_ref().map(|track| track.id.as_str()), Some("2"));
+
+        // Off, a repeated song and a song too short for it never fade.
+        playing_at(&mut player, 197_000);
+        player.settings.repeat = Repeat::One;
+        player.check_crossfade();
+        assert_eq!(player.fade_out, None);
+        player.settings.repeat = Repeat::default();
+        player.settings.crossfade = 0;
+        player.check_crossfade();
+        assert_eq!(player.fade_out, None);
+        player.settings.crossfade = 12;
+        player.state.duration = 30_000;
+        playing_at(&mut player, 25_000);
+        player.check_crossfade();
+        assert_eq!(player.fade_out, None);
     }
 
     #[test]

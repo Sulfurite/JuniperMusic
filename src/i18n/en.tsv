@@ -583,7 +583,7 @@ discord статус presence активность профиль	discord status
 Язык	Language
 Язык интерфейса	Interface language
 Язык, запуск, подтверждения и сочетания клавиш.	Language, startup, confirmations and keyboard shortcuts.
-звук громкость качество aac lossless поток подготовка фон	sound volume quality aac lossless stream prepare background
+звук громкость качество aac lossless поток подготовка фон кроссфейд переход затухание	sound volume quality aac lossless stream prepare background crossfade transition fade
 расширения темы тема палитра каталог маркетплейс wave queue cosmic glass звёзды дата релиза артист smart	extensions themes theme palette catalog marketplace wave queue cosmic glass stars release date artist smart
 текст синхронизация сдвиг размер spicy beautiful перевод транслитерация ключ	lyrics sync offset size spicy beautiful translation romanization key
 цвет акцент светлая тёмная меню компакт анимации обложки видео	color accent light dark menu compact animations artwork video
@@ -845,3 +845,6 @@ Juniper Music уже открыт	Juniper Music is already open
 Доступна версия {}	Version {} is available
 У вас версия {}. Новая версия скачивается со страницы релиза.	You have version {}. Download the new one from the release page.
 Страница релиза	Release page
+Плавный переход	Crossfade
+Конец песни затихает, следующая нарастает. Песни не накладываются: ядро играет одну за раз.	The end of a song fades out and the next one fades in. They do not overlap: the core plays one song at a time.
+Выключен	Off
