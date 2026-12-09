@@ -137,6 +137,8 @@ pub(super) fn Glyph(name: &'static str) -> Element {
         "info" => "M12 11v5M21 12a9 9 0 1 1-18 0 9 9 0 0 1 18 0Z",
         // The "i" alone, for a round button that is its own circle.
         "about" => "M10.5 10.5H12v7m-2 0h4",
+        // Bars of a chart: listening statistics (scrobbles).
+        "stats" => "M5 20V11m7 9V4m7 16v-6M3 20h18",
         "radio" => "M7.8 7.8a6 6 0 0 0 0 8.4m8.4-8.4a6 6 0 0 1 0 8.4M5 5a10 10 0 0 0 0 14m14-14a10 10 0 0 1 0 14M13.5 12a1.5 1.5 0 1 1-3 0 1.5 1.5 0 0 1 3 0Z",
         _ => "",
     };
