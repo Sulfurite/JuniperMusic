@@ -46,6 +46,8 @@ All notable changes to Juniper Music are listed here. The format follows
   the rest of the interface already did; before, only the Animations switch stopped them.
 - A page scrolled to its end keeps its bottom padding: the names under the last home shelf
   sat on the window's bottom edge, half cut off.
+- No thin line under the cards of a home shelf: the cards that do not fit its row started
+  right at its clipped edge, and the edge's anti-aliasing showed the top of their covers.
 
 ### Removed
 - An unused English entry («Пароль») and two unused methods of the artist favourites.

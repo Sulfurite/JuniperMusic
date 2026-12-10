@@ -1477,6 +1477,48 @@ mod whole_app {
                 }
             }
         }
+
+        /// Nothing of a home shelf's folded rows shows under it: they started right at the
+        /// shelf's clipped bottom edge, and its anti-aliasing drew the top of their covers
+        /// there as a thin line under the names.
+        #[test]
+        fn folded_cards_leave_no_line_under_a_shelf() {
+            let runtime = runtime();
+            let _runtime = runtime.enter();
+            for (width, stars) in [(1280, false), (900, true)] {
+                let (mut doc, ui) = open(width, 1500);
+                go(&mut doc, ui, Route::View(View::ForYou));
+                doc.update(|| ui.update(|p| {
+                    let page = p.page.clone().unwrap().unwrap();
+                    p.page = Some(Ok(illustrated(&page)));
+                }));
+                doc.update(|| ui.settings(|s| s.extensions.cosmic_sky = stars));
+                doc.advance(2.0);
+                let window = doc.pixels();
+                let cards = doc.rects(".cards[data-one-row=\"true\"] > *");
+                let mut folded_shelves = 0;
+                for strip in doc.rects(".cards[data-one-row=\"true\"]") {
+                    let edge = strip.y + strip.height;
+                    if edge + 12.0 >= f64::from(window.height())
+                        || !cards.iter().any(|card| card.y >= edge - 1.0 && card.y < edge + 12.0) {
+                        continue;
+                    }
+                    folded_shelves += 1;
+                    for card in cards.iter().filter(|card| card.y >= strip.y && card.y + card.height <= edge + 0.5) {
+                        let x = (card.x + card.width / 2.0) as u32;
+                        // The margin under the shelf.
+                        let page = window.get_pixel(x, (edge + 12.0) as u32).0;
+                        // The foot of the names' padding and the rows under the clip.
+                        for y in (edge - 2.0) as u32..(edge + 3.0) as u32 {
+                            let pixel = window.get_pixel(x, y).0;
+                            let off = (0..3).map(|i| pixel[i].abs_diff(page[i])).max().unwrap_or(0);
+                            assert!(off <= 2, "{width}: {pixel:?} at ({x}, {y}), the shelf's edge at {edge}, the page {page:?}");
+                        }
+                    }
+                }
+                assert!(folded_shelves > 0, "{width}: shelves with folded rows on screen");
+            }
+        }
     }
 
     /// The title bar's song card and the release-date pill (now_card_tests.rs).
