@@ -123,6 +123,9 @@ pub struct Node {
     pub style: Style<Atom>,
     pub has_snapshot: bool,
     pub snapshot_handled: AtomicBool,
+    /// Stylo's dirty-descendants bit: the style traversal has to visit an element under this
+    /// one (added by JuniperMusic, see `BaseDocument::mark_dirty_descendants`).
+    pub(crate) dirty_descendants: AtomicBool,
     pub display_constructed_as: StyloDisplay,
     pub cache: LayoutCache,
     pub unrounded_layout: Layout,
@@ -166,6 +169,7 @@ impl Node {
             style: Default::default(),
             has_snapshot: false,
             snapshot_handled: AtomicBool::new(false),
+            dirty_descendants: AtomicBool::new(false),
             display_constructed_as: StyloDisplay::Block,
             cache: LayoutCache::new(),
             unrounded_layout: Layout::new(),

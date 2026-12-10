@@ -125,12 +125,17 @@ impl crate::document::BaseDocument {
         // components/layout_2020/lib.rs:983
         let root = self.root_element();
         // dbg!(root);
+        self.mark_dirty_descendants();
         let token = RecalcStyle::pre_traverse(root, &context);
 
         if token.should_traverse() {
             // Style the elements, resolving their data
             let traverser = RecalcStyle::new(context);
             style::driver::traverse_dom(&traverser, token, None);
+        }
+        // No bit outlives the restyle: what the traversal culled (display:none) keeps it.
+        for (_, node) in self.nodes.iter() {
+            node.dirty_descendants.store(false, Ordering::Relaxed);
         }
 
         for opaque in self.snapshots.keys() {
@@ -155,6 +160,55 @@ impl crate::document::BaseDocument {
         self.has_active_animations = sets.values().any(|state| state.needs_animation_ticks());
 
         style::thread_state::exit(ThreadState::LAYOUT);
+    }
+
+    /// Sets the dirty-descendants bit on the ancestors of each element the style traversal has
+    /// to visit, so that it skips the subtrees where nothing changed (added by JuniperMusic).
+    /// The bit was always set before, and each restyle visited every element of the page,
+    /// though most frames change a few (the time, a lyric line). Visiting an element that has
+    /// styles and no hint, damage or snapshot does nothing but visit its children.
+    fn mark_dirty_descendants(&self) {
+        // Stylo's stylesheet invalidation sets bits too, over elements it gives a hint: start
+        // over, so that a set bit means its ancestors' are set and the walk up can stop there.
+        for (_, node) in self.nodes.iter() {
+            node.dirty_descendants.store(false, Ordering::Relaxed);
+        }
+        for (_, node) in self.nodes.iter() {
+            if !node.is_element() || !self.needs_style_traversal(node) {
+                continue;
+            }
+            let mut parent = node.parent;
+            while let Some(id) = parent {
+                let ancestor = &self.nodes[id];
+                if ancestor.dirty_descendants.swap(true, Ordering::Relaxed) {
+                    break;
+                }
+                parent = ancestor.parent;
+            }
+        }
+    }
+
+    /// Whether the style traversal has to reach `element`: Stylo's `element_needs_traversal`,
+    /// plus a snapshot, which is handled when the parent is visited.
+    fn needs_style_traversal(&self, element: &Node) -> bool {
+        let data = element.stylo_element_data.borrow();
+        match data.as_ref() {
+            Some(data) if data.has_styles() => {
+                !data.hint.is_empty()
+                    || !data.damage.is_empty()
+                    || element.has_snapshot && !element.snapshot_handled.load(Ordering::Relaxed)
+            }
+            // Styled when its parent is: under a parent that is display:none or not styled
+            // yet, it is the parent that needs the traversal, or nothing does.
+            _ => match element.parent.map(|id| &self.nodes[id]) {
+                Some(parent) if parent.is_element() => {
+                    parent.stylo_element_data.borrow().as_ref().is_some_and(|data| {
+                        data.has_styles() && !data.styles.is_display_none()
+                    })
+                }
+                _ => true,
+            },
+        }
     }
 }
 
@@ -650,7 +704,7 @@ impl<'a> TElement for BlitzNode<'a> {
     }
 
     fn has_dirty_descendants(&self) -> bool {
-        true
+        self.dirty_descendants.load(Ordering::Relaxed)
     }
 
     fn has_snapshot(&self) -> bool {
@@ -665,9 +719,13 @@ impl<'a> TElement for BlitzNode<'a> {
         self.snapshot_handled.store(true, Ordering::SeqCst);
     }
 
-    unsafe fn set_dirty_descendants(&self) {}
+    unsafe fn set_dirty_descendants(&self) {
+        self.dirty_descendants.store(true, Ordering::Relaxed);
+    }
 
-    unsafe fn unset_dirty_descendants(&self) {}
+    unsafe fn unset_dirty_descendants(&self) {
+        self.dirty_descendants.store(false, Ordering::Relaxed);
+    }
 
     fn store_children_to_process(&self, _n: isize) {
         unimplemented!()
