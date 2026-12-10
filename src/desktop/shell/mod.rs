@@ -50,8 +50,10 @@ pub(super) fn later(window: Window, action: impl FnOnce(&Window) + 'static) {
 }
 
 /// Windows' "Animation effects" (Settings → Accessibility → Visual effects); on elsewhere.
+/// Tests render as if it were on, whatever the machine running them has: CI's Windows Server
+/// keeps animation effects off.
 pub(super) fn system_animations_enabled() -> bool {
-    #[cfg(windows)]
+    #[cfg(all(windows, not(test)))]
     {
         #[link(name = "user32")]
         unsafe extern "system" {
@@ -64,7 +66,7 @@ pub(super) fn system_animations_enabled() -> bool {
         unsafe { SystemParametersInfoW(SPI_GETCLIENTAREAANIMATION, 0, (&raw mut enabled).cast(), 0) };
         enabled != 0
     }
-    #[cfg(not(windows))]
+    #[cfg(any(not(windows), test))]
     true
 }
 
