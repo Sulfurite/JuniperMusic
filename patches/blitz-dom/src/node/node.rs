@@ -22,12 +22,10 @@ use style::values::specified::ui::PointerEvents;
 use style::{data::ElementData as StyloElementData, shared_lock::SharedRwLock};
 use style_dom::ElementState;
 use style_traits::values::ToCss;
-use taffy::{
-    Cache,
-    prelude::{Layout, Style},
-};
+use taffy::prelude::{Layout, Style};
 
 use super::{Attribute, ElementData};
+use crate::layout::LayoutCache;
 
 const SCROLLBAR_WIDTH: f32 = 5.0;
 const SCROLLBAR_INSET: f32 = 3.0;
@@ -126,7 +124,7 @@ pub struct Node {
     pub has_snapshot: bool,
     pub snapshot_handled: AtomicBool,
     pub display_constructed_as: StyloDisplay,
-    pub cache: Cache,
+    pub cache: LayoutCache,
     pub unrounded_layout: Layout,
     pub final_layout: Layout,
     pub scroll_offset: crate::Point<f64>,
@@ -169,7 +167,7 @@ impl Node {
             has_snapshot: false,
             snapshot_handled: AtomicBool::new(false),
             display_constructed_as: StyloDisplay::Block,
-            cache: Cache::new(),
+            cache: LayoutCache::new(),
             unrounded_layout: Layout::new(),
             final_layout: Layout::new(),
             scroll_offset: crate::Point::ZERO,

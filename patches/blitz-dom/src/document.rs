@@ -158,6 +158,8 @@ pub struct BaseDocument {
     pub(crate) resolve_pending: bool,
     /// Whether there is a <canvas> element in the DOM (so we should re-render every frame)
     pub(crate) has_canvas: bool,
+    /// Where layout is in the tree, for `LayoutCache` (added by JuniperMusic).
+    pub(crate) layout_state: crate::layout::LayoutState,
 
     /// Map of node ID's for fast lookups
     pub(crate) nodes_to_id: HashMap<String, usize>,
@@ -297,6 +299,7 @@ impl BaseDocument {
             has_active_animations: false,
             resolve_pending: true,
             has_canvas: false,
+            layout_state: Default::default(),
             changed_nodes: HashSet::new(),
             deferred_construction_nodes: Vec::new(),
             controls_to_form: HashMap::new(),

@@ -14,10 +14,11 @@ use style::values::computed::CSSPixelLength;
 use style::values::computed::length_percentage::CalcLengthPercentage;
 use taffy::{
     CollapsibleMarginSet, FlexDirection, LayoutPartialTree, NodeId, ResolveOrZero, RoundTree,
-    Style, TraversePartialTree, TraverseTree, compute_block_layout, compute_cached_layout,
-    compute_flexbox_layout, compute_grid_layout, compute_leaf_layout, prelude::*,
+    Style, TraversePartialTree, TraverseTree, compute_block_layout, compute_flexbox_layout,
+    compute_grid_layout, compute_leaf_layout, prelude::*,
 };
 
+mod cache;
 pub(crate) mod construct;
 pub(crate) mod damage;
 pub(crate) mod inline;
@@ -25,6 +26,7 @@ pub(crate) mod list;
 pub(crate) mod replaced;
 pub(crate) mod table;
 
+pub use self::cache::LayoutCache;
 use self::replaced::{ReplacedContext, replaced_measure_function};
 use self::table::TableTreeWrapper;
 
@@ -99,7 +101,25 @@ impl LayoutPartialTree for BaseDocument {
         node_id: NodeId,
         inputs: taffy::tree::LayoutInput,
     ) -> taffy::tree::LayoutOutput {
-        compute_cached_layout(self, node_id, inputs, |tree, node_id, inputs| {
+        // Taffy's `compute_cached_layout`, keeping the results it forgets (see `LayoutCache`).
+        use taffy::RunMode::{ComputeSize, PerformLayout};
+        let index = usize::from(node_id);
+        let cache = &self.nodes[index].cache;
+        if let Some(output) =
+            cache.get(inputs.known_dimensions, inputs.available_space, inputs.run_mode)
+        {
+            return output;
+        }
+        let result_only = inputs.run_mode == ComputeSize
+            || inputs.run_mode == PerformLayout && self.layout_state.measuring;
+        if let Some(output) = cache.recall(&inputs).filter(|_| result_only) {
+            self.layout_state.used_kept |= inputs.run_mode == PerformLayout;
+            return output;
+        }
+        let outer = self.layout_state;
+        self.layout_state.measuring |= inputs.run_mode == ComputeSize;
+        self.layout_state.used_kept = false;
+        let output = (|tree: &mut Self, node_id: NodeId, inputs: taffy::tree::LayoutInput| {
             let node = &mut tree.nodes[node_id.into()];
 
             let font_styles = node.primary_styles().map(|style| {
@@ -312,8 +332,25 @@ impl LayoutPartialTree for BaseDocument {
 
                 _ => taffy::LayoutOutput::HIDDEN,
             }
-        })
+        })(self, node_id, inputs);
+        let used_kept = self.layout_state.used_kept;
+        self.layout_state = outer;
+        // A measured node is laid out again, which ends what its kept results stood in for;
+        // a layout that used them leaves its parent's layout not final either.
+        self.layout_state.used_kept |= used_kept && inputs.run_mode != ComputeSize;
+        self.nodes[index].cache.store_result(inputs, output, used_kept);
+        output
     }
+}
+
+/// Where layout is in the tree, for `LayoutCache` (added by JuniperMusic).
+#[derive(Clone, Copy, Debug, Default)]
+pub(crate) struct LayoutState {
+    /// A node being measured encloses the node being laid out: a layout here is redone for
+    /// real before the frame is painted.
+    pub(crate) measuring: bool,
+    /// The node being laid out used kept results for a child's layout.
+    pub(crate) used_kept: bool,
 }
 
 impl taffy::CacheTree for BaseDocument {
