@@ -183,14 +183,104 @@ pub(in crate::desktop) struct Headless {
     size: [u32; 2],
     closed: bool,
     loaded: Arc<Mutex<Vec<blitz_dom::net::Resource>>>,
+    /// Whether artwork is served; see [`Headless::serve_artwork`].
+    artwork: Arc<std::sync::atomic::AtomicBool>,
     /// The animation clock in seconds: it stands still unless a test moves it on.
     clock: f64,
+}
+
+/// What painting one frame gave the painter: draw calls and glyphs (see `Headless::paint`).
+#[derive(Clone, Copy, Debug, Default)]
+pub(in crate::desktop) struct PaintCount {
+    pub(in crate::desktop) fills: usize,
+    pub(in crate::desktop) strokes: usize,
+    pub(in crate::desktop) layers: usize,
+    pub(in crate::desktop) shadows: usize,
+    pub(in crate::desktop) glyph_runs: usize,
+    pub(in crate::desktop) glyphs: usize,
+}
+
+impl PaintCount {
+    /// Every command a GPU scene would have to encode.
+    pub(in crate::desktop) fn commands(&self) -> usize {
+        self.fills + self.strokes + self.layers + self.shadows + self.glyph_runs
+    }
+}
+
+/// A painter that only counts what it is given, so a benchmark sees what building a frame's
+/// scene costs before Vello encodes it, without rasterising.
+impl anyrender::PaintScene for PaintCount {
+    fn reset(&mut self) {
+        *self = Self::default();
+    }
+
+    fn push_layer(
+        &mut self,
+        _blend: impl Into<vello::peniko::BlendMode>,
+        _alpha: f32,
+        _transform: vello::kurbo::Affine,
+        _clip: &impl vello::kurbo::Shape,
+    ) {
+        self.layers += 1;
+    }
+
+    fn pop_layer(&mut self) {}
+
+    fn stroke<'a>(
+        &mut self,
+        _style: &vello::kurbo::Stroke,
+        _transform: vello::kurbo::Affine,
+        _brush: impl Into<anyrender::PaintRef<'a>>,
+        _brush_transform: Option<vello::kurbo::Affine>,
+        _shape: &impl vello::kurbo::Shape,
+    ) {
+        self.strokes += 1;
+    }
+
+    fn fill<'a>(
+        &mut self,
+        _style: vello::peniko::Fill,
+        _transform: vello::kurbo::Affine,
+        _brush: impl Into<anyrender::PaintRef<'a>>,
+        _brush_transform: Option<vello::kurbo::Affine>,
+        _shape: &impl vello::kurbo::Shape,
+    ) {
+        self.fills += 1;
+    }
+
+    fn draw_glyphs<'a, 's: 'a>(
+        &'s mut self,
+        _font: &'a vello::peniko::FontData,
+        _font_size: f32,
+        _hint: bool,
+        _normalized_coords: &'a [anyrender::NormalizedCoord],
+        _style: impl Into<vello::peniko::StyleRef<'a>>,
+        _brush: impl Into<anyrender::PaintRef<'a>>,
+        _brush_alpha: f32,
+        _transform: vello::kurbo::Affine,
+        _glyph_transform: Option<vello::kurbo::Affine>,
+        glyphs: impl Iterator<Item = anyrender::Glyph>,
+    ) {
+        self.glyph_runs += 1;
+        self.glyphs += glyphs.count();
+    }
+
+    fn draw_box_shadow(
+        &mut self,
+        _transform: vello::kurbo::Affine,
+        _rect: vello::kurbo::Rect,
+        _brush: vello::peniko::Color,
+        _radius: f64,
+        _std_dev: f64,
+    ) {
+        self.shadows += 1;
+    }
 }
 
 /// Serves the pictures bundled with the app at once, and for every artwork address the app
 /// would fetch, [`Headless::photo`] as a PNG, so screenshots show pictures; nothing is
 /// fetched from the network.
-struct Embedded(Arc<Mutex<Vec<blitz_dom::net::Resource>>>);
+struct Embedded(Arc<Mutex<Vec<blitz_dom::net::Resource>>>, Arc<std::sync::atomic::AtomicBool>);
 
 /// The side of the photo served for artwork of `pixels`: big enough for a full-width
 /// portrait to look like a photo, small enough to generate quickly.
@@ -221,8 +311,10 @@ impl blitz_traits::net::NetProvider<blitz_dom::net::Resource> for Embedded {
         request: blitz_traits::net::Request,
         handler: blitz_traits::net::BoxedHandler<blitz_dom::net::Resource>,
     ) {
+        let artwork = self.1.load(std::sync::atomic::Ordering::Relaxed);
         let Some(bytes) = super::super::resources::embedded(&request.url).or_else(|| {
-            super::super::resources::artwork_pixels(&request.url).map(|pixels| photo_png(photo_side(pixels)))
+            let pixels = super::super::resources::artwork_pixels(&request.url).filter(|_| artwork)?;
+            Some(photo_png(photo_side(pixels)))
         }) else {
             return;
         };
@@ -320,17 +412,49 @@ impl Headless {
             .with_root_context(window.clone())
             .with_root_context(DioxusNativeWindowRenderer::new());
         let loaded = Arc::new(Mutex::new(Vec::new()));
+        let artwork = Arc::new(std::sync::atomic::AtomicBool::new(true));
         let mut doc = DioxusDocument::new(vdom, DocumentConfig {
             viewport: Some(Viewport::new(width, height, 1.0, ColorScheme::Dark)),
             font_ctx: Some(font_context()),
-            net_provider: Some(Arc::new(Embedded(loaded.clone()))),
+            net_provider: Some(Arc::new(Embedded(loaded.clone(), artwork.clone()))),
             ..Default::default()
         });
         add_stylesheets(&mut doc);
         doc.initial_build();
-        let mut this = Self { doc, returned_focus: None, window, size: [width, height], closed: false, loaded, clock: 0.0 };
+        let mut this =
+            Self { doc, returned_focus: None, window, size: [width, height], closed: false, loaded, artwork, clock: 0.0 };
         this.settle();
         this
+    }
+
+    /// Whether artwork addresses get the test photo from now on. A benchmark of the interface
+    /// turns it off: headless, the photo is decoded on this thread as the element asks for it,
+    /// where the app decodes off the UI thread.
+    pub(in crate::desktop) fn serve_artwork(&mut self, serve: bool) {
+        self.artwork.store(serve, std::sync::atomic::Ordering::Relaxed);
+    }
+
+    /// Scrolls the element `selector` matches by `dy` pixels (positive moves the content up)
+    /// and resolves style and layout, as one wheel frame does before it paints.
+    pub(in crate::desktop) fn scroll_frame(&mut self, selector: &str, dy: f64) {
+        if let Some(node) = self.doc.query_selector(selector).ok().flatten() {
+            scroll_node(&mut self.doc, node, 0.0, dy);
+        }
+        self.doc.resolve(self.clock);
+    }
+
+    /// Restyles and lays out what changed since the last frame, as a redraw does first.
+    pub(in crate::desktop) fn resolve(&mut self) {
+        self.doc.resolve(self.clock);
+    }
+
+    /// Builds the frame's scene as the window does, into a painter that only counts.
+    pub(in crate::desktop) fn paint(&self) -> PaintCount {
+        let [width, height] = self.size;
+        let mut count = PaintCount::default();
+        let document: &blitz_dom::BaseDocument = &self.doc;
+        blitz_paint::paint_scene(&mut count, document, 1.0, width, height);
+        count
     }
 
     /// Moves the animation clock on by `seconds`, so CSS animations and transitions that

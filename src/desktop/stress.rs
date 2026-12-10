@@ -1561,6 +1561,11 @@ mod whole_app {
         include!("lyrics_stage_tests.rs");
     }
 
+    /// What the interface costs on full pages (perf_tests.rs).
+    mod perf {
+        include!("perf_tests.rs");
+    }
+
 
     /// Settings → Extensions, the catalogue of extensions and themes (`marketplace.rs`): its
     /// tabs, search, sorting, buttons and settings dialog in the whole app, and the generator of

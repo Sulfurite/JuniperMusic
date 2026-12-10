@@ -8,7 +8,7 @@ mod resources;
 #[cfg(all(test, windows))]
 pub(super) use native::launch_fixture;
 #[cfg(test)]
-pub(super) use native::headless::Headless;
+pub(super) use native::headless::{Headless, PaintCount};
 
 pub(super) use native::{
     Window, bind_hotkeys, capture_keys, focus, launch, return_focus, reveal_selected, take_focus, use_window, use_window_events, window,
