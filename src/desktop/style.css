@@ -427,7 +427,8 @@ time { font-variant-numeric: tabular-nums; }
 .content, .listen-panel { min-width: 0; min-height: 0; overflow: auto; overscroll-behavior: contain; scrollbar-width: thin; }
 .content {
     --gutter: clamp(19px, 3vw, 39px);
-    padding: 25px var(--gutter) 42px;
+    --page-end: 42px;
+    padding: 25px var(--gutter) var(--page-end);
     container-type: inline-size;
 }
 .content > * { max-width: 1450px; margin-inline: auto; }

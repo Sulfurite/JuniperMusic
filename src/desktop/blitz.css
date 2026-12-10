@@ -14,6 +14,11 @@ html, body { width: 100%; height: 100%; overflow: hidden; background: #141619; }
    the line. Block fields are always measured; flex and grid items are blockified anyway. */
 .app input:is(:not([type]), [type="text"], [type="search"], [type="password"], [type="number"]) { display: block; }
 .app[data-stars="true"] { z-index: 1; }
+/* Taffy ends a scroll at the last child's border box and leaves out the bottom padding, so a
+   page scrolled to its end sat on the window's edge: a spacer after the last child's margin
+   stands in for the padding. A split page scrolls its panes, not itself. */
+.app .content:not(.split-content) { padding-bottom: 0; }
+.app .content:not(.split-content)::after { content: ""; display: block; height: var(--page-end); }
 .app[data-motion="false"] *, .app[data-motion="false"] *::before, .app[data-motion="false"] *::after {
     animation-duration: 0s !important;
     transition-duration: 0s !important;

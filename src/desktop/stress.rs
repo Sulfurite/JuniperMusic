@@ -1444,6 +1444,39 @@ mod whole_app {
             let pixel = window.get_pixel((cover.x + cover.width / 2.0) as u32, (cover.y - 5.0) as u32).0;
             assert!(pixel[2] > 150, "the lifted top is painted: {pixel:?}");
         }
+
+        /// Scrolled to its end, a page keeps its bottom padding (`--page-end`) under its last
+        /// box, wide, compact and narrow. Taffy ended the scroll at the last shelf's edge, so
+        /// the names under its covers sat on the window's bottom edge.
+        #[test]
+        fn a_page_scrolled_to_its_end_keeps_its_bottom_padding() {
+            const PAGE_END: f64 = 42.0;
+            let runtime = runtime();
+            let _runtime = runtime.enter();
+            for ([width, height], compact) in [([1472, 900], false), ([1280, 800], true), ([760, 640], false)] {
+                let (mut doc, ui) = open(width, height);
+                doc.update(|| ui.settings(|s| { s.compact = compact; s.extensions.cosmic_sky = true; }));
+                for route in [Route::View(View::ForYou), Route::View(View::Browse), Route::Collection("albums"), Route::Tab(LibraryTab::Albums)] {
+                    go(&mut doc, ui, route);
+                    if matches!(route, Route::View(View::ForYou)) {
+                        doc.update(|| ui.update(|p| {
+                            let page = p.page.clone().unwrap().unwrap();
+                            p.page = Some(Ok(illustrated(&page)));
+                        }));
+                    }
+                    doc.scroll(".content", 0.0, 100_000.0);
+                    let content = doc.rect(".content").expect("the page");
+                    let boxes = doc.rects(".content > *");
+                    let end = boxes.iter().map(|rect| rect.y + rect.height).fold(f64::MIN, f64::max);
+                    let case = format!("{width}×{height}, compact {compact}, {route:?}");
+                    if matches!(route, Route::View(View::ForYou)) {
+                        assert!(boxes[0].y < content.y, "{case}: the page scrolls");
+                    }
+                    let room = content.y + content.height - end;
+                    assert!(room >= PAGE_END - 0.5, "{case}: {room} px under the last box {boxes:?}");
+                }
+            }
+        }
     }
 
     /// The title bar's song card and the release-date pill (now_card_tests.rs).

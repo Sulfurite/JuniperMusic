@@ -381,6 +381,15 @@ impl Headless {
         self.settle();
     }
 
+    /// Scrolls the first element `selector` matches by (`x`, `y`) CSS pixels, no further
+    /// than it scrolls, as a wheel would, and renders.
+    pub(in crate::desktop) fn scroll(&mut self, selector: &str, x: f64, y: f64) {
+        if let Some(id) = self.doc.query_selector(selector).ok().flatten() {
+            scroll_node(&mut self.doc, id, x, y);
+        }
+        self.settle();
+    }
+
     pub(in crate::desktop) fn rect(&self, selector: &str) -> Option<ElementRect> {
         rect_of(&self.doc, self.doc.query_selector(selector).ok().flatten()?)
     }

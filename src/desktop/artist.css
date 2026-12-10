@@ -16,7 +16,7 @@
     /* How far the portrait runs on under the release and the songs, and the bottom insets of
        the shade and (a little shorter, so its edge never shows past the shade) the portrait. */
     --artist-bleed: 240px; --artist-bleed-inset: -240px; --artist-portrait-inset: -232px;
-    padding: 0 0 42px; background: var(--artist-floor);
+    padding: 0 0 var(--page-end); background: var(--artist-floor);
 }
 .app[data-glass="true"]:not(.mini) .artist-content { --artist-top: var(--header-height); }
 /* A light page: the portrait ends with the header, dark at its foot under the white name,
