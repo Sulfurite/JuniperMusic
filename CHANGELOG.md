@@ -48,6 +48,9 @@ All notable changes to Juniper Music are listed here. The format follows
   sat on the window's bottom edge, half cut off.
 - No thin line under the cards of a home shelf: the cards that do not fit its row started
   right at its clipped edge, and the edge's anti-aliasing showed the top of their covers.
+- No strip of another colour along the top (or left) edge of covers and pictures between
+  pixels, as after a touchpad scroll or at 125 % or 150 % scaling: the GPU filled that pixel
+  row from the picture's opposite edge.
 
 ### Removed
 - An unused English entry («Пароль») and two unused methods of the artist favourites.

@@ -5,6 +5,7 @@ use blitz_traits::events::{
 };
 use blitz_traits::shell::{ColorScheme, Viewport};
 use dioxus::html::{Code, Location};
+use vello::{kurbo, peniko};
 
 thread_local! {
     static SENT: RefCell<Vec<Action>> = const { RefCell::new(Vec::new()) };
@@ -236,6 +237,59 @@ impl blitz_traits::net::NetProvider<blitz_dom::net::Resource> for Embedded {
     }
 }
 
+/// A painter that keeps only the samplers of the pictures it fills.
+struct Pictures(Vec<vello::peniko::ImageSampler>);
+
+impl anyrender::PaintScene for Pictures {
+    fn reset(&mut self) {
+        self.0.clear();
+    }
+
+    fn push_layer(&mut self, _: impl Into<peniko::BlendMode>, _: f32, _: kurbo::Affine, _: &impl kurbo::Shape) {}
+
+    fn pop_layer(&mut self) {}
+
+    fn stroke<'a>(
+        &mut self,
+        _: &kurbo::Stroke,
+        _: kurbo::Affine,
+        _: impl Into<anyrender::PaintRef<'a>>,
+        _: Option<kurbo::Affine>,
+        _: &impl kurbo::Shape,
+    ) {
+    }
+
+    fn fill<'a>(
+        &mut self,
+        _: peniko::Fill,
+        _: kurbo::Affine,
+        brush: impl Into<anyrender::PaintRef<'a>>,
+        _: Option<kurbo::Affine>,
+        _: &impl kurbo::Shape,
+    ) {
+        if let anyrender::Paint::Image(picture) = brush.into() {
+            self.0.push(picture.sampler);
+        }
+    }
+
+    fn draw_glyphs<'a, 's: 'a>(
+        &'s mut self,
+        _: &'a peniko::FontData,
+        _: f32,
+        _: bool,
+        _: &'a [anyrender::NormalizedCoord],
+        _: impl Into<peniko::StyleRef<'a>>,
+        _: impl Into<anyrender::PaintRef<'a>>,
+        _: f32,
+        _: kurbo::Affine,
+        _: Option<kurbo::Affine>,
+        _: impl Iterator<Item = anyrender::Glyph>,
+    ) {
+    }
+
+    fn draw_box_shadow(&mut self, _: kurbo::Affine, _: kurbo::Rect, _: peniko::Color, _: f64, _: f64) {}
+}
+
 impl Headless {
     /// The photo a headless window shows for every artwork, `side` pixels square: a light
     /// sky over warm sand, a bright subject in the middle and a little grain, so a dark band,
@@ -427,6 +481,17 @@ impl Headless {
             &mut pixels,
         );
         image::RgbaImage::from_raw(width, height, pixels).expect("one RGBA pixel per point")
+    }
+
+    /// How the window's pictures are sampled: one sampler per picture the painter fills,
+    /// in paint order.
+    pub(in crate::desktop) fn picture_samplers(&mut self) -> Vec<vello::peniko::ImageSampler> {
+        self.settle();
+        let [width, height] = self.size;
+        let mut pictures = Pictures(Vec::new());
+        let document: &blitz_dom::BaseDocument = &self.doc;
+        blitz_paint::paint_scene(&mut pictures, document, 1.0, width, height);
+        pictures.0
     }
 
     /// Decoded pictures the document holds: how many image elements, how many distinct

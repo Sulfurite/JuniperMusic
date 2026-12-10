@@ -1519,6 +1519,31 @@ mod whole_app {
                 assert!(folded_shelves > 0, "{width}: shelves with folded rows on screen");
             }
         }
+
+        /// Pictures are drawn with a sampler that pads their edges. A repeating one filled
+        /// the pixel row a cover's top edge cuts through (after a touchpad scroll, at 125 %
+        /// or 150 % scaling) from the picture's bottom row, and the column at its left from
+        /// its right: Vello's GPU shader samples at the pixel's corner, so that row came out
+        /// nearly opaque, a strip along the top of every cover. The CPU rasteriser here
+        /// samples at the pixel's centre and hardly shows it, so the test reads the samplers.
+        #[test]
+        fn pictures_do_not_wrap_at_their_edges() {
+            use vello::peniko::Extend;
+            let runtime = runtime();
+            let _runtime = runtime.enter();
+            let (mut doc, ui) = open(1280, 1000);
+            go(&mut doc, ui, Route::View(View::ForYou));
+            doc.update(|| ui.update(|p| {
+                let page = p.page.clone().unwrap().unwrap();
+                p.page = Some(Ok(illustrated(&page)));
+            }));
+            doc.advance(2.0);
+            let samplers = doc.picture_samplers();
+            assert!(samplers.len() >= 10, "the covers are drawn: {samplers:?}");
+            for sampler in samplers {
+                assert_eq!((sampler.x_extend, sampler.y_extend), (Extend::Pad, Extend::Pad), "{sampler:?}");
+            }
+        }
     }
 
     /// The title bar's song card and the release-date pill (now_card_tests.rs).

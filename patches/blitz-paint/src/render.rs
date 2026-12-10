@@ -718,7 +718,15 @@ impl ElementCx<'_> {
                 .pre_translate(Vec2 { x, y })
                 .pre_scale_non_uniform(x_scale, y_scale);
 
-            scene.draw_image(to_peniko_image(image, quality).as_ref(), transform);
+            // Padded, not repeated: a picture is drawn once, and a repeating sampler fills
+            // the pixel row (or column) its edge cuts through from the opposite edge. Vello's
+            // GPU shader samples at the pixel's corner, so between pixels (a touchpad scroll,
+            // 125 % or 150 % scaling) that row came out nearly opaque: a strip of a cover's
+            // bottom along its top.
+            let mut brush = to_peniko_image(image, quality);
+            brush.sampler.x_extend = peniko::Extend::Pad;
+            brush.sampler.y_extend = peniko::Extend::Pad;
+            scene.draw_image(brush.as_ref(), transform);
         }
     }
 
