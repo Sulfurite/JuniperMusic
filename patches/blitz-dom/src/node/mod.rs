@@ -10,4 +10,5 @@ pub use element::{
     ListItemLayoutPosition, Marker, RasterImageData, SpecialElementData, SpecialElementType,
     Status, TextBrush, TextInputData, TextLayout,
 };
+pub(crate) use element::StyleAttributeBlocks;
 pub use node::*;

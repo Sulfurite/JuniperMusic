@@ -2,6 +2,7 @@ use cssparser::ParserInput;
 use markup5ever::{LocalName, QualName, local_name};
 use parley::{ContentWidths, FontContext, LayoutContext};
 use selectors::matching::QuirksMode;
+use std::collections::HashMap;
 use std::str::FromStr;
 use std::sync::Arc;
 use style::Atom;
@@ -36,6 +37,10 @@ pub struct ElementData {
 
     /// The element's parsed style attribute (used by stylo)
     pub style_attribute: Option<ServoArc<Locked<PropertyDeclarationBlock>>>,
+
+    /// Whether `style_attribute` may be other elements' too (added by JuniperMusic, see
+    /// `StyleAttributeBlocks`).
+    pub(crate) style_attribute_shared: bool,
 
     /// Heterogeneous data that depends on the element's type.
     /// For example:
@@ -116,6 +121,7 @@ impl ElementData {
             attrs: Attributes::new(attrs),
             is_focussable: false,
             style_attribute: Default::default(),
+            style_attribute_shared: false,
             inline_layout_data: None,
             list_item_data: None,
             special_data: SpecialElementData::None,
@@ -272,6 +278,7 @@ impl ElementData {
     }
 
     pub fn flush_style_attribute(&mut self, guard: &SharedRwLock, url_extra_data: &UrlExtraData) {
+        self.style_attribute_shared = false;
         self.style_attribute = self.attr(local_name!("style")).map(|style_str| {
             ServoArc::new(guard.wrap(parse_style_attribute(
                 style_str,
@@ -283,13 +290,46 @@ impl ElementData {
         });
     }
 
+    /// Like `flush_style_attribute`, with the block of an element that has the same text
+    /// (added by JuniperMusic, see `StyleAttributeBlocks`).
+    pub(crate) fn flush_shared_style_attribute(
+        &mut self,
+        blocks: &mut StyleAttributeBlocks,
+        guard: &SharedRwLock,
+        url_extra_data: &UrlExtraData,
+    ) {
+        let block = self
+            .attr(local_name!("style"))
+            .map(|text| blocks.get(text, guard, url_extra_data));
+        self.style_attribute_shared = block.is_some();
+        self.style_attribute = block;
+    }
+
+    /// Gives the element its own copy of a style attribute block others may share, before it
+    /// is changed in place (added by JuniperMusic, see `StyleAttributeBlocks`). Returns whether
+    /// it did: Stylo still holds the old block, and only a restyle of the style attribute
+    /// takes up the new one, where a change in place showed at any restyle.
+    fn unshare_style_attribute(&mut self, guard: &SharedRwLock) -> bool {
+        if !std::mem::take(&mut self.style_attribute_shared) {
+            return false;
+        }
+        let Some(block) = &mut self.style_attribute else {
+            return false;
+        };
+        let copy = block.read_with(&guard.read()).clone();
+        *block = ServoArc::new(guard.wrap(copy));
+        true
+    }
+
+    /// Modified by JuniperMusic: returns whether the element's style attribute block was
+    /// copied first (`unshare_style_attribute`).
     pub fn set_style_property(
         &mut self,
         name: &str,
         value: &str,
         guard: &SharedRwLock,
         url_extra_data: UrlExtraData,
-    ) {
+    ) -> bool {
         let context = ParserContext::new(
             Origin::Author,
             &url_extra_data,
@@ -303,7 +343,7 @@ impl ElementData {
 
         let Ok(property_id) = PropertyId::parse(name, &context) else {
             eprintln!("Warning: unsupported property {name}");
-            return;
+            return false;
         };
         let mut source_property_declaration = SourcePropertyDeclaration::default();
         let mut input = ParserInput::new(value);
@@ -315,25 +355,29 @@ impl ElementData {
             &mut parser,
         ) else {
             eprintln!("Warning: invalid property value for {name}: {value}");
-            return;
+            return false;
         };
 
         if self.style_attribute.is_none() {
             self.style_attribute = Some(ServoArc::new(guard.wrap(PropertyDeclarationBlock::new())));
         }
+        let copied = self.unshare_style_attribute(guard);
         self.style_attribute
             .as_mut()
             .unwrap()
             .write_with(&mut guard.write())
             .extend(source_property_declaration.drain(), Importance::Normal);
+        copied
     }
 
+    /// Modified by JuniperMusic: returns whether the element's style attribute block was
+    /// copied first (`unshare_style_attribute`).
     pub fn remove_style_property(
         &mut self,
         name: &str,
         guard: &SharedRwLock,
         url_extra_data: UrlExtraData,
-    ) {
+    ) -> bool {
         let context = ParserContext::new(
             Origin::Author,
             &url_extra_data,
@@ -346,9 +390,10 @@ impl ElementData {
         );
         let Ok(property_id) = PropertyId::parse(name, &context) else {
             eprintln!("Warning: unsupported property {name}");
-            return;
+            return false;
         };
 
+        let copied = self.unshare_style_attribute(guard);
         if let Some(style) = &mut self.style_attribute {
             let mut guard = guard.write();
             let style = style.write_with(&mut guard);
@@ -356,6 +401,7 @@ impl ElementData {
                 style.remove_property(&property_id, index);
             }
         }
+        copied
     }
 
     pub fn take_inline_layout(&mut self) -> Option<Box<TextLayout>> {
@@ -413,6 +459,55 @@ pub enum Status {
     Ok,
     Error,
     Loading,
+}
+
+/// Parsed `style` attributes by their text, so that elements with the same inline style share
+/// one block (added by JuniperMusic). Stylo shares computed styles only between elements whose
+/// style attributes are the same block, so a list whose rows each carry a style (the lyric
+/// rows' `--lyric-blur`) was matched row by row, and the rows' descendants with them. An
+/// element copies a shared block before changing it in place (`set_style_property`).
+#[derive(Default)]
+pub(crate) struct StyleAttributeBlocks {
+    recent: HashMap<Box<str>, ServoArc<Locked<PropertyDeclarationBlock>>>,
+    /// The texts seen before `recent` last filled up: those still in use move back.
+    older: HashMap<Box<str>, ServoArc<Locked<PropertyDeclarationBlock>>>,
+}
+
+impl StyleAttributeBlocks {
+    /// Texts kept in `recent`: inline styles that change every frame (a progress) pass
+    /// through, while the ones elements keep setting stay.
+    const RECENT: usize = 64;
+
+    fn get(
+        &mut self,
+        text: &str,
+        guard: &SharedRwLock,
+        url_extra_data: &UrlExtraData,
+    ) -> ServoArc<Locked<PropertyDeclarationBlock>> {
+        if let Some(block) = self.recent.get(text) {
+            return block.clone();
+        }
+        let block = self.older.remove(text).unwrap_or_else(|| {
+            ServoArc::new(guard.wrap(parse_style_attribute(
+                text,
+                url_extra_data,
+                None,
+                QuirksMode::NoQuirks,
+                CssRuleType::Style,
+            )))
+        });
+        if self.recent.len() >= Self::RECENT {
+            self.older = std::mem::take(&mut self.recent);
+        }
+        self.recent.insert(text.into(), block.clone());
+        block
+    }
+
+    /// Forgets every block, as when the document's URL changes what `url()`s resolve to.
+    pub(crate) fn clear(&mut self) {
+        self.recent.clear();
+        self.older.clear();
+    }
 }
 
 #[derive(Debug, Clone)]

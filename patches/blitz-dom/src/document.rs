@@ -129,6 +129,8 @@ pub struct BaseDocument {
     pub(crate) guard: SharedRwLock,
     /// Stylo invalidation map. We insert into this map prior to mutating nodes.
     pub(crate) snapshots: SnapshotMap,
+    /// Parsed `style` attributes that elements share (added by JuniperMusic).
+    pub(crate) style_attribute_blocks: crate::node::StyleAttributeBlocks,
 
     // Parley contexts
     /// A Parley font context
@@ -280,6 +282,7 @@ impl BaseDocument {
             stylist,
             animations: DocumentAnimationSet::default(),
             snapshots,
+            style_attribute_blocks: Default::default(),
             nodes_to_id,
             viewport,
             devtool_settings: DevtoolSettings::default(),
@@ -361,6 +364,7 @@ impl BaseDocument {
     /// Set base url for resolving linked resources (stylesheets, images, fonts, etc)
     pub fn set_base_url(&mut self, url: &str) {
         self.url = DocumentUrl::from(Url::parse(url).unwrap());
+        self.style_attribute_blocks.clear();
     }
 
     pub fn guard(&self) -> &SharedRwLock {
@@ -469,17 +473,30 @@ impl BaseDocument {
 
     pub fn set_style_property(&mut self, node_id: usize, name: &str, value: &str) {
         self.resolve_pending = true;
-        self.nodes[node_id]
+        let copied = self.nodes[node_id]
             .element_data_mut()
             .unwrap()
             .set_style_property(name, value, &self.guard, self.url.url_extra_data());
+        self.restyle_copied_style_attribute(node_id, copied);
     }
 
     pub fn remove_style_property(&mut self, node_id: usize, name: &str) {
-        self.nodes[node_id]
+        let copied = self.nodes[node_id]
             .element_data_mut()
             .unwrap()
             .remove_style_property(name, &self.guard, self.url.url_extra_data());
+        self.restyle_copied_style_attribute(node_id, copied);
+    }
+
+    /// Restyles the style attribute of an element that took its own copy of a block other
+    /// elements share (added by JuniperMusic): Stylo's rules still hold the shared block.
+    fn restyle_copied_style_attribute(&mut self, node_id: usize, copied: bool) {
+        if copied {
+            self.resolve_pending = true;
+            self.nodes[node_id].set_restyle_hint(
+                style::invalidation::element::restyle_hints::RestyleHint::RESTYLE_STYLE_ATTRIBUTE,
+            );
+        }
     }
 
     pub fn root_node(&self) -> &Node {
