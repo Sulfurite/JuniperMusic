@@ -819,10 +819,19 @@ impl BaseDocument {
                 attrs
                     .iter()
                     .map(|attr| {
+                        // Modified by JuniperMusic: Dioxus gives attributes the HTML
+                        // namespace, while `[name]` selectors ask for none. Matching the live
+                        // element ignores namespaces (`attr_matches`); a snapshot that kept the
+                        // HTML one never matched, so invalidation missed every change of value.
+                        let namespace = if attr.name.ns == markup5ever::ns!(html) {
+                            markup5ever::ns!()
+                        } else {
+                            attr.name.ns.clone()
+                        };
                         let ident = AttrIdentifier {
                             local_name: GenericAtomIdent(attr.name.local.clone()),
                             name: GenericAtomIdent(attr.name.local.clone()),
-                            namespace: GenericAtomIdent(attr.name.ns.clone()),
+                            namespace: GenericAtomIdent(namespace),
                             prefix: None,
                         };
 
@@ -860,6 +869,23 @@ impl BaseDocument {
                     other_attributes_changed: true,
                 },
             );
+        }
+    }
+
+    /// Adds `name` to the attributes the node's snapshot says changed (added by JuniperMusic).
+    /// The snapshot lists those the node had when it was taken, so Stylo's invalidation missed
+    /// the selectors on one the node gains.
+    pub(crate) fn note_changed_attribute(
+        &mut self,
+        node_id: usize,
+        name: &markup5ever::LocalName,
+    ) {
+        let opaque_node_id = TNode::opaque(&&self.nodes[node_id]);
+        if let Some(snapshot) = self.snapshots.get_mut(&opaque_node_id) {
+            let name = GenericAtomIdent(name.clone());
+            if !snapshot.changed_attrs.contains(&name) {
+                snapshot.changed_attrs.push(name);
+            }
         }
     }
 

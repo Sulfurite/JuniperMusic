@@ -15,6 +15,7 @@ use blitz_traits::shell::Viewport;
 use style::Atom;
 use markup5ever::LocalName;
 use style::invalidation::element::restyle_hints::RestyleHint;
+use style::selector_parser::RestyleDamage;
 use style::stylesheets::OriginSet;
 
 
@@ -247,21 +248,7 @@ impl DocumentMutator<'_> {
         }
 
         self.doc.snapshot_node(node_id);
-
-        let node = &mut self.doc.nodes[node_id];
-        if let Some(data) = &mut *node.stylo_element_data.borrow_mut() {
-            data.hint |= RestyleHint::restyle_subtree();
-            data.damage.insert(ALL_DAMAGE);
-        }
-
-        // TODO: make this fine grained / conditional based on ElementSelectorFlags
-        let parent = node.parent;
-        if let Some(parent_id) = parent {
-            let parent = &mut self.doc.nodes[parent_id];
-            if let Some(data) = &mut *parent.stylo_element_data.borrow_mut() {
-                data.hint |= RestyleHint::restyle_subtree();
-            }
-        }
+        self.restyle_for_attribute(node_id, &name);
 
         let node = &mut self.doc.nodes[node_id];
 
@@ -323,14 +310,18 @@ impl DocumentMutator<'_> {
     pub fn clear_attribute(&mut self, node_id: usize, name: QualName) {
         self.doc.snapshot_node(node_id);
 
-        let node = &mut self.doc.nodes[node_id];
-
-        let mut stylo_element_data = node.stylo_element_data.borrow_mut();
-        if let Some(data) = &mut *stylo_element_data {
-            data.hint |= RestyleHint::restyle_subtree();
-            data.damage.insert(ALL_DAMAGE);
+        // Modified by JuniperMusic: see `restyle_for_attribute`.
+        if attribute_only_selected_on(&name) {
+            self.restyle_for_attribute(node_id, &name);
+        } else {
+            let node = &mut self.doc.nodes[node_id];
+            if let Some(data) = &mut *node.stylo_element_data.borrow_mut() {
+                data.hint |= RestyleHint::restyle_subtree();
+                data.damage.insert(ALL_DAMAGE);
+            }
         }
-        drop(stylo_element_data);
+
+        let node = &mut self.doc.nodes[node_id];
 
         let Some(element) = node.element_data_mut() else {
             return;
@@ -370,6 +361,41 @@ impl DocumentMutator<'_> {
             self.recompute_is_animating = true;
         } else if (tag, attr) == tag_and_attr!("link", "href") {
             self.unload_stylesheet(node_id);
+        }
+    }
+
+    /// Asks for the restyle an attribute change needs, once the node's snapshot is taken.
+    ///
+    /// Modified by JuniperMusic: upstream restyles the node's and its parent's whole subtrees
+    /// and rebuilds the node's boxes for any attribute. For one that only selectors read
+    /// (`attribute_only_selected_on`), Stylo's invalidation finds from the snapshot what its
+    /// selectors select (the node, descendants, later siblings), and the layout changes as
+    /// much as the styles do, as for an inline style. The node and its parent still restyle
+    /// themselves, as a parent's `:has(> …)` is not invalidated. The `data-*` flags of the
+    /// lyric rows and words restyled all the lyrics, ~1.5 ms of each line change.
+    fn restyle_for_attribute(&mut self, node_id: usize, name: &QualName) {
+        let only_selected_on = attribute_only_selected_on(name);
+        if only_selected_on {
+            self.doc.note_changed_attribute(node_id, &name.local);
+        }
+        let (hint, damage) = if only_selected_on {
+            (RestyleHint::RESTYLE_SELF, RestyleDamage::empty())
+        } else {
+            (RestyleHint::restyle_subtree(), ALL_DAMAGE)
+        };
+        let node = &mut self.doc.nodes[node_id];
+        if let Some(data) = &mut *node.stylo_element_data.borrow_mut() {
+            data.hint |= hint;
+            data.damage.insert(damage);
+        }
+
+        // TODO: make this fine grained / conditional based on ElementSelectorFlags
+        let parent = node.parent;
+        if let Some(parent_id) = parent {
+            let parent = &mut self.doc.nodes[parent_id];
+            if let Some(data) = &mut *parent.stylo_element_data.borrow_mut() {
+                data.hint |= hint;
+            }
         }
     }
 
@@ -947,6 +973,14 @@ impl Drop for ViewportMut<'_> {
             self.doc.invalidate_inline_contexts();
         }
     }
+}
+
+/// Attributes that only selectors read (added by JuniperMusic): `class`, `data-*` and
+/// `aria-*`, which change no layout input but the styles they select.
+fn attribute_only_selected_on(name: &QualName) -> bool {
+    let local: &str = &name.local;
+    (name.ns.is_empty() || name.ns == markup5ever::ns!(html))
+        && (local == "class" || local.starts_with("data-") || local.starts_with("aria-"))
 }
 
 /// HTML attributes whose presence alone means "on" (WHATWG boolean attributes).

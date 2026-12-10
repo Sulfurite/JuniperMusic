@@ -499,3 +499,22 @@ fn perf_baseline() {
         doc.screenshot(&format!("perf-{name}"));
     }
 }
+
+/// A changed `data-*` attribute restyles what its selectors select under the element, though
+/// blitz-dom now leaves that to Stylo's invalidation: the glass on puts the workspace under
+/// the titlebar (`.app[data-glass="true"] > .workspace`), off gives it its own row again.
+/// The snapshot of the old attributes once kept the HTML namespace, matched nothing, and the
+/// workspace stayed under the titlebar.
+#[test]
+fn a_changed_attribute_restyles_what_it_selects() {
+    let runtime = runtime();
+    let _runtime = runtime.enter();
+    let (mut doc, ui) = open_with(player(), 1280, 800);
+    for glass in [true, false, true, false] {
+        doc.update(|| ui.settings(|s| s.glass = glass));
+        let workspace = doc.rect(".workspace").expect("the workspace is shown");
+        let titlebar = doc.rect(".titlebar").expect("the titlebar is shown");
+        let under = workspace.y < titlebar.y + titlebar.height - 0.5;
+        assert_eq!(under, glass, "glass {glass}: workspace at {}, titlebar to {}", workspace.y, titlebar.y + titlebar.height);
+    }
+}
