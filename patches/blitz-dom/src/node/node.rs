@@ -126,6 +126,9 @@ pub struct Node {
     /// Stylo's dirty-descendants bit: the style traversal has to visit an element under this
     /// one (added by JuniperMusic, see `BaseDocument::mark_dirty_descendants`).
     pub(crate) dirty_descendants: AtomicBool,
+    /// The computed values `style` was last converted from (added by JuniperMusic, see
+    /// `BaseDocument::flush_styles_to_layout`). Held, so that no other values reuse the address.
+    pub(crate) flushed_style: Option<style::servo_arc::Arc<ComputedValues>>,
     pub display_constructed_as: StyloDisplay,
     pub cache: LayoutCache,
     pub unrounded_layout: Layout,
@@ -170,6 +173,7 @@ impl Node {
             has_snapshot: false,
             snapshot_handled: AtomicBool::new(false),
             dirty_descendants: AtomicBool::new(false),
+            flushed_style: None,
             display_constructed_as: StyloDisplay::Block,
             cache: LayoutCache::new(),
             unrounded_layout: Layout::new(),

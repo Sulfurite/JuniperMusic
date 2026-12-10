@@ -275,7 +275,7 @@ impl BaseDocument {
 
         let display = {
             let node = self.nodes.get_mut(node_id).unwrap();
-            let _damage = node.damage().unwrap_or(ALL_DAMAGE);
+            let damage = node.damage().unwrap_or(ALL_DAMAGE);
             let stylo_element_data = node.stylo_element_data.borrow();
             let primary_styles = stylo_element_data
                 .as_ref()
@@ -285,14 +285,28 @@ impl BaseDocument {
                 return;
             };
 
+            // Modified by JuniperMusic: the same computed values give the same Taffy style and
+            // background images, so a node whose values are the ones it was last flushed from
+            // (most nodes, in most frames) is not converted again: converting them all was
+            // ~0.45 ms of each lyrics frame. A damaged node is converted all the same, as
+            // layout may have changed `style` since (it hides `input type=hidden`).
+            let unchanged = damage.is_empty()
+                && node
+                    .flushed_style
+                    .as_ref()
+                    .is_some_and(|flushed| style::servo_arc::Arc::ptr_eq(flushed, style));
+
             // if damage.intersects(RestyleDamage::RELAYOUT | CONSTRUCT_BOX) {
-            node.style = stylo_taffy::to_taffy_style(style);
-            node.display_constructed_as = style.clone_display();
+            if !unchanged {
+                node.style = stylo_taffy::to_taffy_style(style);
+                node.display_constructed_as = style.clone_display();
+                node.flushed_style = Some(style.clone());
+            }
             // }
 
             // Flush background image from style to dedicated storage on the node
             // TODO: handle multiple background images
-            if let Some(elem) = node.data.downcast_element_mut() {
+            if let Some(elem) = node.data.downcast_element_mut().filter(|_| !unchanged) {
                 let style_bgs = &style.get_background().background_image.0;
                 let elem_bgs = &mut elem.background_images;
 
