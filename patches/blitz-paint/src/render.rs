@@ -255,6 +255,14 @@ impl BlitzDomPainter<'_> {
 
         let clip = &cx.frame.padding_box_path();
 
+        // Juniper: fade the scrolling content itself, including native lyric canvases.
+        // Isolate it from the artwork below so DestIn never erases the background.
+        let edge_fade = should_clip
+            && node.attr(blitz_dom::LocalName::from("data-fade-edges")) == Some("true");
+        let fixed_transform = cx.transform;
+        if edge_fade {
+            scene.push_layer(peniko::Mix::Normal, 1.0, fixed_transform, clip);
+        }
         maybe_with_layer(scene, should_clip, 1.0, cx.transform, clip, |scene| {
             cx.draw_inset_box_shadow(scene);
             cx.stroke_devtools(scene);
@@ -283,6 +291,20 @@ impl BlitzDomPainter<'_> {
             cx.draw_marker(scene, content_position);
             cx.draw_children(scene);
         });
+        if edge_fade {
+            let height = f64::from(size.height) * self.scale;
+            let bounds = Rect::new(0.0, 0.0, f64::from(size.width) * self.scale, height);
+            let edge = (72.0 * self.scale / height).min(0.22) as f32;
+            let solid = Color::from_rgba8(0, 0, 0, 255);
+            let mask = peniko::Gradient::new_linear((0.0, 0.0), (0.0, height)).with_stops([
+                (edge * 0.15, Color::TRANSPARENT), (edge, solid), (1.0 - edge, solid),
+                (1.0 - edge * 0.15, Color::TRANSPARENT),
+            ]);
+            scene.push_layer(peniko::Compose::DestIn, 1.0, fixed_transform, &bounds);
+            scene.fill(Fill::NonZero, fixed_transform, &mask, None, &bounds);
+            scene.pop_layer();
+            scene.pop_layer();
+        }
         cx.draw_scrollbar(scene);
         maybe_pop_layer(scene, opacity_layer);
     }

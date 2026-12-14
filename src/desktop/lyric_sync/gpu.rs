@@ -19,7 +19,7 @@ use std::{cell::RefCell, rc::Rc, sync::Arc};
 use vello::{
     Glyph, Scene,
     kurbo::Affine,
-    peniko::{BrushRef, Color, Fill, Gradient},
+    peniko::{BrushRef, Color, Fill, Gradient, GradientKind},
 };
 
 #[derive(Clone, PartialEq)]
@@ -75,11 +75,8 @@ pub(super) fn NativeVocal(
         style: live_style,
         clock,
         painted,
-        layout: None,
         last: None,
-        motions: Vec::new(),
-        groups: Vec::new(),
-        fragment: Scene::new(),
+        cache: VocalCache::default(),
     });
     rsx! {
         span { class: "lyric-vocal lyric-gpu-row", style: "font-size:{font_size}px;line-height:1.26;",
@@ -94,11 +91,18 @@ struct Painter {
     style: Rc<RefCell<VocalStyle>>,
     clock: Clock,
     painted: Signal<bool>,
+    /// Inputs of the cached fragment.
+    last: Option<(VocalStyle, u64, (u32, u32), f64)>,
+    cache: VocalCache,
+}
+
+#[derive(Default)]
+struct VocalCache {
+    rows: Vec<Vec<BloomRun>>,
+    widths: Vec<f64>,
     /// Text layout for (style, width, scale); rebuilt only when one of them changes.
     #[allow(clippy::type_complexity)]
     layout: Option<(VocalStyle, (u32, u32), f64, Layout<usize>)>,
-    /// Inputs of the cached fragment.
-    last: Option<(VocalStyle, u64, (u32, u32), f64)>,
     /// Springs of each segment (syllable or letter).
     motions: Vec<Motion>,
     /// Springs of each letter group as a whole.
@@ -193,6 +197,7 @@ pub(in crate::desktop) fn painted_lines(text: &str, font_size: f32, width: f64, 
 /// Layout depends on the text, alignment and size, not on the playback state.
 fn same_layout(a: &VocalStyle, b: &VocalStyle) -> bool {
     a.visual == b.visual && a.opposite == b.opposite && a.font_size == b.font_size
+        && a.mode.renderer == b.mode.renderer
 }
 
 impl CustomPaintSource for Painter {
@@ -229,10 +234,10 @@ impl CustomPaintSource for Painter {
         let position = if live { frame.position } else { 0 };
         let key = (style.clone(), position, (width, height), scale);
         if self.last.as_ref() != Some(&key) {
-            self.draw(&style, frame, (width, height), scale);
+            self.cache.draw(&style, frame, (width, height), scale);
             self.last = Some(key);
         }
-        scene.append(&self.fragment, Some(transform));
+        scene.append(&self.cache.fragment, Some(transform));
         if !*self.painted.peek() {
             self.painted.set(true);
         }
@@ -268,12 +273,20 @@ fn around(origin: (f64, f64), scale: f64, lift: f64) -> Affine {
         * Affine::translate((-origin.0, -origin.1))
 }
 
-impl Painter {
+impl VocalCache {
     fn draw(&mut self, style: &VocalStyle, frame: super::Frame, size: (u32, u32), scale: f64) {
         if !self.layout.as_ref().is_some_and(|(old, s, sc, _)| {
             same_layout(old, style) && *s == size && *sc == scale
         }) {
             let fresh = layout(style, size.0, size.1, scale as f32);
+            self.rows.clear();
+            self.widths.clear();
+            if style.mode.renderer == LyricsRenderer::Bloom && !style.visual.0.line_synced {
+                self.widths.resize(style.visual.0.segments.len(), 0.0);
+                for line in fresh.lines() {
+                    self.rows.push(bloom_runs(&line, &style.visual.0, &mut self.widths));
+                }
+            }
             self.layout = Some((style.clone(), size, scale, fresh));
             self.motions.clear();
             self.groups.clear();
@@ -287,9 +300,11 @@ impl Painter {
         let spring = mode.renderer == LyricsRenderer::Spring;
         self.motions
             .resize_with(vocal.segments.len(), Motion::default);
-        self.groups.resize_with(vocal.groups.len(), Motion::default);
+        if spring {
+            self.groups.resize_with(vocal.groups.len(), Motion::default);
+        }
         let live = style.state.active || style.state.settling;
-        let samples: Vec<_> = if live {
+        let mut samples: Vec<_> = if live && (spring || !vocal.line_synced) {
             self.motions
                 .iter_mut()
                 .zip(&vocal.segments)
@@ -301,13 +316,25 @@ impl Painter {
             Vec::new()
         };
         let sung = style.state.past;
+        if !spring && !samples.is_empty() && mode.animate {
+            let remaining = 1.0 - super::animation::bloom_lift(frame.position.saturating_sub(vocal.cue.end) as f64);
+            for sample in &mut samples {
+                sample.lift *= remaining;
+            }
+            for (i, segment) in vocal.segments.iter().enumerate() {
+                if let Some(letter) = segment.cue.letter && letter.index == 0 {
+                    let range = i..i + letter.count;
+                    spread_letters(&mut samples[range.clone()], &self.widths[range]);
+                }
+            }
+        }
         // Letter groups also move as a whole (word springs around their letters).
         let group_moves: Vec<_> = self
             .groups
             .iter_mut()
             .zip(&vocal.groups)
             .map(|(motion, group)| {
-                if !group.letters || !spring {
+                if !group.letters {
                     (1.0, 0.0)
                 } else if live {
                     let visual = motion.sample(Kind::Group, group.cue, frame, mode);
@@ -354,23 +381,32 @@ impl Painter {
             } else {
                 0.0
             },
-            height * 0.5,
+            if spring { height * 0.5 } else { height },
         );
-        let line_transform = around(line_origin, look.scale, 0.0);
+        let line_transform = if !spring && vocal.background {
+            Affine::IDENTITY
+        } else {
+            around(line_origin, look.scale, 0.0)
+        };
         let bloom = mode.renderer == LyricsRenderer::Bloom;
         let fragment = &mut self.fragment;
         let color = |alpha: f32| Color::new([1.0, 1.0, 1.0, alpha.clamp(0.0, 1.0)]);
-        for line in text.lines() {
-            let row_edge = bloom.then(|| bloom_row_edge(&line, vocal, frame.position, f64::from(style.font_size) * f64::from(scale as f32) * 0.882));
-            let mut extents = vec![(f64::MAX, f64::MIN); vocal.groups.len()];
-            for item in line.items() {
-                if let PositionedLayoutItem::GlyphRun(glyphs) = item
-                    && let Some(segment) = vocal.segments.get(glyphs.style().brush)
-                {
-                    let extent = &mut extents[segment.group];
-                    let offset = f64::from(glyphs.offset());
-                    extent.0 = extent.0.min(offset);
-                    extent.1 = extent.1.max(offset + f64::from(glyphs.advance()));
+        for (row, line) in text.lines().enumerate() {
+            let row_edge = self.rows.get(row).filter(|_| live).map(|runs| {
+                bloom_edge(runs, frame.position, f64::from(style.font_size) * scale * 0.882)
+            });
+            let mut extents = Vec::new();
+            if spring {
+                extents.resize(vocal.groups.len(), (f64::MAX, f64::MIN));
+                for item in line.items() {
+                    if let PositionedLayoutItem::GlyphRun(glyphs) = item
+                        && let Some(segment) = vocal.segments.get(glyphs.style().brush)
+                    {
+                        let extent = &mut extents[segment.group];
+                        let offset = f64::from(glyphs.offset());
+                        extent.0 = extent.0.min(offset);
+                        extent.1 = extent.1.max(offset + f64::from(glyphs.advance()));
+                    }
                 }
             }
             for item in line.items() {
@@ -386,13 +422,32 @@ impl Painter {
                 let advance = f64::from(glyphs.advance()).max(1.0);
                 let baseline = f64::from(glyphs.baseline());
                 let font_size = f64::from(run.font_size());
-                let mut draw = |brush: BrushRef<'_>, transform: Affine, swell: Option<Affine>| {
+                // Vello 0.6 resolves the brush in the last glyph's local (Y-up) space.
+                // Layout and the sweep use row pixels. Undo the glyph transform or the
+                // light starts a whole run ahead and even future words look sung.
+                let to_glyph = std::cell::LazyCell::new(|| {
+                    let Some(last) = glyphs.positioned_glyphs().last() else { return Affine::IDENTITY };
+                    Affine::scale_non_uniform(1.0, -1.0)
+                        * Affine::translate((-f64::from(last.x), -f64::from(last.y)))
+                });
+                let mut draw = |brush: BrushRef<'_>, transform: Affine| {
+                    let mut local;
+                    let brush = if let BrushRef::Gradient(gradient) = brush {
+                        local = gradient.clone();
+                        if let GradientKind::Linear(line) = &mut local.kind {
+                            let inverse = *to_glyph;
+                            line.start = inverse * line.start;
+                            line.end = inverse * line.end;
+                        }
+                        (&local).into()
+                    } else {
+                        brush
+                    };
                     fragment
                         .draw_glyphs(run.font())
                         .font_size(run.font_size())
                         .normalized_coords(run.normalized_coords())
                         .transform(transform)
-                        .glyph_transform(swell)
                         .brush(brush)
                         .draw(
                             Fill::NonZero,
@@ -404,15 +459,27 @@ impl Painter {
                         );
                 };
                 if bloom {
-                    paint_bloom(
-                        &mut draw,
-                        samples.get(index),
-                        style,
-                        vocal,
-                        frame.position,
-                        row_edge.unwrap_or((0.0, false)),
-                        (font_size, scale, blur),
-                    );
+                    let sample = samples.get(index);
+                    let transform = sample.map_or(line_transform, |s| {
+                        line_transform * Affine::translate((s.spread, s.lift * font_size))
+                            * around((offset + advance * 0.5, baseline), s.scale, 0.0)
+                    });
+                    let lit = if vocal.background { 0.35 } else { 0.94 };
+                    let alpha = 0.18 + (lit - 0.18) * opacity;
+                    if let Some((at, rtl)) = row_edge {
+                        let width = font_size * 0.882 * if rtl { -1.0 } else { 1.0 };
+                        let fill = Gradient::new_linear((at, 0.0), (at + width, 0.0));
+                        if let Some(s) = sample && s.glow > 0.02 {
+                            let shine = fill.clone().with_stops([color(alpha * s.glow as f32 / 8.0), color(0.0)]);
+                            for shift in halo(font_size * 0.17 + scale) {
+                                draw((&shine).into(), transform * Affine::translate(shift));
+                            }
+                        }
+                        let gradient = fill.with_stops([color(alpha), color(0.18)]);
+                        draw((&gradient).into(), transform);
+                    } else {
+                        paint_tone(&mut draw, transform, color(alpha), blur);
+                    }
                     continue;
                 }
                 let kind = vocal.kind(segment);
@@ -441,14 +508,7 @@ impl Painter {
                 if !singing {
                     // Mixed.css: unsung and sung lines are drawn only by their text-shadow.
                     let alpha = opacity * if matches!(phase, Phase::Sung) { lit } else { unlit };
-                    if blur > 0.0 {
-                        for shift in halo(blur * 0.72) {
-                            draw(color(alpha / 8.0).into(), transform * Affine::translate(shift), None);
-                        }
-                        draw(color(alpha * 0.4).into(), transform, None);
-                    } else {
-                        draw(color(alpha).into(), transform, None);
-                    }
+                    paint_tone(&mut draw, transform, color(alpha), blur);
                     continue;
                 }
                 let sample = &samples[index];
@@ -473,99 +533,52 @@ impl Painter {
                     for (ring, weight) in [(0.35, 0.09), (0.8, 0.045)] {
                         let shine = fill.clone().with_stops([color(alpha * weight), color(0.0)]);
                         for shift in halo(radius * ring) {
-                            draw((&shine).into(), transform * Affine::translate(shift), None);
+                            draw((&shine).into(), transform * Affine::translate(shift));
                         }
                     }
                 }
                 let gradient = fill.with_stops([color(lit * opacity), color(unlit * opacity)]);
-                draw((&gradient).into(), transform, None);
+                draw((&gradient).into(), transform);
             }
         }
     }
 }
 
-/// Juniper's own Bloom renderer.
-fn paint_bloom(
-    draw: &mut impl FnMut(BrushRef<'_>, Affine, Option<Affine>),
-    sample: Option<&super::animation::Visual>,
-    style: &VocalStyle,
-    vocal: &super::VocalData,
-    position: u64,
-    (lit_to, rtl): (f64, bool),
-    (font_size, scale, blur): (f64, f64, f64),
+fn paint_tone(
+    draw: &mut impl FnMut(BrushRef<'_>, Affine),
+    transform: Affine,
+    color: Color,
+    blur: f64,
 ) {
-    let color = |alpha: f64| Color::new([1.0, 1.0, 1.0, alpha as f32]);
-    let Some(sample) = sample else {
-        // A sung row dims from its lit white over a moment, not in one frame.
-        let alpha = if style.state.past {
-            let since = position.saturating_sub(vocal.cue.end) as f64 / BLOOM_DIM_MILLIS;
-            let t = since.clamp(0.0, 1.0);
-            0.35 + 0.65 * (1.0 - t * t * (3.0 - 2.0 * t))
-        } else {
-            0.45
-        };
-        if blur > 0.0 {
-            for shift in halo(blur * 0.72) {
-                draw(color(alpha / 8.0).into(), Affine::translate(shift), None);
-            }
-            draw(color(alpha * 0.4).into(), Affine::IDENTITY, None);
-        } else {
-            draw(color(alpha).into(), Affine::IDENTITY, None);
+    if blur > 0.0 {
+        for shift in halo(blur * 0.72) {
+            draw(color.multiply_alpha(0.125).into(), transform * Affine::translate(shift));
         }
-        return;
-    };
-    let shift = Affine::translate((sample.spread * font_size, sample.lift * font_size));
-    let swell = Some(Affine::scale(sample.scale));
-    if sample.glow > 0.02 {
-        for offset in halo((2.0 + sample.glow * 3.0) * scale) {
-            draw(
-                color(sample.glow * 0.055).into(),
-                shift * Affine::translate(offset),
-                swell,
-            );
-        }
-    }
-    let edge = font_size * 0.882;
-    let gradient = if rtl {
-        Gradient::new_linear((lit_to, 0.0), (lit_to - edge, 0.0))
+        draw(color.multiply_alpha(0.4).into(), transform);
     } else {
-        Gradient::new_linear((lit_to, 0.0), (lit_to + edge, 0.0))
+        draw(color.into(), transform);
     }
-        .with_stops([
-            color(1.0),
-            color(if vocal.background { 0.28 } else { 0.43 }),
-        ]);
-    draw((&gradient).into(), shift, swell);
 }
 
-/// How long a sung Bloom row takes to dim.
-const BLOOM_DIM_MILLIS: f64 = 400.0;
-
-/// Where the lit part of one row of a Bloom line ends, in the row's pixels, and whether the
-/// row runs right to left (lit from the right). Each glyph run belongs to one segment: a
-/// sung segment is lit to its far side, the one being sung up to its share of its own width
-/// (the soft edge, `edge` wide, enters just before its first letter and leaves past its last),
-/// and the row is lit up to the furthest of them. Measured in pixels of the glyphs where they
-/// stand, so the light sits on the word being sung in any font and in rows aligned right.
-fn bloom_row_edge(line: &parley::layout::Line<'_, usize>, vocal: &super::VocalData, position: u64, edge: f64) -> (f64, bool) {
-    let mut runs = Vec::new();
-    for item in line.items() {
-        if let PositionedLayoutItem::GlyphRun(glyphs) = item
-            && let Some(segment) = vocal.segments.get(glyphs.style().brush)
-        {
-            let offset = f64::from(glyphs.offset());
-            runs.push(BloomRun {
-                left: offset,
-                right: offset + f64::from(glyphs.advance()),
-                start: segment.cue.start,
-                end: segment.cue.end,
-                rtl: glyphs.run().is_rtl(),
-            });
+// getRefreshedFlame: start at the middle and carry half the growth outwards.
+// The widths are measured when the layout changes, in physical pixels.
+fn spread_letters(samples: &mut [super::animation::Visual], widths: &[f64]) {
+    let n = samples.len();
+    let centre = if n % 2 == 1 { (samples[n / 2].scale - 1.0) * widths[n / 2] * 0.5 } else { 0.0 };
+    for right in [false, true] {
+        let mut inner = centre;
+        for offset in 0..n / 2 {
+            let i = if right { n.div_ceil(2) + offset } else { n / 2 - 1 - offset };
+            let growth = (samples[i].scale - 1.0) * widths[i] * 0.5;
+            let push = (growth + inner) * 0.5;
+            samples[i].spread = if right { push } else { -push };
+            inner = growth + push;
         }
     }
-    bloom_edge(&runs, position, edge)
 }
 
+// Spicy Lyrics' RefreshedSweep measures a row once. The leading edge of the
+// fade travels a little into the next word. A wrapped row starts dim again.
 #[derive(Clone, Copy, Debug)]
 struct BloomRun {
     left: f64,
@@ -573,34 +586,66 @@ struct BloomRun {
     start: u64,
     end: u64,
     rtl: bool,
+    short: bool,
+    split: bool,
 }
 
-fn bloom_edge(runs: &[BloomRun], position: u64, edge: f64) -> (f64, bool) {
-    let rtl = !runs.is_empty() && runs.iter().all(|run| run.rtl);
-    let reach = |run: &BloomRun| -> Option<f64> {
-        if position < run.start {
-            return None;
+fn bloom_runs(line: &parley::layout::Line<'_, usize>, vocal: &super::VocalData, widths: &mut [f64]) -> Vec<BloomRun> {
+    let mut runs: Vec<BloomRun> = Vec::new();
+    let mut previous = None;
+    for item in line.items() {
+        let PositionedLayoutItem::GlyphRun(glyphs) = item else { continue };
+        let Some(segment) = vocal.segments.get(glyphs.style().brush) else { continue };
+        let group = &vocal.groups[segment.group];
+        let left = f64::from(glyphs.offset());
+        let right = left + f64::from(glyphs.advance());
+        widths[glyphs.style().brush] += right - left;
+        if previous == Some(segment.group) && let Some(run) = runs.last_mut() {
+            run.right = run.right.max(right);
+            continue;
         }
-        let width = run.right - run.left;
-        let share = if position >= run.end || run.end <= run.start {
-            1.0
-        } else {
-            (position - run.start) as f64 / (run.end - run.start) as f64
-        };
-        // How far into the run, from its reading start, the light has come.
-        let lit = share * (width + edge) - edge;
-        Some(if rtl { run.right - lit } else { run.left + lit })
-    };
-    let reached = runs.iter().filter_map(reach);
-    let lit_to = if rtl { reached.reduce(f64::min) } else { reached.reduce(f64::max) };
-    let fallback = || {
-        let start = if rtl { runs.iter().map(|run| run.right).reduce(f64::max) } else { runs.iter().map(|run| run.left).reduce(f64::min) };
-        let start = start.unwrap_or(0.0);
-        if rtl { start + edge } else { start - edge }
-    };
-    (lit_to.unwrap_or_else(fallback), rtl)
+        let short = segment.cue.letter.map_or_else(
+            || vocal.text[segment.range.clone()].trim().chars().take(3).count() <= 2,
+            |letter| letter.count <= 2,
+        );
+        runs.push(BloomRun {
+            left, right, start: group.cue.start, end: group.cue.end,
+            rtl: glyphs.run().is_rtl(), short, split: group.letters,
+        });
+        previous = Some(segment.group);
+    }
+    runs
 }
 
+fn bloom_edge(runs: &[BloomRun], position: u64, fade: f64) -> (f64, bool) {
+    let rtl = !runs.is_empty() && runs.iter().all(|run| run.rtl);
+    let direction = if rtl { -1.0 } else { 1.0 };
+    let mut edge = f64::NEG_INFINITY;
+    for i in 0..runs.len() {
+        let run = &runs[if rtl { runs.len() - 1 - i } else { i }];
+        let (start, end) = if rtl { (-run.right, -run.left) } else { (run.left, run.right) };
+        let from = edge.max(start - fade);
+        let last = i + 1 == runs.len();
+        let reach = match (run.split, run.short, last) {
+            (true, true, _) => 0.25,
+            (true, false, _) => 0.12,
+            (false, _, true) => 1.0,
+            (false, true, _) => 0.5,
+            (false, false, _) => 0.25,
+        };
+        let to = from.max(end - fade * (1.0 - reach));
+        if position < run.start {
+            if i == 0 { edge = from; }
+            break;
+        }
+        edge = from + (to - from) * super::animation::progress(position, run.start, run.end);
+        if position < run.end { break; }
+        if last {
+            edge += (end - edge).max(0.0) * ((position - run.end) as f64 / 500.0).min(1.0);
+        }
+    }
+    (if runs.is_empty() { 0.0 } else { direction * edge }, rtl)
+}
 fn halo(radius: f64) -> [(f64, f64); 8] {
     std::array::from_fn(|i| {
         let (sin, cos) = (i as f64 * std::f64::consts::TAU / 8.0).sin_cos();
@@ -612,8 +657,85 @@ fn halo(radius: f64) -> [(f64, f64); 8] {
 mod tests {
     use super::{BloomRun, bloom_edge};
 
+    #[test]
+    #[ignore = "renders the actual Vello glyph brushes on a GPU"]
+    fn lyric_pixels_follow_the_playback_clock() {
+        use super::*;
+        use super::super::{Frame, Word, vocal};
+        const W: u32 = 512;
+        const H: u32 = 64;
+        let mut ctx = vello::util::RenderContext::new();
+        let id = pollster::block_on(ctx.device(None)).expect("GPU");
+        let dev = &ctx.devices[id];
+        let (device, queue) = (&dev.device, &dev.queue);
+        let mut renderer = vello::Renderer::new(device, vello::RendererOptions {
+            antialiasing_support: vello::AaSupport::area_only(), ..Default::default()
+        }).unwrap();
+        let size = wgpu::Extent3d { width: W, height: H, depth_or_array_layers: 1 };
+        let texture = device.create_texture(&wgpu::TextureDescriptor {
+            label: None, size, mip_level_count: 1, sample_count: 1,
+            dimension: wgpu::TextureDimension::D2, format: wgpu::TextureFormat::Rgba8Unorm,
+            usage: wgpu::TextureUsages::STORAGE_BINDING | wgpu::TextureUsages::COPY_SRC, view_formats: &[],
+        });
+        let buffer = device.create_buffer(&wgpu::BufferDescriptor {
+            label: None, size: u64::from(W * H * 4),
+            usage: wgpu::BufferUsages::MAP_READ | wgpu::BufferUsages::COPY_DST, mapped_at_creation: false,
+        });
+        let mut render = |fragment: &Scene| {
+            let view = texture.create_view(&Default::default());
+            renderer.render_to_texture(device, queue, fragment, &view, &vello::RenderParams {
+                base_color: Color::BLACK, width: W, height: H, antialiasing_method: vello::AaConfig::Area,
+            }).unwrap();
+            let mut encoder = device.create_command_encoder(&Default::default());
+            encoder.copy_texture_to_buffer(texture.as_image_copy(), wgpu::TexelCopyBufferInfo {
+                buffer: &buffer, layout: wgpu::TexelCopyBufferLayout {
+                    offset: 0, bytes_per_row: Some(W * 4), rows_per_image: None,
+                },
+            }, size);
+            queue.submit([encoder.finish()]);
+            buffer.slice(..).map_async(wgpu::MapMode::Read, |status| status.unwrap());
+            device.poll(wgpu::PollType::Wait).unwrap();
+            let data = buffer.slice(..).get_mapped_range().to_vec();
+            buffer.unmap();
+            image::RgbaImage::from_raw(W, H, data).unwrap()
+        };
+        let mut failed = false;
+        for variant in [LyricsRenderer::Spring, LyricsRenderer::Bloom] {
+            let opts = LineOptions {
+                seekable: true, spicy: true, romanization: crate::model::LyricsRomanization::Off,
+                translation: false, renderer: variant, offset: 0, duration: 2000, animate: true,
+                early_scroll: false, highlight_on_hover: false, frame_rate: 60, font_size: 48.0,
+                simple: false, minimal: false, blur: false,
+            };
+            let word = |time, text: &str| Word { time, end: Some(time+800), text: text.into(), ..Default::default() };
+            let words = [word(0, "MMMMM "), word(800, "MMMMM")];
+            let style = VocalStyle {
+                visual: vocal("MMMMM MMMMM", &words, None, Cue { start: 0, end: 1600, letter: None }, opts, false),
+                font_size: opts.font_size, lyric_size: opts.font_size, mode: opts.mode(), opposite: false,
+                state: LineState { active: true, past: false, settling: false, distance: 0 },
+                sharp: true, minimal: false,
+            };
+            let mut cache = VocalCache::default();
+            let mut film = image::RgbaImage::new(W, H * 5);
+            for (i, position) in [0, 400, 800, 1200, 1599].into_iter().enumerate() {
+                cache.draw(&style, Frame { position, dt: 0.016, reset: i == 0 }, (W,H), 1.0);
+                let pixels = render(&cache.fragment);
+                image::imageops::replace(&mut film, &pixels, 0, i as i64 * i64::from(H));
+                let bright = |x: u32| (x..x+30).flat_map(|x| (0..H).map(move |y| (x,y)))
+                    .map(|(x,y)| pixels.get_pixel(x,y)[0]).max().unwrap();
+                let values = [bright(8), bright(160), bright(222), bright(375)];
+                println!("{variant:?} {position} ms: {values:?}");
+                failed |= values.iter().enumerate().any(|(slot, &v)| (v > 170) != (slot < i));
+            }
+            if let Some(dir) = std::env::var_os("JUNIPER_SNAPSHOTS") {
+                film.save(std::path::PathBuf::from(dir).join(format!("fill-{variant:?}.png"))).unwrap();
+            }
+        }
+        assert!(!failed, "the white edge must move across each word in order");
+    }
+
     fn run(left: f64, right: f64, start: u64, end: u64) -> BloomRun {
-        BloomRun { left, right, start, end, rtl: false }
+        BloomRun { left, right, start, end, rtl: false, short: false, split: false }
     }
 
     /// Two words, the second narrow and the first wide, in a row aligned right (its glyphs
@@ -625,8 +747,8 @@ mod tests {
         let at = |ms| bloom_edge(&row, ms, edge).0;
         assert_eq!(at(500), 570.0, "nothing lit before the row starts");
         assert!(at(1000) <= 600.0 && at(1001) > 570.0, "the first letter lights as its word starts");
-        assert!((at(1500) - (600.0 + 0.5 * 130.0 - 30.0)).abs() < 1e-9, "halfway through the first word");
-        assert_eq!(at(2000), 700.0, "the first word is lit to its end when the second starts");
+        assert!((at(1500) - 623.75).abs() < 1e-9, "halfway through the first word");
+        assert_eq!(at(2000), 682.0, "the second word starts with the fade at its left edge");
         assert!(at(2200) > 700.0 && at(2200) < 740.0, "the second word is lit as it is sung");
         assert_eq!(at(2400), 740.0);
         assert_eq!(at(9000), 740.0);
@@ -639,7 +761,7 @@ mod tests {
 
     #[test]
     fn a_right_to_left_row_lights_from_the_right() {
-        let row = [BloomRun { left: 300.0, right: 400.0, start: 0, end: 1000, rtl: true }];
+        let row = [BloomRun { rtl: true, ..run(300.0, 400.0, 0, 1000) }];
         let (before, rtl) = bloom_edge(&row, 0, 20.0);
         assert!(rtl);
         assert_eq!(before, 420.0);

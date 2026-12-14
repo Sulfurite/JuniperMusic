@@ -34,10 +34,9 @@ pub(in crate::desktop) use preferences::{
 pub(super) use preferences::{Attribution, LyricsBackdrop, TrackOffset, static_lyrics};
 
 const IDLE: Duration = Duration::from_millis(100);
-/// `USER_SCROLL_COOLDOWN` of Spicy Lyrics: following resumes 750 ms after the last manual
-/// scroll, but only while the active line is still on screen.
-const MANUAL_SCROLL_HOLD: Duration = Duration::from_millis(750);
-const SETTLE_MILLIS: u64 = 550;
+/// Give the listener time to read, then return even from several screens away.
+const MANUAL_SCROLL_HOLD: Duration = Duration::from_secs(3);
+const SETTLE_MILLIS: u64 = 600;
 pub(super) const SCROLL_ID: &str = "juniper-lyric-scroll";
 
 fn checked_gpu<T>(device: &wgpu::Device, paint: impl FnOnce() -> T) -> Option<T> {
@@ -68,7 +67,7 @@ impl Cursor {
         let started = entries
             .partition_point(|entry| entry.start <= position)
             .checked_sub(1);
-        let singing = started.filter(|&index| position < entries[index].end);
+        let singing = started.and_then(|last| entries[..=last].iter().rposition(|row| position < row.end));
         Self { started, singing }
     }
 
@@ -110,7 +109,7 @@ const CLOCK_JITTER_MS: u64 = 60;
 /// Whether the clock moved from `last` to `position` in `elapsed` ms by a seek rather than
 /// by playing: backwards past the jitter of a fresh core report, or further than time allows.
 fn is_seek(last: u64, position: u64, elapsed: u64) -> bool {
-    position + CLOCK_JITTER_MS < last || position.abs_diff(last) > elapsed + 225
+    last.saturating_sub(position) > CLOCK_JITTER_MS || position.abs_diff(last) > elapsed.saturating_add(225)
 }
 
 impl Entry {
@@ -214,8 +213,7 @@ impl LineOptions {
 struct Clock {
     frame: Rc<Cell<Frame>>,
     wake: Signal<u64>,
-    row_position: Signal<u64>,
-    follow_index: Signal<Option<usize>>,
+    row: Memo<(u64, Cursor)>,
     manual_scroll: Signal<bool>,
 }
 
@@ -262,7 +260,6 @@ pub(super) fn TimedLines(
     let frame = use_hook(|| Rc::new(Cell::new(Frame::default())));
     let mut wake = use_signal(|| 0u64);
     let mut row_position = use_signal(|| 0u64);
-    let mut follow_index = use_signal(|| None);
     let mut manual_scroll = use_signal(|| false);
     let mut manual_until = use_signal(|| None::<Instant>);
     let mut live_options = use_signal(|| options);
@@ -292,8 +289,10 @@ pub(super) fn TimedLines(
     let clock = Clock {
         frame: frame.clone(),
         wake,
-        row_position,
-        follow_index,
+        row: use_memo(move || {
+            let position = row_position();
+            (position, Cursor::at(&rows.read(), position))
+        }),
         manual_scroll,
     };
     let redraw_window = window.clone();
@@ -302,7 +301,9 @@ pub(super) fn TimedLines(
         let window = redraw_window.clone();
         async move {
             let mut last_time = Instant::now();
+            let mut deadline = last_time;
             let mut last_position = None;
+            let mut last_follow = None;
             let mut last_playing = false;
             loop {
                 let options = *live_options.peek();
@@ -318,37 +319,31 @@ pub(super) fn TimedLines(
                 };
                 let now = Instant::now();
                 let elapsed = now.duration_since(last_time);
-                let mut held = manual_until.peek().is_some_and(|until| now < until);
-                if !held && *manual_scroll.peek() && following {
-                    let active = Cursor::at(&rows.peek(), position).started;
-                    if let Some(index) = active
-                        && let (Some(view), Some(line)) = (
-                            window.measure(SCROLL_ID.to_owned()).await,
-                            window.measure(line_id(index)).await,
-                        )
-                        && (line.y + line.height).min(view.y + view.height) - line.y.max(view.y)
-                            < 5.0
-                    {
-                        mark_manual(manual_until);
-                        held = true;
-                    }
-                }
+                let reset = last_position.is_none_or(|last| is_seek(last, position, elapsed.as_millis() as u64));
+                // A fresh core report can lag the interpolated clock slightly. Hold the
+                // edge until it catches up, but honour a pause or seek immediately.
+                let position = if playing && last_playing && !reset {
+                    position.max(last_position.unwrap_or_default())
+                } else {
+                    position
+                };
+                let held = manual_until.peek().is_some_and(|until| now < until);
                 if *manual_scroll.peek() != held {
                     manual_scroll.set(held);
                 }
-                // A seek resets the springs. The clock is the core's position plus the time since
-                // it reported, so a fresh report can sit a few milliseconds behind the estimate:
-                // that is not a seek, and resetting on it made every word pop.
-                let reset = last_position.is_none_or(|last: u64| is_seek(last, position, elapsed.as_millis() as u64));
                 let early =
                     u64::from(options.early_scroll && options.spicy && options.animate && playing)
                         * 250;
-                let next = (following && !held)
-                    .then(|| Cursor::at(&rows.peek(), position.saturating_add(early)).singing)
-                    .flatten();
-                if *follow_index.peek() != next {
-                    follow_index.set(next);
+                let next = if following && !held {
+                    let cursor = Cursor::at(&rows.peek(), position.saturating_add(early));
+                    cursor.singing.or(cursor.started)
+                } else {
+                    None
+                };
+                if let Some(index) = next && (next != last_follow || reset) {
+                    window.scroll_into_view(SCROLL_ID, &line_id(index), options.animate);
                 }
+                last_follow = next;
                 if last_position != Some(position) || playing != last_playing {
                     let lag = if options.mode().simple {
                         SIMPLE_MODE_LAG_MS
@@ -370,18 +365,24 @@ pub(super) fn TimedLines(
                     {
                         row_position.set(position);
                     }
-                    if options.spicy && window.is_visible() {
+                    if options.spicy {
                         window.redraw();
                     }
                 }
                 last_time = now;
                 last_position = Some(position);
-                tokio::time::sleep(if playing {
-                    Duration::from_millis(1000 / u64::from(options.frame_rate.clamp(24, 60)))
+                // Schedule against the preceding deadline so UI work and timer
+                // jitter don't accumulate. Skip missed frames after a long stall.
+                let period = if playing && window.is_visible() {
+                    Duration::from_secs_f64(1.0 / f64::from(options.frame_rate.clamp(24, 60)))
                 } else {
                     IDLE
-                })
-                .await;
+                };
+                deadline += period;
+                if deadline <= now {
+                    deadline = now + period;
+                }
+                tokio::time::sleep_until(deadline.into()).await;
                 last_playing = playing;
             }
         }
@@ -426,18 +427,10 @@ fn LyricLine(
 ) -> Element {
     let ui = use_context::<Ui>();
     let id = line_id(index);
-    let window = super::shell::use_window();
-    let follow_index = clock.follow_index;
-    let follow = use_memo(move || follow_index() == Some(index));
-    use_effect(move || {
-        if follow() {
-            window.scroll_into_view(SCROLL_ID, &line_id(index), options.animate);
-        }
-    });
-    let row_position = clock.row_position;
+    let row = clock.row;
     let state = use_memo(use_reactive!(|(entries, index)| {
-        let position = row_position();
-        Cursor::at(&entries, position).line(&entries, index, position)
+        let (position, cursor) = row();
+        cursor.line(&entries, index, position)
     }));
     let state = state();
     let LineState {
@@ -454,7 +447,7 @@ fn LyricLine(
         };
     };
     let line = &lyrics.lines()[line_index];
-    let seek = entry.start.saturating_add_signed(-options.offset);
+    let seek = entry.start.saturating_add_signed(options.offset.saturating_neg());
     let class = if active {
         "lyric-line active"
     } else {
@@ -605,8 +598,15 @@ fn vocal(
     options: LineOptions,
     background: bool,
 ) -> VocalText {
-    let synced_romanization =
-        romanized.is_some() && words.iter().any(|word| word.romanized.is_some());
+    let synced_romanization = romanized.is_some() && words.iter().all(|word| {
+        word.text.trim().is_empty() || word.romanized.as_ref().is_some_and(|s| !s.trim().is_empty())
+    });
+    // TTML may close a vocal before the end of the last syllable. A background
+    // vocal in the same row can have a different end from the lead.
+    let row = Cue {
+        end: words.iter().filter_map(|word| word.end).fold(row.end, u64::max),
+        ..row
+    };
     let mut vocal = VocalData {
         text: String::new(),
         cue: row,
@@ -730,7 +730,6 @@ fn Vocal(
     opposite: bool,
     scale: f32,
 ) -> Element {
-    let live = state.active || state.settling && options.spicy;
     if options.spicy && scale < 0.75 {
         return rsx! { span { class: "lyric-vocal", "{visual.0.text}" } };
     }
@@ -739,59 +738,33 @@ fn Vocal(
     if options.spicy {
         return rsx! { gpu::NativeVocal { visual, options, clock, state, opposite, scale } };
     }
-    let _ = (opposite, scale);
-    if !live || visual.0.line_synced && !options.spicy {
+    if !state.active || visual.0.line_synced {
         return rsx! { span { class: "lyric-vocal", "{visual.0.text}" } };
     }
-    rsx! { SingingVocal { visual, options, clock } }
+    rsx! { SingingVocal { visual, clock } }
 }
 
 #[component]
-fn SingingVocal(visual: VocalText, options: LineOptions, clock: Clock) -> Element {
+fn SingingVocal(visual: VocalText, clock: Clock) -> Element {
     let _ = (clock.wake)();
     let frame = clock.frame.get();
-    let motions = use_hook(|| Rc::new(RefCell::new(Vec::<Motion>::new())));
-    let mut motions = motions.borrow_mut();
-    motions.resize_with(visual.0.segments.len(), Motion::default);
-    let bloom = options.spicy && options.renderer == LyricsRenderer::Bloom;
-    let mode = options.mode();
-    let sweep = -50.0 + 150.0 * linear_sweep(&visual.0, frame.position);
     rsx! {
-        span { class: "lyric-vocal", style: "--line-sweep:{sweep:.2}%",
+        span { class: "lyric-vocal",
             for (index, segment) in visual.0.segments.iter().enumerate() {
                 {
                     let cue = segment.cue;
-                    let sample = motions[index].sample(visual.0.kind(segment), cue, frame, mode);
                     let state = if frame.position < cue.start { "waiting" } else if frame.position >= cue.end { "sung" } else { "singing" };
-                    let sweep = sample.sweep * 100.0;
-                    let (glow, blur) = (sample.glow, sample.glow_blur);
-                    let (scale, shift, spread) = (sample.scale, sample.lift, sample.spread);
-                    let style = options.spicy.then(|| format!("--word-progress:{sweep:.2}%;--word-shift:{shift:.4}em;--word-scale:{scale:.4};--word-spread:{spread:.4}em;--word-glow:{glow:.4};--word-blur:{blur:.3}px"));
+                    let percent = cue.progress(frame.position) * 100.0;
                     let text = &visual.0.text[segment.range.clone()];
                     rsx! {
                         span { key: "{index}", class: "lyric-word", "data-word": state,
-                            "data-bloom": bloom.to_string(), style, "{text}"
+                            style: "color:color-mix(in srgb,var(--text) {percent:.1}%,var(--muted))", "{text}"
                         }
                     }
                 }
             }
         }
     }
-}
-
-fn linear_sweep(vocal: &VocalData, position: u64) -> f64 {
-    if vocal.line_synced {
-        return vocal.cue.progress(position);
-    }
-    let len = vocal.text.len().max(1) as f64;
-    let active = vocal
-        .segments
-        .partition_point(|segment| segment.cue.start <= position);
-    let Some(segment) = active.checked_sub(1).map(|index| &vocal.segments[index]) else {
-        return 0.0;
-    };
-    let width = segment.range.len() as f64;
-    ((segment.range.start as f64 + width * segment.cue.progress(position)) / len).clamp(0.0, 1.0)
 }
 
 #[component]
@@ -844,6 +817,14 @@ mod tests {
             text: "x".into(),
             ..Default::default()
         }
+    }
+
+    #[test]
+    fn overlapping_vocals_resume_following_the_sustained_line() {
+        let entries = Entry::collect(&[line(1000, Some(10000)), line(3000, Some(4000))], 12000, true, false);
+        assert_eq!(Cursor::at(&entries, 3500).singing, Some(1));
+        assert_eq!(Cursor::at(&entries, 5000).singing, Some(0));
+        assert_eq!(Cursor::at(&entries, 10000).singing, None);
     }
 
     #[test]
@@ -901,6 +882,7 @@ mod tests {
         assert!(!is_seek(10_000, 10_016, 16));
         assert!(is_seek(10_000, 9_000, 16), "a seek back");
         assert!(is_seek(10_000, 20_000, 16), "a seek forward");
+        assert!(!is_seek(u64::MAX, u64::MAX - 2, 16));
     }
 
     /// A line whose own end comes before its last word's lasts until that word is sung.
@@ -969,17 +951,19 @@ mod tests {
             renderer: LyricsRenderer::Bloom, offset: 0, duration: 10_000, animate: true, early_scroll: false,
             highlight_on_hover: true, frame_rate: 60, font_size: 40.0, simple: false, minimal: false, blur: true,
         };
-        let words = [word(1000, 2000, "alpha "), word(1500, 2500, "beta")];
-        let vocal = vocal("alpha beta", &words, None, Cue { start: 1000, end: 2500, letter: None }, options, false);
-        let vocal = &vocal.0;
-        let mut last = 0.0;
-        for position in 900..2700 {
-            let sweep = linear_sweep(vocal, position);
-            assert!(sweep >= last, "back at {position}: {sweep} after {last}");
-            assert!(sweep - last < 0.02, "a leap at {position}: {last} to {sweep}");
-            last = sweep;
-        }
-        assert_eq!(last, 1.0);
+        let mut words = [word(1000, 2000, "alpha "), word(1500, 2500, "beta")];
+        words[0].romanized = Some("a ".into());
+        let roman = vocal("alpha beta", &words, Some("a b"), Cue { start: 1000, end: 2200, letter: None }, options, false);
+        assert_eq!(roman.0.text, "a b");
+        assert!(roman.0.line_synced);
+        let vocal = vocal("alpha beta", &words, None, Cue { start: 1000, end: 2200, letter: None }, options, false);
+        let [first, second] = vocal.0.groups.as_slice() else { panic!("two syllables") };
+        assert_eq!(vocal.0.cue.end, 2500);
+        assert_eq!(first.cue.end, second.cue.start);
+        assert_eq!(first.cue.progress(1250), 0.5);
+        assert_eq!(first.cue.progress(1500), 1.0);
+        assert_eq!(second.cue.progress(1500), 0.0);
+        assert_eq!(second.cue.progress(2000), 0.5);
     }
 
     #[test]

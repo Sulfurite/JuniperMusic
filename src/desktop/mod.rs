@@ -190,6 +190,8 @@ pub(super) fn motion_allowed(settings: &Settings) -> bool {
 
 #[component]
 fn App() -> Element {
+    #[cfg(windows)]
+    artwork::use_video_frames();
     let wake = use_hook(|| Arc::new(Notify::new()));
     let worker_wake = wake.clone();
     let plugin_wake = wake.clone();
@@ -240,9 +242,10 @@ fn App() -> Element {
         async move {
             loop {
                 // Poll the save deadline independently of slow or absent core responses.
+                let delay = ui.player.peek().marker_delay();
                 tokio::select! {
                     _ = wake.notified() => {},
-                    _ = tokio::time::sleep(Duration::from_millis(400)) => {},
+                    _ = tokio::time::sleep(delay) => {},
                 }
                 let mut state = ui.player;
                 let mut player = state.write();
@@ -261,11 +264,13 @@ fn App() -> Element {
                             continue;
                         }
                         CoreEvent::ReleaseInfo(id, info) => {
+                            playback |= player.radio.is_none()
+                                && player.settings.queue.current.as_ref().is_some_and(|track| track.id == id);
                             release_date::receive(id, info);
-                            structural = true;
-                            playback = true;
                             continue;
                         }
+                        CoreEvent::Playback(id, _) | CoreEvent::PlayFailed(id, _) | CoreEvent::Wave(id, ..)
+                            if id != player.generation => continue,
                         event => event,
                     };
                     let previous = (player.generation, player.logged_playback);
@@ -288,6 +293,11 @@ fn App() -> Element {
                 queue |= together_playback;
                 structural |= player.poll_settings_write();
                 player.check_updates_when_due();
+                if player.apply_markers() {
+                    queue = true;
+                    playback = true;
+                    structural = true;
+                }
                 player.check_crossfade();
                 if player.check_sleep_timer() {
                     structural = true;

@@ -8,7 +8,11 @@ use std::{
     time::SystemTime,
 };
 const MAX_IMAGE_BYTES: usize = 5 * 1024 * 1024;
-static DISK: Mutex<()> = Mutex::new(());
+const MAX_FILES: usize = 512;
+const MAX_DISK_BYTES: u64 = 96 * 1024 * 1024;
+static DISK: Mutex<Option<ArtworkIndex>> = Mutex::new(None);
+#[cfg(windows)]
+static VIDEO_DISK: Mutex<Option<ArtworkIndex>> = Mutex::new(None);
 
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub struct Key {
@@ -17,49 +21,81 @@ pub struct Key {
     pub blur: bool,
 }
 
+/// Only Juniper writes these files. Scan once on the first write, then account for
+/// replacements and evictions under the same lock as the atomic rename.
+struct ArtworkIndex {
+    directory: PathBuf,
+    files: std::collections::VecDeque<(PathBuf, u64)>,
+    size: u64,
+}
+
+impl ArtworkIndex {
+    fn open(directory: &Path, extension: &str) -> std::io::Result<Self> {
+        let mut files = Vec::new();
+        for entry in fs::read_dir(directory)? {
+            let entry = entry?;
+            let path = entry.path();
+            let Some(name) = path.file_stem().and_then(|s| s.to_str()) else { continue };
+            if path.extension().is_none_or(|ext| ext != extension)
+                || name.len() != 64 || !name.bytes().all(|c| c.is_ascii_hexdigit()) {
+                continue;
+            }
+            let meta = entry.metadata()?;
+            if meta.is_file() {
+                files.push((path, meta.len(), meta.modified().unwrap_or(SystemTime::UNIX_EPOCH)));
+            }
+        }
+        files.sort_unstable_by_key(|(_, _, time)| *time);
+        Ok(Self {
+            directory: directory.to_owned(),
+            size: files.iter().map(|(_, size, _)| size).sum(),
+            files: files.into_iter().map(|(path, size, _)| (path, size)).collect(),
+        })
+    }
+
+    fn record(&mut self, path: &Path, size: u64) {
+        if let Some(i) = self.files.iter().position(|(file, _)| file == path)
+            && let Some((_, previous)) = self.files.remove(i)
+        {
+            self.size -= previous;
+        }
+        self.size += size;
+        self.files.push_back((path.to_owned(), size));
+        let mut i = 0;
+        while self.files.len() > MAX_FILES || self.size > MAX_DISK_BYTES {
+            let Some((file, bytes)) = self.files.get(i) else { break };
+            if let Err(error) = fs::remove_file(file)
+                && error.kind() != std::io::ErrorKind::NotFound
+            {
+                i += 1;
+                continue;
+            }
+            self.size -= bytes;
+            self.files.remove(i);
+        }
+    }
+}
+
 fn write_image(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
-    let _disk = DISK.lock().unwrap();
+    write_cache(&DISK, "img", path, bytes)
+}
+
+#[cfg(windows)]
+pub(crate) fn write_clip(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
+    write_cache(&VIDEO_DISK, "mp4", path, bytes)
+}
+
+fn write_cache(index: &Mutex<Option<ArtworkIndex>>, extension: &str, path: &Path, bytes: &[u8]) -> std::io::Result<()> {
     let directory = path.parent().ok_or(std::io::ErrorKind::NotFound)?;
     fs::create_dir_all(directory)?;
     let mut tmp = tempfile::NamedTempFile::new_in(directory)?;
     tmp.write_all(bytes)?;
-    tmp.persist(path)?;
-
-    let mut files = fs::read_dir(directory)?
-        .filter_map(Result::ok)
-        .filter_map(|entry| {
-            let path = entry.path();
-            let name = path.file_stem()?.to_str()?;
-            if path.extension()?.to_str()? != "img"
-                || name.len() != 64
-                || !name.bytes().all(|c| c.is_ascii_hexdigit())
-            {
-                return None;
-            }
-            let meta = entry.metadata().ok()?;
-            (meta.is_file()).then(|| {
-                (
-                    path,
-                    meta.len(),
-                    meta.modified().unwrap_or(SystemTime::UNIX_EPOCH),
-                )
-            })
-        })
-        .collect::<Vec<(PathBuf, u64, SystemTime)>>();
-    let mut size = files.iter().map(|(_, size, _)| size).sum::<u64>();
-    if files.len() > 512 || size > 96 * 1024 * 1024 {
-        files.sort_unstable_by_key(|(_, _, time)| *time);
-        let mut count = files.len();
-        for (file, bytes, _) in files {
-            if count <= 512 && size <= 96 * 1024 * 1024 {
-                break;
-            }
-            if fs::remove_file(file).is_ok() {
-                count -= 1;
-                size -= bytes;
-            }
-        }
+    let mut disk = index.lock().unwrap();
+    if disk.as_ref().is_none_or(|cache| cache.directory != directory) {
+        *disk = Some(ArtworkIndex::open(directory, extension)?);
     }
+    tmp.persist(path)?;
+    disk.as_mut().unwrap().record(path, bytes.len() as u64);
     Ok(())
 }
 
@@ -118,6 +154,43 @@ mod tone_tests {
         let mut bytes = Vec::new();
         image.write_to(&mut Cursor::new(&mut bytes), ImageFormat::Png).unwrap();
         bytes
+    }
+
+    #[test]
+    fn cover_index_counts_replacements_and_preserves_unrelated_files() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = |n: usize| dir.path().join(format!("{n:064x}.img"));
+        let unrelated = dir.path().join("keep.img");
+        std::fs::write(&unrelated, b"keep").unwrap();
+        std::fs::write(path(1), b"1").unwrap();
+        let mut index = super::ArtworkIndex::open(dir.path(), "img").unwrap();
+        assert_eq!(index.size, 1);
+        index.record(&path(1), 2);
+        assert_eq!((index.files.len(), index.size), (1, 2));
+        index.record(&path(2), super::MAX_DISK_BYTES);
+        assert!(!path(1).exists());
+        assert_eq!(index.size, super::MAX_DISK_BYTES);
+        assert_eq!(std::fs::read(unrelated).unwrap(), b"keep");
+    }
+
+    #[test]
+    #[ignore = "disk benchmark"]
+    fn perf_cover_writes() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = |n: usize| dir.path().join(format!("{n:064x}.img"));
+        let bytes = [42; 8192];
+        for i in 0..450 {
+            std::fs::write(path(i), bytes).unwrap();
+        }
+        let mut times = Vec::new();
+        for i in 450..514 {
+            let start = std::time::Instant::now();
+            super::write_image(&path(i), &bytes).unwrap();
+            times.push(start.elapsed());
+        }
+        times.sort();
+        eprintln!("64 cover writes: total {:?}, median {:?}, p95 {:?}", times.iter().sum::<std::time::Duration>(), times[32], times[60]);
+        assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 512);
     }
 
     #[test]

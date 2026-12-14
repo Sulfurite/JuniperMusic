@@ -27,7 +27,12 @@ fn LyricsFixture() -> Element {
     let player = use_hook(|| {
         let mut settings = Settings::default();
         settings.extensions.lyrics_style = LyricsStyle::Spicy;
+        if std::env::var("JUNIPER_QA_RENDERER").as_deref() == Ok("bloom") {
+            settings.extensions.spicy_lyrics.renderer = LyricsRenderer::Bloom;
+        }
         settings.extensions.lyric_stage = true;
+        settings.extensions.lyric_stage_options.artwork = crate::model::LyricStageArtwork::Poster;
+        settings.extensions.lyric_stage_options.controls = crate::model::LyricStageControls::Both;
         settings.extensions.spicy_lyrics.background = LyricsBackground::Dynamic;
         settings.extensions.spicy_lyrics.artwork_background = true;
         let mut player =
@@ -138,6 +143,15 @@ fn select(player: &mut Player, index: usize) {
         ..Track::default()
     };
     player.settings.queue.current = Some(track);
+    let next = (index + 1) % SONGS.len();
+    player.settings.queue.upcoming = vec![Track {
+        id: next.to_string(),
+        store: "us".into(),
+        title: SONGS[next].into(),
+        artist: "Juniper QA".into(),
+        duration: 20_000,
+        ..Track::default()
+    }];
     player.state.position = 0;
     player.state.status = Playback::Playing;
     player.synced = Instant::now();

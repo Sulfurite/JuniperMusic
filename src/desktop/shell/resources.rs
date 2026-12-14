@@ -13,7 +13,8 @@ use crate::{art, catalog};
 
 struct Fetches {
     pending: Mutex<HashMap<art::Key, Weak<OnceCell<Option<Bytes>>>>>,
-    slots: Semaphore,
+    downloads: Semaphore,
+    decodes: Semaphore,
     client: Option<reqwest::Client>,
 }
 
@@ -46,7 +47,8 @@ impl Assets {
             proxy,
             fetches: Arc::new(Fetches {
                 pending: Mutex::new(HashMap::new()),
-                slots: Semaphore::new(6),
+                downloads: Semaphore::new(6),
+                decodes: Semaphore::new(3),
                 client: catalog::http_client().ok(),
             }),
         }
@@ -134,7 +136,9 @@ impl Fetches {
             if let Some(fetch) = pending.get(&key).and_then(Weak::upgrade) {
                 fetch
             } else {
-                pending.retain(|_, entry| entry.strong_count() > 0);
+                if pending.len() == pending.capacity() {
+                    pending.retain(|_, entry| entry.strong_count() > 0);
+                }
                 let fetch = Arc::new(OnceCell::new());
                 pending.insert(key.clone(), Arc::downgrade(&fetch));
                 fetch
@@ -142,7 +146,7 @@ impl Fetches {
         };
         pending
             .get_or_init(|| async {
-                let _slot = self.slots.acquire().await.ok()?;
+                let _slot = self.downloads.acquire().await.ok()?;
                 let bytes = art::browser_bytes(client, &key).await?;
                 tokio::task::spawn_blocking(move || {
                     let (width, height) = image::ImageReader::new(Cursor::new(&bytes))
@@ -158,32 +162,6 @@ impl Fetches {
             .await
             .clone()
     }
-}
-
-/// Decoded pictures by address, while some element holds them.
-static DECODED: std::sync::LazyLock<Mutex<HashMap<String, Weak<Vec<u8>>>>> =
-    std::sync::LazyLock::new(Default::default);
-
-/// The picture an element of the same address already holds, in place of a second decoded
-/// copy: a cover shown in several places (a shelf, the queue, an album's rows) took its full
-/// size in memory for every one of them.
-pub(super) fn shared(url: &str, data: Resource) -> Resource {
-    let Resource::Image(node, kind, width, height, pixels) = data else {
-        return data;
-    };
-    let Ok(mut decoded) = DECODED.lock() else {
-        return Resource::Image(node, kind, width, height, pixels);
-    };
-    if let Some(kept) = decoded.get(url).and_then(Weak::upgrade)
-        && kept.len() == pixels.len()
-    {
-        return Resource::Image(node, kind, width, height, kept);
-    }
-    if decoded.len() >= 256 {
-        decoded.retain(|_, picture| picture.strong_count() > 0);
-    }
-    decoded.insert(url.to_owned(), Arc::downgrade(&pixels));
-    Resource::Image(node, kind, width, height, pixels)
 }
 
 impl NetProvider<Resource> for Assets {
@@ -206,7 +184,7 @@ impl NetProvider<Resource> for Assets {
                 Route::Embedded(bytes) => Some(Bytes::from_static(bytes)),
             };
             if let Some(bytes) = bytes {
-                let Ok(_slot) = fetches.slots.acquire().await else {
+                let Ok(_slot) = fetches.decodes.acquire().await else {
                     return;
                 };
                 let _ = tokio::task::spawn_blocking(move || {
@@ -217,7 +195,7 @@ impl NetProvider<Resource> for Assets {
                             if let Ok(data) = result {
                                 let _ = proxy.send_event(BlitzShellEvent::embedder_event(Load {
                                     doc_id,
-                                    data: shared(url.as_str(), data),
+                                    data,
                                     url: url.clone(),
                                 }));
                             }
@@ -236,19 +214,27 @@ mod tests {
 
     #[test]
     fn one_address_is_decoded_into_memory_once() {
-        let picture = |byte| Resource::Image(1, blitz_dom::util::ImageType::Image, 2, 1, Arc::new(vec![byte; 8]));
-        let pixels = |resource: &Resource| match resource {
-            Resource::Image(.., data) => data.clone(),
-            _ => unreachable!(),
+        use blitz_dom::net::{ImageHandler, ImageSlot};
+        use blitz_traits::net::NetHandler;
+
+        let slot = Arc::new(ImageSlot::new());
+        let weak = Arc::downgrade(&slot);
+        let pixels = Arc::new(Mutex::new(Vec::new()));
+        let deliver = |id, bytes| {
+            let pixels = pixels.clone();
+            Box::new(ImageHandler::shared(id, weak.clone())).bytes(1, bytes, Arc::new(move |_, result| {
+                let Ok(Resource::Image(.., data)) = result else { panic!("expected raster") };
+                pixels.lock().unwrap().push(data);
+            }));
         };
-        let url = "http://juniper-media.localhost/art?url=shared-test&size=96";
-        let first = shared(url, picture(1));
-        let second = shared(url, picture(2));
-        assert!(Arc::ptr_eq(&pixels(&first), &pixels(&second)), "the second element shares the first picture");
-        drop((first, second));
-        // Once no element holds it, the next one decodes it anew.
-        let third = shared(url, picture(3));
-        assert_eq!(pixels(&third)[0], 3);
+        deliver(1, Bytes::from_static(include_bytes!("../../../assets/previews/loopy-loop.png")));
+        // The second element must not even try to decode the input.
+        deliver(2, Bytes::new());
+        drop(slot);
+        deliver(3, Bytes::new());
+        let pixels = pixels.lock().unwrap();
+        assert_eq!(pixels.len(), 2, "a late request for a discarded page is ignored");
+        assert!(Arc::ptr_eq(&pixels[0], &pixels[1]));
     }
 
     #[test]

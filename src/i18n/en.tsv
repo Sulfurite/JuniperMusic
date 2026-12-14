@@ -317,6 +317,7 @@ note длиннее 160 символов	note is longer than 160 characters
 Открывает текст песни на весь экран	Opens lyrics full screen
 Показывает дату выхода песни (запрашивает её у открытых каталогов музыки)	Shows the song's release date (asks open music catalogs for it)
 Показывает длительность очереди	Shows the queue's length
+Позволяет отмечать начало, конец и пропуски на шкале трека	Enables start, end and skip markers on the progress bar
 Показывает слушателей артиста из выбранного сервиса и предстоящий релиз из Яндекс Музыки	Shows the artist's listeners from the chosen service and the upcoming release from Yandex Music
 Показывает уведомления	Shows notifications
 Продолжает музыку после очереди	Keeps the music going after the queue
@@ -807,6 +808,7 @@ id занят	id taken
 Станция не прислала песен.	The station sent no songs.
 Управление на весь экран	Full-screen controls
 Кнопки	Buttons
+Кнопки и прогресс	Buttons and progress
 Прогресс	Progress
 Ничего	Nothing
 экранирование «\» в CSS запрещено: пишите символы как есть	“\” escapes aren't allowed in CSS: write characters as they are
@@ -833,7 +835,7 @@ Juniper Music уже открыт	Juniper Music is already open
 Не удалось прочитать файл настроек: изменения в этом сеансе не сохранятся.	Couldn't read the settings file: changes in this session won't be saved.
 Настройки сохранены более новой версией Juniper: изменения в этом сеансе не сохранятся.	A newer version of Juniper saved these settings: changes in this session won't be saved.
 Неофициальный API: слушатели за месяц и предстоящие релизы.	Unofficial API: monthly listeners and upcoming releases.
-Публичная страница артиста: слушатели за месяц.	The public artist page: monthly listeners.
+Слушатели за месяц со страницы Spotify. Для поиска отправляется ID артиста в Wikidata, при отсутствии ссылки — имя в MusicBrainz.	Monthly listeners from Spotify. Lookup sends the artist ID to Wikidata and, if no link is found, the name to MusicBrainz.
 Отключено до перезапуска: сервис изменил формат ответа.	Off until restart: the service changed the format of its answers.
 Сервис не ответил, повтор через {}.	The service didn't answer; retrying in {}.
 {n} мин.	{n} min
@@ -888,3 +890,22 @@ Juniper Music уже открыт	Juniper Music is already open
 Откройте файл экспорта, скопируйте его текст и нажмите «Вставить». Песни встанут в «Далее», история добавится к вашей.	Open an export file, copy its text and press “Paste”. Its songs go to Up Next and its history joins yours.
 Очередь и история загружены.	The queue and history were loaded.
 Вставить	Paste
+Проверьте границы трека и пересечения пропусков.	Check the track boundaries and overlapping skips.
+Задать начало трека	Set song start
+Задать конец трека	Set song end
+Начать участок пропуска	Start a skip section
+Пропустить с {} до {}	Skip from {} to {}
+Отменить начало пропуска	Cancel skip start
+Точная настройка, мс	Fine adjustment in ms
+Убрать метку	Remove marker
+Удалить участок	Remove section
+Начало трека	Song start
+Конец трека	Song end
+Начало пропуска	Skip start
+Конец пропуска	Skip end
+Удалить все метки	Clear all markers
+Убрать все пропуски	Clear all skips
+Сбросить начало и конец	Reset song start and end
+Добавлено 10 участков пропуска	All 10 skip sections are in use
+Spotify (из кэша)	Spotify (cached)
+Яндекс Музыка + Spotify (из кэша)	Yandex Music + Spotify (cached)

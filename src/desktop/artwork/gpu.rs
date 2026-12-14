@@ -51,6 +51,8 @@ impl CustomPaintSource for VideoPainter {
         let frame = self.latest.take();
         if let Some(frame) = frame.as_ref() {
             gpu.upload(frame);
+            #[cfg(test)]
+            super::UPLOADS.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
         }
         let input = gpu.input.as_ref()?;
         let resizing = gpu

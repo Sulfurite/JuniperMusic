@@ -40,6 +40,17 @@
     height: 12px; border-radius: 0 0 var(--now-radius) var(--now-radius); overflow: hidden;
 }
 .now-progress .native-slider:focus-visible { outline-offset: -2px; }
+.section-ticks { position: absolute; inset: 0; pointer-events: none; }
+.section-ticks i { position: absolute; bottom: 0; height: 9px; width: 5px;
+    border-block: 2px solid var(--text); pointer-events: none; }
+.section-ticks .section-start { border-left: 2px solid var(--text); }
+.section-ticks .section-end { border-right: 2px solid var(--text); }
+.section-ticks .section-pending { border-color: #ff716d; }
+.section-ticks .section-skip { border: 0; border-inline: 2px solid #ff716d; background: #ff716d55; }
+.section-editor { min-width: 210px; font-variant-numeric: tabular-nums; }
+.section-deltas { display: grid; grid-template-columns: repeat(3, 1fr); gap: 2px; }
+.context-menu .section-deltas button { justify-content: center; padding-inline: 4px; background: var(--control-fill); }
+.context-menu .section-deltas button:hover { background: var(--hover); }
 
 .native-slider-track {
     position: absolute;

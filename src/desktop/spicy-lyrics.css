@@ -27,24 +27,6 @@
     text-shadow: var(--ActiveTextGlowDef);
 }
 
-/* The -20% to 100% sweep follows Spicy Lyrics' LyricsAnimator. */
-@property --word-progress {
-    syntax: "<percentage>"; inherits: false; initial-value: -20%;
-}
-[data-lyrics-style="spicy"] .lyric-line.active .lyric-word[data-word="waiting"] {
-    color: #a7afc07a; text-shadow: none;
-}
-[data-lyrics-style="spicy"] .lyric-line.active .lyric-word[data-word="singing"] {
-    background-image: linear-gradient(90deg, #fff var(--word-progress),
-        #a7afc07a calc(var(--word-progress) + 20%));
-    background-clip: text;
-    color: transparent;
-    text-shadow: none;
-    filter: drop-shadow(0 0 3px #ffffff42);
-}
-[data-lyrics-style="spicy"] .lyric-line.active .lyric-word[data-word="sung"] {
-    color: #fff; text-shadow: 0 0 12px #ffffff85;
-}
 [data-lyrics-style="spicy"] .lyric-secondary {
     display: block; font-size: .55em; line-height: 1.3; margin-top: .24em; letter-spacing: -.01em;
 }
@@ -64,9 +46,7 @@
 [data-lyrics-style="spicy"] .lyrics-stage-lines { background: transparent; }
 [data-stars="true"][data-lyrics-style="spicy"] :is(.lyrics-stage, .lyrics-panel) { --stage-bg: #05060a84; --stage-fade: #05060a; background-color: var(--stage-bg); }
 [data-lyrics-style="spicy"] .lyrics-stage-lines .lyric-text { font-size: clamp(24px, calc(var(--lyric-size) * 1.65), 56px); }
-[data-lyrics-style="spicy"][data-spicy-simple="true"] .lyric-line.active,
-[data-lyrics-style="spicy"][data-spicy-simple="true"] .lyric-line.active .lyric-word { text-shadow: none; filter: none; }
-
+[data-lyrics-style="spicy"][data-spicy-simple="true"] .lyric-line.active { text-shadow: none; filter: none; }
 [data-lyrics-style="spicy"] .lyric-line { line-height: 1.18; text-align: start; }
 [data-lyrics-style="spicy"] .lyric-row { text-align: start; }
 [data-lyrics-style="spicy"] .lyric-row[data-opposite="true"],
@@ -79,8 +59,7 @@
 .lyric-text[data-gpu="false"][data-hide-past="true"] .lyric-row[data-settling="true"] { opacity: .24; }
 .lyric-text[data-renderer="spring"] .lyric-row[data-active="false"] .lyric-line { color: #ffffff82; }
 .lyric-text[data-renderer="spring"] .lyric-row[data-past="true"] .lyric-line { color: #ffffff7f; }
-.lyric-text[data-renderer="bloom"] .lyric-row[data-active="false"] .lyric-line { color: #ffffff73; }
-.lyric-text[data-renderer="bloom"] .lyric-row[data-past="true"] .lyric-line { color: #ffffff59; }
+.lyric-text[data-renderer="bloom"][data-gpu="true"] .lyric-row[data-active="false"] .lyric-line { color: #ffffff2e; }
 .lyric-text[data-highlight="true"] .lyric-line:hover:not([disabled]),
 .lyric-text[data-highlight="true"] .lyric-line:focus { background: #ffffff1a; color: white; }
 .lyric-text[data-gpu="true"][data-highlight="true"] .lyric-line { border-radius: 16px; }
@@ -90,18 +69,9 @@
 .lyric-text .lyric-row:hover .lyric-vocal:not(.lyric-gpu-row) { filter: none; }
 .lyric-text .lyric-vocal { display: block; min-width: 0; white-space: pre-wrap; overflow-wrap: anywhere; }
 .lyric-text .lyric-bg-line { font-size: .75em; font-weight: 600; padding: 0 12px 8px; line-height: 1.18; color: #ffffff99; }
-.lyric-text .lyric-bg-line .lyric-word { color: inherit; }
-.lyric-text .lyric-word[data-word="singing"] { color: #fff; }
-[data-lyrics-style="spicy"] .lyric-vocal .lyric-word { display: inline-block; transform: translate(var(--word-spread, 0), var(--word-shift, 0)) scale(var(--word-scale, 1)); }
-[data-lyrics-style="spicy"] .lyric-vocal .lyric-word[data-word="singing"] { text-shadow: 0 0 var(--word-blur, 4px) rgb(255 255 255 / var(--word-glow, 0)); }
-@supports (background-clip: text) {
-    .lyric-text[data-renderer="bloom"] .lyric-row[data-active="true"] .lyric-vocal:not(.lyric-gpu-row) {
-        background: linear-gradient(90deg, #fff var(--line-sweep), #ffffff66 calc(var(--line-sweep) + .882em));
-        background-clip: text; color: transparent;
-    }
-    [data-lyrics-style="spicy"] .lyric-text[data-renderer="bloom"] .lyric-row[data-active="true"] .lyric-word { color: transparent; background: none; }
-}
 .lyric-text .lyric-gpu-row { position: relative; }
+.lyric-text .lyric-gpu-row[data-gpu-painted="false"] { color: #ffffff80; text-shadow: none; }
+.lyric-text[data-renderer="bloom"] .lyric-gpu-row[data-gpu-painted="false"] { color: #ffffff2e; }
 .lyric-text .lyric-gpu-row[data-gpu-painted="true"] { color: transparent; text-shadow: none; }
 .lyric-text .lyric-gpu-row canvas { position: absolute; inset: 0; width: 100%; height: 100%; }
 /* Hovered lines lose their blur and dimming but keep their sung or unsung colour. */

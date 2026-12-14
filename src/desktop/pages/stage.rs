@@ -13,8 +13,9 @@ pub(in crate::desktop) fn LyricsStage() -> Element {
     let artwork = options.artwork == crate::model::LyricStageArtwork::Left;
     let poster = options.artwork == crate::model::LyricStageArtwork::Poster;
     let controls = options.controls;
-    let buttons = controls == crate::model::LyricStageControls::Buttons;
-    let progress = controls == crate::model::LyricStageControls::Progress;
+    use crate::model::LyricStageControls;
+    let buttons = matches!(controls, LyricStageControls::Buttons | LyricStageControls::Both);
+    let progress = matches!(controls, LyricStageControls::Progress | LyricStageControls::Both);
     let backdrop = StageBackdrop::of(&player);
     let has_backdrop = backdrop.is_some();
     // The song that plays after this one: radio picks its own, so it has none to show.
@@ -27,9 +28,10 @@ pub(in crate::desktop) fn LyricsStage() -> Element {
             "data-artwork": if artwork { "left" } else if poster { "poster" } else { "hidden" },
             "data-background": if has_backdrop { "artwork" } else { "theme" },
             "data-controls": match controls {
-                crate::model::LyricStageControls::Buttons => "buttons",
-                crate::model::LyricStageControls::Progress => "progress",
-                crate::model::LyricStageControls::Hidden => "hidden",
+                LyricStageControls::Both => "both",
+                LyricStageControls::Buttons => "buttons",
+                LyricStageControls::Progress => "progress",
+                LyricStageControls::Hidden => "hidden",
             },
             "data-next": next.is_some().to_string(),
             if let Some(backdrop) = backdrop {
@@ -67,20 +69,23 @@ pub(in crate::desktop) fn LyricsStage() -> Element {
                     }
                     if progress {
                         super::super::controls::NowProgress {}
-                    } else if !artwork && buttons {
+                    }
+                    if !artwork && buttons {
                         // Without the artwork column, the controls sit under the title.
                         super::super::controls::PlayerControls {}
                     }
                 }
             }
             if let Some(next) = next {
-                button { class: "lyrics-stage-next", "aria-label": tf("Далее — {}. Включить", &[&next.title]),
-                    onclick: move |_| ui.update(|player| player.next(false)),
-                    Cover { art: next.art.clone(), pixels: 96, class: "lyrics-stage-next-art" }
-                    div { class: "lyrics-stage-next-copy",
-                        span { class: "lyrics-stage-next-label", {t("Далее")} }
-                        strong { title: "{next.title}", "{next.title}" }
-                        span { class: "lyrics-stage-next-artist", title: "{next.artist}", "{next.artist}" }
+                div { class: "lyrics-stage-next-strip",
+                    button { class: "lyrics-stage-next", "aria-label": tf("Далее — {}. Включить", &[&next.title]),
+                        onclick: move |_| ui.update(|player| player.next(false)),
+                        Cover { art: next.art.clone(), pixels: 96, class: "lyrics-stage-next-art" }
+                        div { class: "lyrics-stage-next-copy",
+                            span { class: "lyrics-stage-next-label", {t("Далее")} }
+                            strong { title: "{next.title}", "{next.title}" }
+                            span { class: "lyrics-stage-next-artist", title: "{next.artist}", "{next.artist}" }
+                        }
                     }
                 }
             }
@@ -265,6 +270,7 @@ pub(super) fn LyricsPanel(#[props(default)] stage: bool) -> Element {
             }
         }
         div { id: SCROLL_ID, class: "lyric-scroll", "data-timed": timed.to_string(), tabindex: "0", "aria-label": t("Строки песни"),
+          "data-fade-edges": (stage && timed).then_some("true"),
           if track.is_none() {
             p { class: "empty", {t("Выберите песню.")} }
           } else {

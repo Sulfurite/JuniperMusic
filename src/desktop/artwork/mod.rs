@@ -4,7 +4,9 @@ mod gpu;
 
 use std::{
     cell::RefCell,
-    collections::{BTreeMap, VecDeque},
+    collections::{BTreeMap, HashMap},
+    path::{Path, PathBuf},
+    time::Duration,
     sync::{
         Arc, LazyLock, Mutex,
         atomic::{AtomicBool, AtomicUsize, Ordering},
@@ -12,28 +14,45 @@ use std::{
 };
 
 use dioxus::{native::DioxusDocument, prelude::*};
-use tokio::sync::{OnceCell, Semaphore, oneshot};
+use tokio::sync::{OnceCell, Semaphore, oneshot, watch};
 
 use crate::{
     catalog,
     motion::{self, DecodedFrame},
 };
 
-const MAX_PLAYING: usize = 2;
-/// Clips kept downloaded: the playing ones and those fetched ahead of the scroll.
-const MAX_CACHED_CLIPS: usize = 8;
-/// How far beyond the window, in CSS pixels, a cover's clip is downloaded ahead: scrolling to
-/// it then starts it at once instead of after its download.
-const PREFETCH_MARGIN: f32 = 900.0;
+// About two shelves of compressed video ahead of the viewport, with no decoder running.
+const PREFETCH_MARGIN: f32 = 480.0;
 static NEXT_ID: AtomicUsize = AtomicUsize::new(0);
-static DECODE_SLOTS: Semaphore = Semaphore::const_new(MAX_PLAYING);
+static DOWNLOADS: Semaphore = Semaphore::const_new(6);
+static PREFETCH: Semaphore = Semaphore::const_new(2);
+static FRAMES: tokio::sync::Notify = tokio::sync::Notify::const_new();
+#[cfg(test)]
+static STREAMS: AtomicUsize = AtomicUsize::new(0);
+#[cfg(test)]
+static UPLOADS: AtomicUsize = AtomicUsize::new(0);
+
+/// Coalesce all the visible cards' independent clocks into at most one repaint per 33 ms.
+pub(super) fn use_video_frames() {
+    let window = super::shell::use_window();
+    use_future(move || {
+        let window = window.clone();
+        async move {
+            loop {
+                FRAMES.notified().await;
+                window.redraw();
+                tokio::time::sleep(Duration::from_millis(32)).await;
+            }
+        }
+    });
+}
+
+#[derive(Clone, Copy, PartialEq, Debug)]
+enum Visibility { Hidden, Near, Visible }
 
 struct Watch {
     element: String,
-    visible: Signal<bool>,
-    /// Within `PREFETCH_MARGIN` of the window: its clip is downloaded ahead.
-    near: Signal<bool>,
-    failed: Signal<bool>,
+    visibility: Signal<Visibility>,
 }
 
 thread_local! {
@@ -42,22 +61,12 @@ thread_local! {
 
 #[component]
 pub(in crate::desktop) fn MotionArtwork(url: String) -> Element {
-    let visible = use_signal(|| false);
-    let near = use_signal(|| false);
-    let mut failed = use_signal(|| false);
+    let visibility = use_signal(|| Visibility::Hidden);
     let (id, element) = use_hook(|| {
         let id = NEXT_ID.fetch_add(1, Ordering::Relaxed);
         let element = format!("juniper-motion-{id}");
         WATCHES.with_borrow_mut(|watches| {
-            watches.insert(
-                id,
-                Watch {
-                    element: element.clone(),
-                    visible,
-                    near,
-                    failed,
-                },
-            );
+            watches.insert(id, Watch { element: element.clone(), visibility });
         });
         (id, element)
     });
@@ -66,64 +75,65 @@ pub(in crate::desktop) fn MotionArtwork(url: String) -> Element {
     });
     rsx! {
         span { id: element, "aria-hidden": "true", style: "position:absolute;inset:0;pointer-events:none;",
-            if visible() && !failed() {
-                MotionStream { url, on_failure: move |_| failed.set(true) }
-            } else if near() && !failed() {
-                MotionPrefetch { url }
+            if visibility() != Visibility::Hidden {
+                MotionClip { url, visible: visibility() == Visibility::Visible }
             }
         }
     }
 }
 
-/// Downloads the clip of a cover about to scroll into view. The download runs on by itself,
-/// so scrolling on past the cover leaves it cached rather than cut off.
+/// Keep the same request when a preloaded cover enters view. Dropping this component
+/// cancels a download, while leaving just the visible area stops only the decoder.
 #[component]
-fn MotionPrefetch(url: String) -> Element {
-    // Spawned from the component's future, where Tokio's runtime is entered (as for the
-    // decoder's blocking task), and detached from it.
+fn MotionClip(url: String, visible: bool) -> Element {
+    let mut loaded = use_signal(|| None);
+    let mut failed = use_signal(|| false);
+    let visibility = use_hook(|| watch::Sender::new(visible));
+    visibility.send_if_modified(|old| std::mem::replace(old, visible) != visible);
     use_future(move || {
         let url = url.clone();
+        let mut visibility = visibility.subscribe();
         async move {
-            tokio::spawn(async move {
-                let _ = compressed_clip(&url).await;
-            });
+            let mut clip = compressed_clip(&url, &mut visibility).await;
+            if clip.is_none() {
+                // Retry a failed prefetch once, and only if the cover is on screen.
+                tokio::time::sleep(Duration::from_secs(1)).await;
+                if visibility.wait_for(|v| *v).await.is_ok() {
+                    clip = compressed_clip(&url, &mut visibility).await;
+                }
+            }
+            loaded.set(clip);
         }
     });
-    rsx! {}
+    rsx! {
+        if visible && !failed() {
+            if let Some(clip) = loaded() {
+                MotionStream { clip, on_failure: move |_| failed.set(true) }
+            }
+        }
+    }
 }
 
 #[component]
-fn MotionStream(url: String, on_failure: EventHandler<()>) -> Element {
+fn MotionStream(clip: Clip, on_failure: EventHandler<()>) -> Element {
     let mut ready = use_signal(|| false);
     let cancelled = use_hook(|| Arc::new(AtomicBool::new(false)));
     let output: LatestFrame = use_hook(Default::default);
-    let wake: Arc<dyn Fn() + Send + Sync> = use_hook(|| {
-        let window = super::shell::window();
-        Arc::new(window.redraw_notifier())
-    });
     let cleanup = cancelled.clone();
     let frame_queue = output.clone();
     use_drop(move || cleanup.store(true, Ordering::Relaxed));
     use_future(move || {
-        let url = url.clone();
+        let clip = clip.clone();
         let cancelled = cancelled.clone();
         let output = frame_queue.clone();
-        let wake = wake.clone();
         async move {
-            let Some(bytes) = compressed_clip(&url).await else {
-                on_failure.call(());
-                return;
-            };
-            let Ok(slot) = DECODE_SLOTS.acquire().await else {
-                on_failure.call(());
-                return;
-            };
             let (started, wait_for_start) = oneshot::channel();
             let worker = tokio::task::spawn_blocking(move || {
-                let _slot = slot;
                 let mut started = Some(started);
-                motion::stream_frames(
-                    &bytes,
+                #[cfg(test)]
+                STREAMS.fetch_add(1, Ordering::SeqCst);
+                motion::stream_file(
+                    clip.path(),
                     || cancelled.load(Ordering::Relaxed),
                     |frame| {
                         let Some(previous) = output.swap(frame) else {
@@ -133,10 +143,15 @@ fn MotionStream(url: String, on_failure: EventHandler<()>) -> Element {
                             let _ = started.send(());
                         }
                         if !previous {
-                            wake();
+                            FRAMES.notify_one();
                         }
                     },
                 );
+                #[cfg(test)]
+                STREAMS.fetch_sub(1, Ordering::SeqCst);
+                if started.is_some() && !cancelled.load(Ordering::Relaxed) {
+                    clip.invalidate();
+                }
             });
             if wait_for_start.await.is_ok() {
                 ready.set(true);
@@ -183,67 +198,150 @@ impl LatestFrame {
     }
 }
 
-type CachedClip = Arc<OnceCell<Arc<Vec<u8>>>>;
-static CLIP_CACHE: Mutex<VecDeque<(String, CachedClip)>> = Mutex::new(VecDeque::new());
+/// Keep a read handle to prevent eviction while Media Foundation reopens a loop.
+enum ClipFile {
+    Cached(PathBuf, Option<std::fs::File>, AtomicBool),
+    Temporary(tempfile::TempPath),
+}
+
+impl Drop for ClipFile {
+    fn drop(&mut self) {
+        if let Self::Cached(path, guard, invalid) = self && *invalid.get_mut() {
+            drop(guard.take());
+            let _ = std::fs::remove_file(path);
+        }
+    }
+}
+
+#[derive(Clone)]
+struct Clip(Arc<ClipFile>);
+
+impl PartialEq for Clip {
+    fn eq(&self, other: &Self) -> bool { Arc::ptr_eq(&self.0, &other.0) }
+}
+
+impl Clip {
+    fn path(&self) -> &Path {
+        match &*self.0 {
+            ClipFile::Cached(path, ..) => path,
+            ClipFile::Temporary(path) => path,
+        }
+    }
+
+    fn invalidate(&self) {
+        if let ClipFile::Cached(_, _, invalid) = &*self.0 {
+            invalid.store(true, Ordering::Relaxed);
+        }
+    }
+
+    fn open(path: &Path) -> Option<Self> {
+        use std::{io::Read, os::windows::fs::OpenOptionsExt};
+        // FILE_SHARE_READ: a playing loop cannot be replaced under the decoder.
+        let mut file = std::fs::File::options().read(true).share_mode(1).open(path).ok()?;
+        let meta = file.metadata().ok()?;
+        if !meta.is_file() || meta.len() > motion::MAX_VIDEO as u64
+            || meta.modified().ok()?.elapsed().is_ok_and(|age| age > Duration::from_secs(30 * 86400))
+        {
+            return None;
+        }
+        let mut header = [0; 8];
+        file.read_exact(&mut header).ok()?;
+        (&header[4..] == b"ftyp").then(|| Self(Arc::new(ClipFile::Cached(path.to_owned(), Some(file), AtomicBool::new(false)))))
+    }
+
+    fn store(path: &Path, bytes: &[u8]) -> Option<Self> {
+        if bytes.get(4..8)? != b"ftyp" || bytes.len() > motion::MAX_VIDEO {
+            return None;
+        }
+        if crate::art::write_clip(path, bytes).is_ok()
+            && let Some(clip) = Self::open(path)
+        {
+            return Some(clip);
+        }
+        motion::temporary_clip(bytes).map(|p| Self(Arc::new(ClipFile::Temporary(p))))
+    }
+}
+
+type PendingClips = HashMap<String, std::sync::Weak<OnceCell<Option<Clip>>>>;
+static PENDING: LazyLock<Mutex<PendingClips>> = LazyLock::new(Default::default);
 static CLIENT: LazyLock<Option<reqwest::Client>> = LazyLock::new(|| catalog::http_client().ok());
 
-async fn compressed_clip(url: &str) -> Option<Arc<Vec<u8>>> {
-    let client = CLIENT.as_ref()?;
+async fn compressed_clip(url: &str, visibility: &mut watch::Receiver<bool>) -> Option<Clip> {
+    use sha2::{Digest, Sha256};
+    let url = motion::manifest_url(url)?;
     let entry = {
-        let mut cache = CLIP_CACHE.lock().ok()?;
-        let (key, entry) = match cache.iter().position(|(key, _)| key == url) {
-            Some(index) => cache.remove(index)?,
-            None => (url.to_owned(), Arc::new(OnceCell::new())),
-        };
-        cache.push_back((key, entry.clone()));
-        if cache.len() > MAX_CACHED_CLIPS {
-            cache.pop_front();
-        }
-        entry
+        let mut pending = PENDING.lock().ok()?;
+        pending.retain(|_, entry| entry.strong_count() > 0);
+        let slot = pending.entry(url.to_string()).or_default();
+        slot.upgrade().unwrap_or_else(|| {
+            let entry = Arc::new(OnceCell::new());
+            *slot = Arc::downgrade(&entry);
+            entry
+        })
     };
-    entry
-        .get_or_try_init(|| async { motion::download(client, url).await.map(Arc::new).ok_or(()) })
-        .await
-        .ok()
-        .cloned()
+    entry.get_or_init(|| async {
+        let path = crate::model::app_data().join("motion-artwork")
+            .join(format!("{:x}.mp4", Sha256::digest(url.as_str().as_bytes())));
+        let cached = path.clone();
+        if let Some(clip) = tokio::task::spawn_blocking(move || Clip::open(&cached)).await.ok()? {
+            return Some(clip);
+        }
+        // Promote a queued prefetch immediately as its row enters the viewport.
+        let _prefetch = tokio::select! {
+            biased;
+            visible = visibility.wait_for(|v| *v) => { visible.ok()?; None }
+            permit = PREFETCH.acquire() => Some(permit.ok()?),
+        };
+        let _slot = DOWNLOADS.acquire().await.ok()?;
+        let bytes = motion::download(CLIENT.as_ref()?, url.as_str()).await?;
+        tokio::task::spawn_blocking(move || Clip::store(&path, &bytes)).await.ok()?
+    }).await.clone()
 }
 
 /// The launcher calls this after layout/scroll updates and on window occlusion.
 pub(in crate::desktop) fn refresh_visibility(doc: &DioxusDocument, window_visible: bool) {
     WATCHES.with_borrow(|watches| {
-        let mut visible = Vec::new();
-        for (&id, watch) in watches.iter() {
-            if !window_visible || *watch.failed.peek() {
-                continue;
-            }
-            if let Some(area) = visible_area(doc, &watch.element, 0.0) {
-                visible.push((id, area));
-            }
-            let near = visible_area(doc, &watch.element, PREFETCH_MARGIN).is_some();
-            if *watch.near.peek() != near {
-                let mut signal = watch.near;
-                signal.set(near);
-            }
-        }
-        visible.sort_unstable_by(|(a_id, a_area), (b_id, b_area)| {
-            b_area.total_cmp(a_area).then_with(|| a_id.cmp(b_id))
-        });
-        for (&id, watch) in watches.iter() {
-            let should_play = visible
-                .iter()
-                .take(MAX_PLAYING)
-                .any(|(playing, _)| *playing == id);
-            if *watch.visible.peek() != should_play {
-                let mut signal = watch.visible;
-                signal.set(should_play);
+        for watch in watches.values() {
+            let next = if window_visible {
+                artwork_bounds(doc, &watch.element).map_or(Visibility::Hidden, ArtworkBounds::visibility)
+            } else {
+                Visibility::Hidden
+            };
+            let mut visibility = watch.visibility;
+            if *visibility.peek() != next {
+                visibility.set(next);
             }
         }
     });
 }
 
-/// The area of `element` inside the window and every box that clips it, each grown by
-/// `margin` CSS pixels on every side.
-fn visible_area(doc: &DioxusDocument, element: &str, margin: f32) -> Option<f32> {
+#[derive(Clone, Copy)]
+struct ArtworkBounds {
+    cover: [f32; 4],
+    viewport: [f32; 4],
+}
+
+impl ArtworkBounds {
+    fn visibility(self) -> Visibility {
+        if self.visible_area(0.0) > 0.0 {
+            Visibility::Visible
+        } else if self.visible_area(PREFETCH_MARGIN) > 0.0 {
+            Visibility::Near
+        } else {
+            Visibility::Hidden
+        }
+    }
+    fn visible_area(self, margin: f32) -> f32 {
+        let [x, y, right, bottom] = self.cover;
+        let [l, t, r, b] = self.viewport;
+        let w = right.min(r + margin) - x.max(l - margin);
+        let h = bottom.min(b + margin) - y.max(t - margin);
+        if w >= 2.0 && h >= 2.0 { w * h } else { 0.0 }
+    }
+}
+
+/// All clipping boxes use the same preload margin, so intersect them only once.
+fn artwork_bounds(doc: &DioxusDocument, element: &str) -> Option<ArtworkBounds> {
     let mut node = doc.get_node(doc.get_element_by_id(element)?)?;
     let viewport = doc.viewport();
     let scale = viewport.scale();
@@ -256,31 +354,155 @@ fn visible_area(doc: &DioxusDocument, element: &str, margin: f32) -> Option<f32>
         let top = origin.y - scroll.y as f32;
         [left, top, left + size.width, top + size.height]
     };
-    let [mut left, mut top, mut right, mut bottom] = rect_for(node);
-    left = left.max(-margin);
-    top = top.max(-margin);
-    right = right.min(viewport.window_size.0 as f32 / scale + margin);
-    bottom = bottom.min(viewport.window_size.1 as f32 / scale + margin);
+    let cover = rect_for(node);
+    let mut left = 0.0_f32;
+    let mut top = 0.0_f32;
+    let mut right = viewport.window_size.0 as f32 / scale;
+    let mut bottom = viewport.window_size.1 as f32 / scale;
     while let Some(parent) = node.layout_parent.get() {
         node = doc.get_node(parent)?;
+        let overflow = node.style.overflow;
+        if overflow.x == Default::default() && overflow.y == Default::default() { continue; }
         let [clip_left, clip_top, clip_right, clip_bottom] = rect_for(node);
-        if node.style.overflow.x != Default::default() {
-            left = left.max(clip_left - margin);
-            right = right.min(clip_right + margin);
+        if overflow.x != Default::default() {
+            left = left.max(clip_left);
+            right = right.min(clip_right);
         }
-        if node.style.overflow.y != Default::default() {
-            top = top.max(clip_top - margin);
-            bottom = bottom.min(clip_bottom + margin);
+        if overflow.y != Default::default() {
+            top = top.max(clip_top);
+            bottom = bottom.min(clip_bottom);
         }
     }
-    let width = right - left;
-    let height = bottom - top;
-    (width >= 2.0 && height >= 2.0).then_some(width * height)
+    Some(ArtworkBounds { cover, viewport: [left, top, right, bottom] })
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    #[ignore = "opens a temporary Windows GPU window with five motion covers"]
+    fn motion_window_fixture() {
+        let rt = tokio::runtime::Runtime::new().unwrap();
+        let _entered = rt.enter();
+        assert_eq!(std::env::var("JUNIPER_TEST_MIXES").unwrap().lines().count(), 5);
+        let mut settings = crate::model::Settings::default();
+        settings.window = [980., 550.];
+        crate::desktop::shell::launch_fixture(motion_fixture, &settings);
+        assert!(CHECKED.load(Ordering::SeqCst), "visible → offscreen → visible");
+    }
+
+    static CHECKED: AtomicBool = AtomicBool::new(false);
+
+    fn motion_fixture() -> Element {
+        use_video_frames();
+        let window = crate::desktop::shell::use_window();
+        let urls = std::env::var("JUNIPER_TEST_MIXES").unwrap();
+        use_future(move || {
+            let window = window.clone();
+            async move {
+                let mut ok = true;
+                for (offset, expected) in [(0., 5), (350., 0), (-350., 5)] {
+                    window.scroll_by("motion-scroll", 0., offset);
+                    tokio::time::sleep(Duration::from_millis(1400)).await;
+                    let before = UPLOADS.load(Ordering::SeqCst);
+                    tokio::time::sleep(Duration::from_millis(650)).await;
+                    let count = STREAMS.load(Ordering::SeqCst);
+                    let uploaded = UPLOADS.load(Ordering::SeqCst) - before;
+                    eprintln!("motion window: offset {offset}, {count} streams, {uploaded} video frames");
+                    ok &= count == expected && if expected == 0 { uploaded == 0 } else { uploaded >= 15 };
+                }
+                CHECKED.store(ok, Ordering::SeqCst);
+                crate::desktop::shell::later(window, |w| w.close());
+            }
+        });
+        rsx! {
+            div { id: "motion-scroll", style: "width:980px;height:520px;overflow-y:scroll;background-color:#101014;",
+                div { style: "display:flex;gap:12px;padding:24px;",
+                    for url in urls.lines() {
+                        div { style: "width:168px;height:168px;position:relative;overflow:hidden;border-radius:8px;",
+                            MotionArtwork { url: url.to_owned() }
+                        }
+                    }
+                }
+                div { style: "height:1200px;background-color:#171721;" }
+            }
+        }
+    }
+
+    #[test]
+    #[ignore = "requires five Apple motion manifests and Windows Media Foundation"]
+    fn live_motion_mix() {
+        let urls = std::env::var("JUNIPER_TEST_MIXES").unwrap();
+        let runtime = tokio::runtime::Runtime::new().unwrap();
+        let _entered = runtime.enter();
+        let jobs: Vec<_> = urls.lines().enumerate().map(|(i, url)| {
+            let url = url.to_owned();
+            runtime.spawn(async move {
+                let begin = std::time::Instant::now();
+                let clip = compressed_clip(&url, &mut watch::channel(true).1).await.expect("clip");
+                let load = begin.elapsed();
+                tokio::task::spawn_blocking(move || {
+                    use std::cell::Cell;
+                    let frames = Cell::new(0);
+                    let mut first = None;
+                    let mut different = false;
+                    let start = std::time::Instant::now();
+                    motion::stream_file(clip.path(), || frames.get() >= 20 || start.elapsed().as_secs() >= 6, |frame| {
+                        frames.set(frames.get() + 1);
+                        let initial = first.get_or_insert_with(|| (start.elapsed(), frame.bgra.clone()));
+                        different |= initial.1 != frame.bgra;
+                    });
+                    eprintln!("mix {i}: load {load:?}, first {:?}, frames {}, changed {different}, elapsed {:?}",
+                        first.map(|x| x.0), frames.get(), start.elapsed());
+                    frames.get() == 20 && different
+                }).await.unwrap()
+            })
+        }).collect();
+        assert_eq!(jobs.len(), 5);
+        let mut passed = 0;
+        for job in jobs {
+            passed += usize::from(runtime.block_on(job).unwrap_or_default());
+        }
+        assert_eq!(passed, 5);
+    }
+
+    #[test]
+    fn motion_clips_reopen_from_disk_and_reject_bad_headers() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join(format!("{:064x}.mp4", 1));
+        let bytes = b"\0\0\0\x18ftypisom";
+        assert!(Clip::open(&path).is_none());
+        assert!(Clip::store(&path, b"not a clip").is_none());
+        let clip = Clip::store(&path, bytes).unwrap();
+        assert_eq!(clip.path(), path);
+        drop(clip);
+        assert_eq!(std::fs::read(Clip::open(&path).unwrap().path()).unwrap(), bytes);
+        std::fs::write(&path, b"bad").unwrap();
+        assert!(Clip::open(&path).is_none());
+    }
+
+    #[test]
+    fn motion_whole_row_enters_view_and_stops_past_the_clip() {
+        let states = |y: f32| (0..5).map(|i| {
+            let x = i as f32 * 180.;
+            ArtworkBounds { cover: [x, y, x + 166., y + 166.], viewport: [0., 0., 900., 540.] }.visibility()
+        }).collect::<Vec<_>>();
+        assert_eq!(states(1100.), [Visibility::Hidden; 5]);
+        assert_eq!(states(680.), [Visibility::Near; 5]);
+        assert_eq!(states(520.), [Visibility::Visible; 5]);
+        assert_eq!(states(100.), [Visibility::Visible; 5]);
+        assert_eq!(states(-170.), [Visibility::Near; 5]);
+        assert_eq!(states(-710.), [Visibility::Hidden; 5]);
+    }
+
+    #[test]
+    fn clipping_keeps_prefetch_separate_from_playback() {
+        let b = ArtworkBounds { cover: [40., 99., 90., 149.], viewport: [50., 20., 100., 100.] };
+        assert_eq!(b.visible_area(0.), 0.);
+        assert_eq!(b.visible_area(1.), 82.);
+        assert_eq!(b.visible_area(50.), 2500.);
+    }
 
     #[test]
     fn slow_painter_gets_latest_frame_without_accumulating_frames() {

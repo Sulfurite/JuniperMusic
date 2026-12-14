@@ -107,6 +107,8 @@ pub enum Feature {
     SmartQueue,
     /// The count and length of the queue above it.
     QueueTime,
+    /// Per-song playback boundaries and skipped sections.
+    LoopyLoop,
     /// Lyrics, artwork and controls over the whole window.
     LyricsStage,
     /// Monthly listeners and the next release on artist pages.
@@ -116,7 +118,7 @@ pub enum Feature {
 }
 
 impl Feature {
-    pub const ALL: [Self; 12] = [
+    pub const ALL: [Self; 13] = [
         Self::BeautifulLyrics,
         Self::SpicyLyrics,
         Self::ReleaseInfo,
@@ -126,6 +128,7 @@ impl Feature {
         Self::MiniPlayer,
         Self::SmartQueue,
         Self::QueueTime,
+        Self::LoopyLoop,
         Self::LyricsStage,
         Self::ArtistStats,
         Self::ListenTogether,
@@ -142,6 +145,7 @@ impl Feature {
             Self::MiniPlayer => "mini-player",
             Self::SmartQueue => "smart-queue",
             Self::QueueTime => "queue-time",
+            Self::LoopyLoop => "loopy-loop",
             Self::LyricsStage => "lyrics-stage",
             Self::ArtistStats => "artist-stats",
             Self::ListenTogether => "listen-together",
@@ -160,6 +164,7 @@ impl Feature {
             Self::MiniPlayer => t("Включает мини-плеер"),
             Self::SmartQueue => t("Продолжает музыку после очереди"),
             Self::QueueTime => t("Показывает длительность очереди"),
+            Self::LoopyLoop => t("Позволяет отмечать начало, конец и пропуски на шкале трека"),
             Self::LyricsStage => t("Открывает текст песни на весь экран"),
             Self::ArtistStats => t("Показывает слушателей артиста из выбранного сервиса и предстоящий релиз из Яндекс Музыки"),
             Self::ListenTogether => t("Соединяется с другом напрямую (WebRTC) через сервер PeerJS и передаёт ему, что и где играет"),

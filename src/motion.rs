@@ -5,7 +5,7 @@ use reqwest::{Client, Url};
 #[cfg_attr(not(windows), allow(dead_code))]
 const MAX_PLAYLIST: usize = 128 * 1024;
 #[cfg_attr(not(windows), allow(dead_code))]
-const MAX_VIDEO: usize = 3 * 1024 * 1024;
+pub(crate) const MAX_VIDEO: usize = 3 * 1024 * 1024;
 
 pub fn manifest_url(raw: &str) -> Option<Url> {
     let url = Url::parse(raw).ok()?;
@@ -95,7 +95,7 @@ pub(crate) async fn download(client: &Client, raw: &str) -> Option<Vec<u8>> {
 use windows::{Win32::Media::MediaFoundation as mf, core::PCWSTR};
 
 #[cfg(windows)]
-fn temporary_clip(bytes: &[u8]) -> Option<tempfile::TempPath> {
+pub(crate) fn temporary_clip(bytes: &[u8]) -> Option<tempfile::TempPath> {
     use std::io::Write;
     let mut file = tempfile::Builder::new().suffix(".mp4").tempfile().ok()?;
     file.write_all(bytes).ok()?;
@@ -128,7 +128,8 @@ fn with_media_foundation<T>(
 }
 
 #[cfg(windows)]
-const MIN_SAMPLE_INTERVAL: i64 = 650_000; // Media Foundation uses 100 ns units.
+// Keep native 24–30 fps clips smooth. The small tolerance covers rounded 30 fps timestamps.
+const MIN_SAMPLE_INTERVAL: i64 = 320_000; // Media Foundation uses 100 ns units.
 
 #[cfg(windows)]
 fn samples_due(last: Option<i64>, timestamp: i64) -> bool {
@@ -339,19 +340,7 @@ unsafe fn configure_hardware(attributes: &mf::IMFAttributes) -> Option<()> {
 }
 
 #[cfg(windows)]
-pub(crate) fn stream_frames(
-    bytes: &[u8],
-    cancelled: impl Fn() -> bool,
-    present: impl FnMut(DecodedFrame),
-) {
-    let Some(file) = temporary_clip(bytes) else {
-        return;
-    };
-    stream_file(&file, cancelled, present);
-}
-
-#[cfg(windows)]
-fn stream_file(
+pub(crate) fn stream_file(
     path: &std::path::Path,
     cancelled: impl Fn() -> bool,
     mut present: impl FnMut(DecodedFrame),
@@ -360,7 +349,8 @@ fn stream_file(
 
     // Reopen the buffered fMP4 on loop. Its fragments do not always support seeking.
     let _ = with_media_foundation(path, |path| {
-        let mut hardware = true;
+        // These are tiny AVC clips. Avoid creating a D3D device per card and per loop.
+        let mut hardware = false;
         while !cancelled() {
             let mut first = None;
             let mut last = None;
@@ -405,8 +395,8 @@ fn stream_file(
             }
             match (result, hardware) {
                 (Some(_), _) => std::thread::sleep(Duration::from_millis(32)),
-                (None, true) => hardware = false,
-                (None, false) => break,
+                (None, false) => hardware = true,
+                (None, true) => break,
             }
         }
         Some(())
@@ -512,15 +502,6 @@ fn bgra_frame(bytes: &[u8], visible: Visible, first: usize, stride: i32) -> Opti
         height: visible.height as u32,
         bgra,
     })
-}
-
-/// The download runs as a detached Tokio task (the desktop's motion prefetch), so its future
-/// must be `Send`.
-#[cfg(test)]
-#[allow(dead_code)]
-fn download_is_send(client: &'static Client, raw: &'static str) {
-    fn send<T: Send>(_: T) {}
-    send(download(client, raw));
 }
 
 #[cfg(test)]

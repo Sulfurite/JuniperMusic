@@ -19,7 +19,7 @@ pub(super) fn Card(
     let art = item.art.clone();
     let motion = animated
         .then(|| {
-            let wide = view == View::Browse;
+            let wide = featured && view == View::Browse;
             if wide {
                 item.motion_wide
                     .clone()

@@ -159,39 +159,7 @@ impl Engine {
             .spawn(move || {
                 runtime.block_on(async move {
                     let discord_worker = tokio::spawn(discord::worker(activity, quit.clone()));
-                    let mut actor = Actor {
-                        prewarm: true,
-                        warming: None,
-                        core: None,
-                        catalog: None,
-                        hello: None,
-                        active: None,
-                        requested: None,
-                        state: State::default(),
-                        events: messages,
-                        search_page: None,
-                        page_jobs: VecDeque::new(),
-                        collection_tracks: None,
-                        wave: None,
-                        station: None,
-                        artist_data: Default::default(),
-                        library_prefetch: None,
-                        resolve: None,
-                        starting_audio: None,
-                        queued_audio: None,
-                        pause_after_start: false,
-                        volume_after_start: None,
-                        volume: 100.0,
-                        fade: None,
-                        stores: None,
-                        favorites: Vec::new(),
-                        favorite_index: None,
-                        lyrics: None,
-                        cover_tone: None,
-                        auth: None,
-                        auth_stage: AuthStage::Idle,
-                        auth_cancelled: false,
-                    };
+                    let mut actor = Actor::new(messages);
                     tokio::select! {
                         biased;
                         _ = quit.changed() => {},
@@ -268,6 +236,7 @@ struct Actor {
     resolve: Option<JoinHandle<()>>,
     starting_audio: Option<JoinHandle<StartedAudio>>,
     queued_audio: Option<Resolved>,
+    next_start: Instant,
     pause_after_start: bool,
     volume_after_start: Option<f32>,
     /// The volume last given to the core.
@@ -305,6 +274,43 @@ impl Fade {
 }
 
 impl Actor {
+    fn new(events: Events) -> Self {
+        Self {
+            prewarm: true,
+            warming: None,
+            core: None,
+            catalog: None,
+            hello: None,
+            active: None,
+            requested: None,
+            state: State::default(),
+            events,
+            search_page: None,
+            page_jobs: VecDeque::new(),
+            collection_tracks: None,
+            wave: None,
+            station: None,
+            artist_data: Default::default(),
+            library_prefetch: None,
+            resolve: None,
+            starting_audio: None,
+            queued_audio: None,
+            next_start: Instant::now(),
+            pause_after_start: false,
+            volume_after_start: None,
+            volume: 100.0,
+            fade: None,
+            stores: None,
+            favorites: Vec::new(),
+            favorite_index: None,
+            lyrics: None,
+            cover_tone: None,
+            auth: None,
+            auth_stage: AuthStage::Idle,
+            auth_cancelled: false,
+        }
+    }
+
     async fn run(&mut self, mut inbox: mpsc::UnboundedReceiver<Command>) {
         let (resolved, mut ready) = mpsc::unbounded_channel();
         let (auth_result, mut auth_ready) = mpsc::unbounded_channel();
@@ -321,7 +327,13 @@ impl Actor {
                     self.command(command, &resolved, &auth_result).await;
                 }
                 Some(result) = auth_ready.recv() => self.finish_auth(result).await,
-                Some(play) = ready.recv() => self.start_play(play),
+                Some(play) = ready.recv() => self.queue_play(play),
+                _ = tokio::time::sleep_until(self.next_start),
+                    if self.queued_audio.is_some() && self.starting_audio.is_none() => {
+                    if let Some(play) = self.queued_audio.take() {
+                        self.start_play(play);
+                    }
+                }
                 Some(started) = async { Some(self.starting_audio.as_mut()?.await) } => {
                     self.starting_audio = None;
                     match started {
@@ -426,19 +438,11 @@ impl Actor {
                 position,
                 quality,
             } => {
-                abort(&mut self.resolve);
-                self.queued_audio = None;
-                self.pause_after_start = false;
-                self.requested = Some(generation);
-                self.active = None;
-                self.state = State::default();
+                self.begin_play(generation);
                 if !self.supports(quality) {
-                    self.failed(generation, CoreError::Unsupported.message());
+                    self.reject_play(generation, CoreError::Unsupported.message()).await;
                 } else if !track.store.is_empty() && self.catalog.is_none() {
-                    self.failed(
-                        generation,
-                        t("Регион аккаунта недоступен. Подключите каталог и попробуйте снова."),
-                    );
+                    self.reject_play(generation, t("Регион аккаунта недоступен. Подключите каталог и попробуйте снова.")).await;
                 } else if track.playable() {
                     let catalog = self.catalog.clone();
                     let next_id = next
@@ -472,7 +476,7 @@ impl Actor {
                             });
                         }));
                     } else {
-                        self.start_play(Resolved {
+                        self.queue_play(Resolved {
                             generation,
                             position,
                             quality,
@@ -482,21 +486,16 @@ impl Actor {
                         });
                     }
                 } else {
-                    self.failed(generation, ApiError::Region.message());
+                    self.reject_play(generation, ApiError::Region.message()).await;
                 }
             }
             Command::PlayStation {
                 generation,
                 station,
             } => {
-                abort(&mut self.resolve);
-                self.queued_audio = None;
-                self.pause_after_start = false;
-                self.requested = Some(generation);
-                self.active = None;
-                self.state = State::default();
+                self.begin_play(generation);
                 match radio_request(self.hello.as_ref(), &station) {
-                    Ok(_) => self.start_play(Resolved {
+                    Ok(_) => self.queue_play(Resolved {
                         generation,
                         position: 0,
                         quality: Quality::Aac,
@@ -508,7 +507,7 @@ impl Actor {
                         next_id: None,
                         station: true,
                     }),
-                    Err(message) => self.failed(generation, message),
+                    Err(message) => self.reject_play(generation, message).await,
                 }
             }
             Command::Prewarm(enabled) => {
@@ -532,7 +531,7 @@ impl Actor {
                 }
             }
             Command::Stop(generation) => {
-                let had_pending = self.active.is_none() && self.requested == Some(generation);
+                let had_pending = self.starting_audio.is_some() && self.requested == Some(generation);
                 abort(&mut self.resolve);
                 self.queued_audio = None;
                 self.pause_after_start = false;
@@ -754,7 +753,9 @@ impl Actor {
                     let events = self.events.clone();
                     let job = tokio::spawn(async move {
                         // The lookup keeps its own time limit, which counts against the source.
-                        let info = artist_data::artist(provider, lookup).await.map(Arc::new);
+                        let info = artist_data::artist(provider, lookup, |preview| {
+                            events.send(Event::ArtistData(id, provider, Some(Arc::new(preview))));
+                        }).await.map(Arc::new);
                         events.send(Event::ArtistData(id, provider, info));
                     });
                     self.artist_data.insert(provider, job);
@@ -1082,21 +1083,41 @@ impl Actor {
         }
     }
 
+    fn begin_play(&mut self, generation: u64) {
+        abort(&mut self.resolve);
+        self.queued_audio = None;
+        self.pause_after_start = false;
+        self.requested = Some(generation);
+        self.active = None;
+        self.state = State::default();
+    }
+
+    async fn reject_play(&mut self, generation: u64, message: &'static str) {
+        self.requested = None;
+        if self.core.is_some() && self.starting_audio.is_none() {
+            self.notify_control("stop", None).await;
+        }
+        self.failed(generation, message);
+    }
+
+    // Only one play RPC may run at a time. While the user skips rapidly, replace
+    // pending selections instead of opening a new output device for every click.
+    fn queue_play(&mut self, play: Resolved) {
+        if self.requested == Some(play.generation) {
+            if let Err(error) = &play.result {
+                self.requested = None;
+                self.failed(play.generation, error.message());
+            } else {
+                self.queued_audio = Some(play);
+            }
+        }
+    }
+
     fn start_play(&mut self, play: Resolved) {
         if self.requested != Some(play.generation) {
             return;
         }
-        if self.starting_audio.is_some() {
-            self.queued_audio = Some(play);
-            return;
-        }
-        let track = match play.result {
-            Ok(track) => track,
-            Err(error) => {
-                self.failed(play.generation, error.message());
-                return;
-            }
-        };
+        let Ok(track) = play.result else { return };
         let (method, params) = if play.station {
             ("playRadio", crate::radio::play_params(&track.id))
         } else {
@@ -1111,6 +1132,7 @@ impl Actor {
             return;
         };
         let rpc = core.rpc.clone();
+        self.next_start = Instant::now() + Duration::from_millis(125);
         let playback = Active {
             generation: play.generation,
             id: track.id,
@@ -1128,8 +1150,12 @@ impl Actor {
     }
 
     async fn finish_start_play(&mut self, started: StartedAudio) {
+        let stale = self.requested != Some(started.playback.generation);
+        // A late reply for an old id cannot consume the newest selection. A broken
+        // pipe or protocol still invalidates the transport for every generation.
         if let Err(error) = &started.result
             && error.connection_lost()
+            && !(stale && *error == CoreError::Timeout)
         {
             self.handle_control_error(*error).await;
             return;
@@ -1142,10 +1168,10 @@ impl Actor {
             {
                 return;
             }
-        if self.requested != Some(started.playback.generation) {
-            if let Some(next) = self.queued_audio.take() {
-                self.start_play(next);
-            } else if started.result.is_ok() {
+        if stale {
+            if self.queued_audio.is_none()
+                && (started.result.is_ok() || started.result == Err(CoreError::Timeout))
+            {
                 self.notify_control("stop", None).await;
             }
             return;
@@ -1197,15 +1223,15 @@ impl Actor {
                     );
                     return;
                 }
-                if state.status == Playback::Error {
-                    if self.state.status != Playback::Error {
-                        crate::journal::warn("playback", format!(
-                            "track {} failed at {} ms: {}",
-                            state.track_id,
-                            state.position,
-                            state.error.as_deref().unwrap_or("no reason given")
-                        ));
-                    }
+                if state.status == Playback::Error
+                    && (self.state.status != Playback::Error || self.state.error != state.error)
+                {
+                    crate::journal::warn("playback", format!(
+                        "track {} failed at {} ms: {}",
+                        state.track_id,
+                        state.position,
+                        state.error.as_deref().unwrap_or("no reason given")
+                    ));
                     let message = state
                         .error
                         .as_deref()
@@ -1356,6 +1382,36 @@ fn abort<T>(task: &mut Option<JoinHandle<T>>) {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn rapid_switch_keeps_the_last_play_when_an_old_request_times_out() {
+        let (tx, rx) = std_mpsc::channel();
+        let mut actor = Actor::new(Events { tx, wake: Arc::new(|| {}) });
+        let resolved = |generation: u64| Resolved {
+            generation, position: 0, quality: Quality::Lossless, station: false,
+            result: Ok(Track { id: generation.to_string(), ..Track::default() }), next_id: None,
+        };
+        for id in 2..=250 {
+            actor.begin_play(id);
+            actor.queue_play(resolved(id));
+        }
+        actor.queue_play(resolved(3));
+        let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
+        runtime.block_on(actor.finish_start_play(StartedAudio {
+            playback: Active { generation: 1, id: "1".into(), quality: Quality::Lossless, radio: false },
+            result: Err(CoreError::Timeout),
+        }));
+        assert!(rx.try_recv().is_err());
+        assert_eq!(actor.requested, Some(250));
+        assert_eq!(actor.queued_audio.as_ref().map(|p| p.generation), Some(250));
+        // Even a stale request must report an actual loss of transport.
+        runtime.block_on(actor.finish_start_play(StartedAudio {
+            playback: Active { generation: 1, id: "1".into(), quality: Quality::Lossless, radio: false },
+            result: Err(CoreError::Pipe),
+        }));
+        assert!(matches!(rx.try_recv(), Ok(Event::Connection(Connection::Fault(CoreError::Pipe)))));
+        assert!(actor.queued_audio.is_none());
+    }
+
     #[test]
     fn a_fade_eases_between_its_ends() {
         let fade = super::Fade { from: 80.0, to: 0.0, over: Duration::from_secs(4), started: None };

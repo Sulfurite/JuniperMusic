@@ -368,7 +368,7 @@ fn goal(kind: Kind, cue: Cue, position: u64, simple: bool) -> Goal {
             };
             match Phase::at(position, cue.start, cue.end) {
                 Phase::NotSung => at(0.0, start),
-                Phase::Active(p) => at(p, start + 1.2 * p),
+                Phase::Active(p) => at(p, start + (1.0 - start) * p),
                 Phase::Sung => at(1.0, 1.0),
             }
         }
@@ -382,8 +382,7 @@ fn goal(kind: Kind, cue: Cue, position: u64, simple: bool) -> Goal {
                 scale: 1.0,
                 lift: 0.0,
                 glow,
-                // Simple mode lights line-synced lines at once.
-                sweep: if simple { 1.0 } else { sweep },
+                sweep,
             }
         }
         Kind::Letter => letter_goal(cue, position, simple),
@@ -471,7 +470,7 @@ fn letter_goal(cue: Cue, position: u64, simple: bool) -> Goal {
         Phase::NotSung => start,
         Phase::Sung => 1.0,
         Phase::Active(p) if active.is_some_and(|(index, _)| index == letter.index) => {
-            start + 1.2 * ease_sin_out(p)
+            start + (1.0 - start) * ease_sin_out(p)
         }
         Phase::Active(_) => start,
     };
@@ -502,6 +501,7 @@ pub(super) struct Visual {
     pub(super) glow_blur: f64,
     /// Gradient position as a fraction of the element (`--gradient-position`).
     pub(super) sweep: f64,
+    /// Extra horizontal offset in layout pixels, computed for a whole split word.
     pub(super) spread: f64,
 }
 
@@ -589,55 +589,47 @@ impl Motion {
     }
 
     fn bloom(&mut self, cue: Cue, frame: Frame, animate: bool) -> Visual {
-        let progress = cue.progress(frame.position);
         let mut visual = Visual {
             scale: 1.0,
             lift: 0.0,
             glow: 0.0,
             glow_blur: 0.0,
             spread: 0.0,
-            sweep: -0.2
-                + 1.2
-                    * if cue.letter.is_some() {
-                        ease_sin_out(progress)
-                    } else {
-                        progress
-                    },
+            // The Bloom sweep is measured across the row in layout pixels.
+            sweep: 0.0,
         };
         if !animate {
             return visual;
         }
-        let springs = self.springs.get_or_insert_with(|| [Spring::at(0.0); 3]);
-        let goal = if frame.position >= cue.start {
-            -0.0588
-        } else {
-            0.0
-        };
-        if frame.reset {
-            springs[1] = Spring::at(goal);
-        }
-        let damping = if cue.letter.is_some() { 0.93 } else { 1.0 };
-        visual.lift = springs[1].step(goal, frame.dt, 5.0 / TAU, damping);
-        if let Some(letter) = cue.letter {
-            let duration = letter.end.saturating_sub(letter.start) as f64;
+        // Bloom's lift is a function of the audio clock. A late frame or a seek must
+        // produce the same height as uninterrupted playback at the same timestamp.
+        let age = if let Some(letter) = cue.letter {
+            let duration = (letter.end.saturating_sub(letter.start) as f64).max(1.0);
             let count = letter.count as f64;
             let stagger = (0.4 * duration / count).min(400.0);
-            let phase = (2.0 * duration / count).clamp(1.0, 3000.0);
-            let age = frame.position.saturating_sub(letter.start) as f64
-                - letter.index as f64 * stagger;
-            let flame = if age < phase {
-                age / phase
+            let phase = duration.min(3000.0);
+            let hold = 2.0 * duration / count;
+            let age = (frame.position.saturating_sub(letter.start) as f64
+                - letter.index as f64 * stagger).max(0.0);
+            let amount = if age < hold {
+                css_ease(age / phase)
             } else {
-                2.0 - age / phase
+                css_ease(hold / phase) * (1.0 - css_ease((age - hold) / phase))
             };
             let strength = ((duration - 1000.0) / 1000.0).clamp(0.0, 1.0);
-            let flame = css_ease(flame) * strength;
-            visual.scale = 1.0 + 0.14 * flame;
-            visual.glow = flame;
-            visual.spread = (letter.index as f64 - (count - 1.0) * 0.5) * 0.07 * flame;
-        }
+            visual.scale = 1.0 + 0.14 * strength * amount;
+            visual.glow = 0.5 * amount;
+            age
+        } else {
+            frame.position.saturating_sub(cue.start) as f64
+        };
+        visual.lift = -0.0588 * bloom_lift(age);
         visual
     }
+}
+
+pub(super) fn bloom_lift(age_ms: f64) -> f64 {
+    Spring::at(0.0).step(1.0, age_ms / 1000.0, 5.0 / TAU, 0.93)
 }
 
 /// Opacity and scale of a whole line, with the CSS transitions of Mixed.css.
@@ -654,10 +646,30 @@ pub(super) fn line_look(
     line_synced: bool,
     minimal: bool,
 ) -> LineLook {
-    if mode.renderer != LyricsRenderer::Spring {
+    if mode.renderer == LyricsRenderer::Bloom {
+        // Mixed.css: Bloom uses the text's own tone, with a delayed fade for
+        // timed words. Lines without word timings fade as one unit.
+        let age = position.min(cue.end).saturating_sub(cue.start) as f64;
+        let since = position.saturating_sub(cue.end) as f64;
+        let intensity = if line_synced {
+            let curve = (0.33, 0.0, 0.2, 1.0);
+            bezier(curve, age / 300.0) * (1.0 - bezier(curve, since / 400.0))
+        } else if position < cue.start {
+            0.0
+        } else {
+            1.0 - bezier((0.39, 0.575, 0.565, 1.0), (since - 250.0) / 350.0)
+        };
+        let scale = if !mode.animate || minimal {
+            1.0
+        } else {
+            let curve = (0.4, 0.1, 0.0, 1.0);
+            let grow = bezier(curve, (age - 150.0) / 500.0);
+            let shrink = bezier(curve, (since - 50.0) / 350.0);
+            0.98 + 0.02 * grow * (1.0 - shrink)
+        };
         return LineLook {
-            opacity: 1.0,
-            scale: 1.0,
+            opacity: intensity,
+            scale,
         };
     }
     // (NotSung, Active, Sung) values, transition length and timing function.
@@ -723,7 +735,7 @@ pub(super) fn bezier((x1, y1, x2, y2): (f64, f64, f64, f64), t: f64) -> f64 {
     }
     let mut low = 0.0;
     let mut high = 1.0;
-    for _ in 0..60 {
+    for _ in 0..32 {
         let mid = (low + high) * 0.5;
         if cubic(mid, x1, x2) < t {
             low = mid;
@@ -1031,11 +1043,40 @@ mod tests {
         assert!(close(at(1500).sweep, 0.4));
         assert_eq!(at(2000), Goal { scale: 1.0, lift: 0.0, glow: 0.0, sweep: 1.0 });
         let simple = goal(Kind::Word, word, 1500, true);
-        assert!(close(simple.sweep, 0.1));
+        assert!(close(simple.sweep, 0.25));
         assert!(close(goal(Kind::Word, word, 2000, true).lift, -0.033));
         let line = goal(Kind::Line, word, 1500, false);
         assert!(close(line.glow, 1.0) && close(line.sweep, 0.5));
-        assert_eq!(goal(Kind::Line, word, 1500, true).sweep, 1.0);
+        assert_eq!(goal(Kind::Line, word, 1500, true).sweep, 0.5);
+    }
+
+    #[test]
+    fn bloom_lines_fade_in_and_sung_words_dim_after_the_hold() {
+        let mode = Mode { renderer: LyricsRenderer::Bloom, ..SPRING };
+        let look = |ms, synced| line_look(cue(1000, 2000), ms, mode, synced, false);
+        assert_eq!(look(1000, true).opacity, 0.0);
+        assert!((0.01..0.99).contains(&look(1150, true).opacity));
+        assert_eq!(look(1300, true).opacity, 1.0);
+        assert_eq!(look(2400, true).opacity, 0.0);
+        assert_eq!(look(2250, false).opacity, 1.0);
+        assert!((0.01..0.99).contains(&look(2425, false).opacity));
+        assert_eq!(look(2600, false).opacity, 0.0);
+        assert_eq!(look(1000, false).scale, 0.98);
+        assert_eq!(look(1650, false).scale, 1.0);
+    }
+
+    #[test]
+    fn bloom_lift_does_not_snap_when_the_clock_resyncs() {
+        let mode = Mode { renderer: LyricsRenderer::Bloom, ..SPRING };
+        let mut motion = Motion::default();
+        let mut last = 0.0;
+        for ms in (1000..2000).step_by(16) {
+            let frame = Frame { position: ms, dt: 0.016, reset: ms % 80 == 40 };
+            let value = motion.sample(Kind::Word, cue(1000, 1800), frame, mode).lift;
+            assert!((value - last).abs() < 0.003);
+            last = value;
+        }
+        assert!(last < -0.055);
     }
 
     #[test]

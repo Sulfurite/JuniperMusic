@@ -322,6 +322,81 @@ fn poster_and_progress_only() {
     }
 }
 
+#[test]
+fn stage_combines_controls_without_covering_lyrics() {
+    use crate::model::{LyricStageArtwork, LyricStageControls};
+    let runtime = runtime();
+    let _runtime = runtime.enter();
+    for [width, height] in [[1280, 720], [900, 640], [640, 480]] {
+        let (mut doc, ui) = stage([width, height]);
+        for art in [LyricStageArtwork::Left, LyricStageArtwork::Poster, LyricStageArtwork::Hidden] {
+            doc.update(|| ui.settings(|s| {
+                s.extensions.lyric_stage_options.artwork = art;
+                s.extensions.lyric_stage_options.controls = LyricStageControls::Both;
+            }));
+            let buttons = doc.rect(".player-controls").unwrap();
+            let bar = doc.rect(".lyrics-stage-now .now-progress .native-slider").unwrap();
+            let next = doc.rect(".lyrics-stage-next").unwrap();
+            let lines = doc.rect(".lyric-scroll[data-fade-edges]").unwrap();
+            assert!(!overlap(&bar, &buttons), "{art:?}: {bar:?} {buttons:?}");
+            for block in [&buttons, &bar, &next] {
+                assert!(block.y >= 0.0 && block.y + block.height <= height as f64 + 0.5
+                    && !overlap(block, &lines), "{art:?}: {block:?} {lines:?}");
+            }
+            if width == 1280 && art == LyricStageArtwork::Poster {
+                doc.screenshot("stage-both");
+            }
+        }
+    }
+}
+
+#[test]
+fn stage_returns_to_the_active_vocal_after_scrolling_away() {
+    let runtime = runtime();
+    let _runtime = runtime.enter();
+    let (mut doc, ui) = stage([1000, 700]);
+    let timed = (0..60).map(|i| line(i * 6000, "Длинная песня для проверки прокрутки")).collect();
+    doc.update(|| ui.update(|p| {
+        p.settings.lyrics_follow = true;
+        p.lyrics = Some(Ok(Arc::new(Lyrics::new(LyricsContent::Timed(timed), Provider::Lrclib))));
+        p.state.status = Playback::Paused;
+        p.state.position = 121_000;
+    }));
+    let tick = |doc: &mut Headless, ms| {
+        runtime.block_on(async { tokio::time::sleep(std::time::Duration::from_millis(ms)).await });
+        doc.settle();
+    };
+    tick(&mut doc, 130);
+    let viewport = doc.rect(".lyric-scroll").unwrap();
+    let middle = viewport.y + viewport.height / 2.0;
+    let centered = |doc: &Headless| {
+        let active = doc.rect(".lyric-line.active").unwrap();
+        (active.y + active.height / 2.0 - middle).abs() < 36.0
+    };
+    assert!(centered(&doc));
+    for offset in [1300.0, -1300.0] {
+        doc.wheel_at(viewport.x + 30.0, middle);
+        doc.scroll(".lyric-scroll", 0.0, offset);
+        tick(&mut doc, 130);
+        assert!(!centered(&doc));
+        assert!(doc.rect(".lyric-follow").is_some());
+        tick(&mut doc, 3100);
+        assert!(centered(&doc));
+        assert!(doc.rect(".lyric-follow").is_none());
+    }
+    // Let playback cross into the next line during the hold. It must return to the
+    // line now being sung, even if the user browsed several screens ahead.
+    at(&mut doc, ui, 123_500);
+    tick(&mut doc, 120);
+    doc.wheel_at(viewport.x + 30.0, middle);
+    doc.scroll(".lyric-scroll", 0.0, 1300.0);
+    tick(&mut doc, 140);
+    assert!(doc.rect(".lyric-follow").is_some());
+    tick(&mut doc, 3100);
+    assert!(centered(&doc));
+    assert!(doc.rect(".lyric-follow").is_none());
+}
+
 /// Every style has the stage's settings: a window in the middle with the options by
 /// category, each category's options on its own tab.
 #[test]
@@ -410,7 +485,7 @@ fn stage_options_under_random_changes() {
         let style = STYLES[rng.below(STYLES.len())];
         let artwork = [LyricStageArtwork::Left, LyricStageArtwork::Poster, LyricStageArtwork::Hidden][rng.below(3)];
         let background = [LyricStageBackground::Artwork, LyricStageBackground::Theme][rng.below(2)];
-        let controls = [LyricStageControls::Buttons, LyricStageControls::Progress, LyricStageControls::Hidden][rng.below(3)];
+        let controls = [LyricStageControls::Buttons, LyricStageControls::Progress, LyricStageControls::Hidden, LyricStageControls::Both][rng.below(4)];
         let (blur, grain, up_next) = (rng.chance(50), rng.chance(50), rng.chance(50));
         doc.update(|| ui.settings(|s| {
             s.extensions.lyrics_style = style;

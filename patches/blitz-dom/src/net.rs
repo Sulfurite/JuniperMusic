@@ -305,31 +305,40 @@ fn fetch_font_face(
         });
 }
 
-pub struct ImageHandler(usize, ImageType);
+/// JuniperMusic: one decode per live image URL, including concurrent requests.
+pub type ImageSlot = std::sync::OnceLock<Option<crate::node::RasterImageData>>;
+
+pub struct ImageHandler(usize, ImageType, Option<std::sync::Weak<ImageSlot>>);
 impl ImageHandler {
     pub fn new(node_id: usize, kind: ImageType) -> Self {
-        Self(node_id, kind)
+        Self(node_id, kind, None)
+    }
+
+    pub fn shared(node_id: usize, slot: std::sync::Weak<ImageSlot>) -> Self {
+        Self(node_id, ImageType::Image, Some(slot))
     }
 }
 impl NetHandler<Resource> for ImageHandler {
     fn bytes(self: Box<Self>, doc_id: usize, bytes: Bytes, callback: SharedCallback<Resource>) {
-        // Try parse image
-        if let Ok(image) = image::ImageReader::new(Cursor::new(&bytes))
-            .with_guessed_format()
-            .expect("IO errors impossible with Cursor")
-            .decode()
-        {
-            let raw_rgba8_data = image.clone().into_rgba8().into_raw();
-            callback.call(
-                doc_id,
-                Ok(Resource::Image(
-                    self.0,
-                    self.1,
-                    image.width(),
-                    image.height(),
-                    Arc::new(raw_rgba8_data),
-                )),
-            );
+        let decode = || {
+            let image = image::ImageReader::new(Cursor::new(&bytes))
+                .with_guessed_format().ok()?.decode().ok()?;
+            Some(crate::node::RasterImageData::new(
+                image.width(), image.height(), Arc::new(image.into_rgba8().into_raw()),
+            ))
+        };
+        let raster = match &self.2 {
+            Some(weak) => {
+                // All matching elements may have left before this request completed.
+                let Some(slot) = weak.upgrade() else { return };
+                slot.get_or_init(decode).clone()
+            }
+            None => decode(),
+        };
+        if let Some(image) = raster {
+            callback.call(doc_id, Ok(Resource::Image(
+                self.0, self.1, image.width, image.height, image.data,
+            )));
             return;
         };
 

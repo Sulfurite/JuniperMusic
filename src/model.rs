@@ -530,6 +530,50 @@ impl Default for ArtistProviders {
     }
 }
 
+/// Loopy Loop positions in milliseconds, keyed by song ID in the extension settings.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct LoopMarkers {
+    pub start: Option<u64>,
+    pub end: Option<u64>,
+    pub skips: Vec<(u64, u64)>,
+}
+
+impl LoopMarkers {
+    pub const MAX_SKIPS: usize = 10;
+
+    /// Sections are stored in playback order. No cycles and no empty playable ranges.
+    pub fn valid(&self, duration: u64) -> bool {
+        let (start, end) = (self.start.unwrap_or(0), self.end.unwrap_or(duration));
+        let mut last = 0;
+        start < end && end <= duration && self.skips.len() <= Self::MAX_SKIPS && self.skips.iter().all(|&(a, b)| {
+            let ok = last <= a && a < b && b <= duration;
+            last = b;
+            ok
+        }) && self.playable_position(0) < end
+    }
+
+    /// Time left on the audible timeline, including skips touching the end marker.
+    pub fn remaining(&self, position: u64, duration: u64) -> u64 {
+        let start = position.max(self.start.unwrap_or(0));
+        let end = self.end.unwrap_or(duration);
+        let mut left = end.saturating_sub(start);
+        for &(from, until) in &self.skips {
+            left = left.saturating_sub(until.min(end).saturating_sub(from.max(start)));
+        }
+        left
+    }
+
+    pub fn playable_position(&self, position: u64) -> u64 {
+        let mut at = position.max(self.start.unwrap_or(0));
+        for &(from, until) in &self.skips {
+            if at < from { break; }
+            at = at.max(until);
+        }
+        at
+    }
+}
+
 #[derive(Clone, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Extensions {
@@ -539,6 +583,8 @@ pub struct Extensions {
     /// What the full-screen lyrics (`lyric_stage`) show beside the lines.
     pub lyric_stage_options: LyricStageSettings,
     pub queue_time: bool,
+    pub loopy_loop: bool,
+    pub loopy_tracks: std::collections::BTreeMap<String, LoopMarkers>,
     pub release_date: bool,
     pub release_date_options: ReleaseDateSettings,
     pub cosmic_sky: bool,
@@ -574,6 +620,8 @@ impl Default for Extensions {
             lyric_stage: true,
             lyric_stage_options: LyricStageSettings::default(),
             queue_time: true,
+            loopy_loop: true,
+            loopy_tracks: Default::default(),
             release_date: true,
             release_date_options: ReleaseDateSettings::default(),
             cosmic_sky: false,
@@ -604,7 +652,7 @@ pub struct LyricStageSettings {
     pub blur_lines: bool,
     /// Fine film grain over the blurred artwork.
     pub grain: bool,
-    /// What the stage shows for playback: the buttons, only a progress bar, or nothing.
+    /// What the stage shows for playback.
     pub controls: LyricStageControls,
 }
 
@@ -638,6 +686,7 @@ pub enum LyricStageControls {
     /// Shuffle, previous, play, next and repeat (under the artwork or the title).
     #[default]
     Buttons,
+    Both,
     /// A thin seekable bar with the times, under the title.
     Progress,
     /// Nothing: only the title, as on a stage.

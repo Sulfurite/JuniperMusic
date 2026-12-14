@@ -53,6 +53,7 @@ impl Features {
             (Feature::MiniPlayer, extensions.wave_mini),
             (Feature::SmartQueue, extensions.wave_mode != WaveMode::Off),
             (Feature::QueueTime, extensions.queue_time),
+            (Feature::LoopyLoop, extensions.loopy_loop),
             (Feature::LyricsStage, extensions.lyric_stage),
             (Feature::ArtistStats, extensions.artist_data),
             (Feature::ListenTogether, extensions.listen_together),
@@ -91,6 +92,10 @@ impl Features {
             (true, mode) => mode,
         };
         extensions.queue_time = on(Feature::QueueTime);
+        extensions.loopy_loop = on(Feature::LoopyLoop);
+        if !extensions.loopy_loop {
+            player.skip_from = None;
+        }
         extensions.lyric_stage = on(Feature::LyricsStage);
         extensions.artist_data = on(Feature::ArtistStats);
         extensions.listen_together = on(Feature::ListenTogether);

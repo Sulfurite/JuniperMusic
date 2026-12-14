@@ -20,6 +20,8 @@ use dioxus::{
     prelude::*,
 };
 
+mod sections;
+
 #[derive(Clone, Copy)]
 struct NativeControls {
     overlay: Signal<Option<(u64, Element)>>,
@@ -581,6 +583,7 @@ pub(super) fn Dropdown(
     options: Vec<DropdownOption>,
     change: EventHandler<String>,
     #[props(default)] disabled: bool,
+    #[props(default)] confirm_selection: bool,
 ) -> Element {
     {
         let ui = use_context::<Ui>();
@@ -591,10 +594,13 @@ pub(super) fn Dropdown(
         // Absent only in headless tests, which render settings pages without a window.
         let window = use_hook(try_consume_context::<shell::Window>);
         let options_len = options.len();
+        let mut preview = use_signal(|| None::<String>);
+        let highlight = if active && confirm_selection { preview() } else { None };
         let chosen_index = options.iter().position(|item| item.value == value);
         let selected = chosen_index.map_or_else(|| "—".to_owned(), |index| options[index].label.clone());
         let keyboard_options = options.clone();
-        let keyboard_value = value.clone();
+        let keyboard_value = highlight.unwrap_or(value);
+        let highlighted = options.iter().position(|item| item.value == keyboard_value);
         // The list opens from the measured select, like a WebView `select`: inside a popover it is
         // a nested list that keeps the popover open, elsewhere it is the window's open menu.
         let menu = inline_menu.unwrap_or(ui.menu);
@@ -606,6 +612,7 @@ pub(super) fn Dropdown(
                 return;
             }
             anchor.set(None);
+            preview.set(None);
             menu.set(Some(scope.id));
             let window = window.clone();
             spawn(async move {
@@ -628,7 +635,7 @@ pub(super) fn Dropdown(
         let panel = rsx! {
             for item in options {
                 {
-                    let chosen = item.value == value;
+                    let chosen = item.value == keyboard_value;
                     let keyboard_value = item.value.clone();
                     let mouse_value = item.value.clone();
                     rsx! {
@@ -656,7 +663,7 @@ pub(super) fn Dropdown(
         };
         let list = anchor().filter(|_| active).map(|rect| {
             rsx! {
-                DropdownList { label, anchor: rect, count: options_len, selected: chosen_index, close, {panel} }
+                DropdownList { key: "{highlighted:?}", label, anchor: rect, count: options_len, selected: highlighted, close, {panel} }
             }
         });
         if inline {
@@ -677,12 +684,20 @@ pub(super) fn Dropdown(
                     onkeydown: move |event| {
                         if disabled { return; }
                         if activation_key(&event) {
+                            if event.is_auto_repeating() { return; }
+                            if confirm_selection && active
+                                && let Some(item) = highlighted.and_then(|i| keyboard_options.get(i))
+                                && !item.disabled
+                            {
+                                change.call(item.value.clone());
+                            }
                             key_toggle();
                             return;
                         }
                         // Like a Windows combo box: the arrows step through the options (the open
                         // list follows), Home and End jump to the ends.
                         if matches!(event.key(), Key::ArrowUp | Key::ArrowDown | Key::Home | Key::End) {
+                            if confirm_selection && !active { return; }
                             let mut available = keyboard_options.iter().filter(|item| !item.disabled).collect::<Vec<_>>();
                             if matches!(event.key(), Key::ArrowUp | Key::End) { available.reverse(); }
                             let current = available.iter().position(|item| item.value == keyboard_value);
@@ -693,7 +708,11 @@ pub(super) fn Dropdown(
                             if let Some(item) = item {
                                 event.prevent_default();
                                 event.stop_propagation();
-                                change.call(item.value.clone());
+                                if confirm_selection {
+                                    preview.set(Some(item.value.clone()));
+                                } else {
+                                    change.call(item.value.clone());
+                                }
                             }
                         }
                     },
@@ -1002,6 +1021,8 @@ pub(super) fn Slider(
     #[props(default)] disabled: bool,
     #[props(default = "")] class: &'static str,
     #[props(into)] value_text: Option<String>,
+    #[props(default)] context_at: Option<EventHandler<(f64, f64, u64)>>,
+    #[props(default)] markers: Option<crate::model::LoopMarkers>,
 ) -> Element {
     let percent = if max > min {
         ((value - min) / (max - min)).clamp(0.0, 1.0) * 100.0
@@ -1012,8 +1033,10 @@ pub(super) fn Slider(
         let slider_id = use_hook(next_control_id);
         let id = format!("native-slider-{slider_id}");
         let anchor = id.clone();
+        let keyboard_anchor = id.clone();
         // Absent only in headless tests, which render settings pages without a window.
         let window = use_hook(try_consume_context::<shell::Window>);
+        let keyboard_window = window.clone();
         let NativeControls { mut drag, .. } = use_context();
         use_drop(move || {
             if drag
@@ -1030,6 +1053,22 @@ pub(super) fn Slider(
                 "aria-label": label, "aria-valuemin": "{min}", "aria-valuemax": "{max}", "aria-valuenow": "{value}", "aria-valuetext": value_text,
                 style: "--level:{percent:.4}%",
                 onmousedown: move |event| {
+                    if let Some(handler) = context_at
+                        && event.trigger_button() == Some(MouseButton::Secondary)
+                        && let Some(window) = window.clone()
+                    {
+                        event.stop_propagation();
+                        event.prevent_default();
+                        let point = event.client_coordinates();
+                        let anchor = anchor.clone();
+                        spawn(async move {
+                            if let Some(rect) = window.measure(anchor).await && rect.width > 0.0 {
+                                let at = slider_value(point.x, rect.x, rect.width, min, max, 1.0);
+                                handler.call((point.x, point.y, at as u64));
+                            }
+                        });
+                        return;
+                    }
                     if disabled || max <= min || event.trigger_button() != Some(MouseButton::Primary) { return; }
                     event.stop_propagation();
                     let sequence = next_control_id();
@@ -1057,6 +1096,20 @@ pub(super) fn Slider(
                 },
                 onkeydown: move |event| {
                     if disabled { return; }
+                    if let Some(handler) = context_at
+                        && (event.key() == Key::ContextMenu || event.key() == Key::F10 && event.modifiers().contains(Modifiers::SHIFT))
+                        && let Some(window) = keyboard_window.clone()
+                    {
+                        event.prevent_default();
+                        event.stop_propagation();
+                        let anchor = keyboard_anchor.clone();
+                        spawn(async move {
+                            if let Some(rect) = window.measure(anchor).await {
+                                handler.call((rect.x + rect.width * percent / 100.0, rect.y, value as u64));
+                            }
+                        });
+                        return;
+                    }
                     let target = match event.key() {
                         Key::ArrowLeft | Key::ArrowDown => value - step,
                         Key::ArrowRight | Key::ArrowUp => value + step,
@@ -1075,6 +1128,9 @@ pub(super) fn Slider(
                     div { class: "native-slider-fill" }
                 }
                 div { class: "native-slider-thumb" }
+                if let Some(markers) = markers {
+                    sections::Ticks { markers, duration: max as u64 }
+                }
             }
         };
     }
@@ -1242,6 +1298,11 @@ fn NowPlaying() -> Element {
                 ContextMenu { label: t("Действия с треком"), class: "now-menu",
                     if let Some(quality) = quality { div { class: "menu-note", "{quality}" } }
                     TrackMenu { track }
+                    if player.markers_enabled() && player.duration() > 0 {
+                        Submenu { label: "Loopy Loop",
+                            sections::Editor { generation: player.generation, at: player.position() }
+                        }
+                    }
                     SleepMenu {}
                 }
             }
@@ -1283,6 +1344,24 @@ pub(super) fn NowProgress() -> Element {
     let player = ui.player.peek();
     let available = player.playable();
     let duration = player.duration();
+    let scope = use_menu_scope();
+    let mut selected = use_signal(|| (0u64, 0u64));
+    let generation = player.generation;
+    let enabled = duration > 0 && player.markers_enabled() && !player.settings.mini
+        && player.settings.queue.current.as_ref().is_some_and(crate::model::Track::playable);
+    let panel = (enabled && (ui.menu)() == Some(scope.id) && selected().0 == generation).then(|| {
+        rsx! { MenuLayer { label: "Loopy Loop", origin: scope.origin, anchored: false,
+            sections::Editor { generation, at: selected().1 }
+        } }
+    });
+    use_native_overlay(scope.id, panel);
+    let open = use_callback(move |(x, y, at)| {
+        let current = ui.player.peek();
+        if current.generation == generation && current.duration() == duration && current.markers_enabled() {
+            selected.set((generation, at));
+            scope.open_at(ui, x, y, false);
+        }
+    });
     let position = player
         .seek
         .map_or_else(|| player.position(), |value| value as u64);
@@ -1298,6 +1377,10 @@ pub(super) fn NowProgress() -> Element {
             }
             Slider {
                 min: 0.0, max: duration as f64, step: 100.0, value: position as f64,
+                context_at: enabled.then_some(open),
+                markers: player.current_markers().cloned().or_else(|| {
+                    (enabled && player.skip_from.is_some()).then(Default::default)
+                }),
                 disabled: !available || !matches!(player.state.status, Playback::Playing | Playback::Paused),
                 label: t("Позиция воспроизведения"),
                 value_text: tf("{} из {}", &[&time_text(position), &time_text(duration)]),
@@ -1486,7 +1569,7 @@ fn run_shortcut(ui: Ui, key: Key, modifiers: Modifiers) -> bool {
         },
         Key::MediaTrackPrevious => Player::previous,
         Key::MediaTrackNext => |p| p.next(false),
-        Key::MediaStop => |p| p.send(Command::Stop(p.generation)),
+        Key::MediaStop => Player::stop,
         Key::Escape if modifiers.is_empty() && ui.player.peek().lyrics_stage => |p| p.lyrics_stage = false,
         _ => return false,
     };
@@ -1522,7 +1605,7 @@ fn run_hotkey(ui: Ui, action: hotkeys::Action) {
         Action::Next => |p| p.next(false),
         Action::VolumeUp => |p| p.set_volume((p.effective_volume() + 5.0).min(100.0)),
         Action::VolumeDown => |p| p.set_volume((p.effective_volume() - 5.0).max(0.0)),
-        Action::Stop => |p| p.send(Command::Stop(p.generation)),
+        Action::Stop => Player::stop,
         Action::Back => Player::go_back,
         Action::Forward => Player::go_forward,
         Action::Settings => |p| p.navigate(View::Settings),

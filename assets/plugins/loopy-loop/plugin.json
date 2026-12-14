@@ -1,0 +1,19 @@
+{
+  "api": 1,
+  "id": "loopy-loop",
+  "kind": "extension",
+  "name": "Loopy Loop",
+  "version": "1.0.0",
+  "author": "Juniper · khanhas (Spicetify)",
+  "homepage": "https://github.com/spicetify/cli/blob/main/Extensions/loopyLoop.js",
+  "description": "Правой кнопкой на шкале трека задайте начало, конец и участки для пропуска. Для зацикливания включите повтор одного трека. Метки сохраняются для каждой песни.",
+  "tags": ["повтор", "метки", "пропуск"],
+  "updated": "2026-12-14",
+  "contributes": { "features": ["loopy-loop"] },
+  "translations": {
+    "en": {
+      "description": "Right-click the progress bar to set start and end points and skip sections. Use repeat one to loop the range. Markers are saved per song.",
+      "tags": ["repeat", "markers", "skip"]
+    }
+  }
+}

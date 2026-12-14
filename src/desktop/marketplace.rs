@@ -163,6 +163,7 @@ previews!(
     "wave-player",
     "smart-wave",
     "queue-time",
+    "loopy-loop",
     "lyric-stage",
     "artist-data",
     "listen-together",
@@ -458,7 +459,7 @@ pub(super) fn Detail() -> Element {
 fn provider_hint(provider: Provider) -> String {
     let what = match provider {
         Provider::Yandex => t("Неофициальный API: слушатели за месяц и предстоящие релизы."),
-        Provider::Spotify => t("Публичная страница артиста: слушатели за месяц."),
+        Provider::Spotify => t("Слушатели за месяц со страницы Spotify. Для поиска отправляется ID артиста в Wikidata, при отсутствии ссылки — имя в MusicBrainz."),
     };
     let health = artist_data::health(provider);
     let status = if health.disabled {
@@ -602,7 +603,7 @@ mod tests {
     fn every_item_has_its_own_key_and_preview() {
         let player = player();
         let items = Item::catalogue(&player).collect::<Vec<_>>();
-        assert_eq!(items.len(), 13 + Palette::CHOICES.len());
+        assert_eq!(items.len(), 14 + Palette::CHOICES.len());
         for item in &items {
             let key = item.info().key;
             assert_eq!(items.iter().filter(|other| other.info().key == key).count(), 1, "{key}");
@@ -627,7 +628,7 @@ mod tests {
         let names = |items: Vec<Item>| items.into_iter().map(|item| item.info().name).collect::<Vec<_>>();
         let keys = |items: Vec<Item>| items.into_iter().map(|item| item.info().key).collect::<Vec<_>>();
         let extensions = listed(&player, Tab::Extensions, Sort::Name, "");
-        assert_eq!(extensions.len(), 13);
+        assert_eq!(extensions.len(), 14);
         assert!(extensions.iter().all(|item| !item.is_theme()));
         assert_eq!(listed(&player, Tab::Themes, Sort::Name, "").len(), Palette::CHOICES.len());
         let sorted = names(listed(&player, Tab::Extensions, Sort::Name, ""));
@@ -636,7 +637,7 @@ mod tests {
         assert_eq!(sorted, expected);
         let updated = listed(&player, Tab::Extensions, Sort::Updated, "");
         assert!(updated.windows(2).all(|pair| pair[0].info().updated >= pair[1].info().updated));
-        assert_eq!(updated[0].info().key, "listen-together");
+        assert_eq!(updated[0].info().key, "loopy-loop");
 
         // Search reaches names, authors and tags.
         assert_eq!(keys(listed(&player, Tab::Extensions, Sort::Name, "nlovx")), ["cosmic-motion", "cosmic-sky"]);

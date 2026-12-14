@@ -46,6 +46,7 @@ bundles!(
     "wave-player",
     "smart-wave",
     "queue-time",
+    "loopy-loop",
     "lyric-stage",
     "artist-data",
     "listen-together" ["listen-together.css"],

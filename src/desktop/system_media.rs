@@ -12,7 +12,6 @@
 
 use super::player::Player;
 use crate::{
-    engine::Command,
     model::{Playback, Repeat, WaveMode},
 };
 use std::time::{Duration, Instant};
@@ -60,7 +59,7 @@ pub(super) fn apply(player: &mut Player, command: MediaCommand) {
         }
         MediaCommand::Next => player.next(false),
         MediaCommand::Previous => player.previous(),
-        MediaCommand::Stop => player.send(Command::Stop(player.generation)),
+        MediaCommand::Stop => player.stop(),
         MediaCommand::Seek(position) => {
             if player.settings.queue.current.is_some() && player.radio.is_none() && player.duration() > 0 {
                 player.seek_to(position);

@@ -224,6 +224,7 @@ pub(super) fn ArtistListeners() -> Element {
     let _ = ui.structure.read();
     let player = ui.player.peek();
     let mode = player.settings.extensions.artist_listeners;
+    let cached = player.artist_data.get(&Provider::Spotify).is_some_and(|info| info.cache_lifetime.is_zero());
     let count = |provider: Provider| {
         player.artist_data.get(&provider).and_then(|info| info.monthly_listeners)
     };
@@ -232,14 +233,16 @@ pub(super) fn ArtistListeners() -> Element {
     {
         return listener_count(
             u128::from(yandex) + u128::from(spotify),
-            t("Яндекс Музыка + Spotify"),
+            if cached { t("Яндекс Музыка + Spotify (из кэша)") } else { t("Яндекс Музыка + Spotify") },
             Some(t("Один человек может учитываться в обоих сервисах.")),
         );
     }
     rsx! {
         for provider in Provider::ALL {
             if provider.enabled(mode) && let Some(count) = count(provider) {
-                {listener_count(u128::from(count), provider.label(), None)}
+                {listener_count(u128::from(count), if cached && provider == Provider::Spotify {
+                    t("Spotify (из кэша)")
+                } else { provider.label() }, None)}
             }
         }
     }

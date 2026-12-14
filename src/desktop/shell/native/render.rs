@@ -208,10 +208,9 @@ impl Launcher {
                 target,
                 smooth,
             } => {
-                let center = center_target(doc, container, target).or_else(|| {
-                    doc.resolve(animation_time);
-                    center_target(doc, container, target)
-                });
+                // A just-activated lyric can change height or reveal an interlude.
+                doc.resolve(animation_time);
+                let center = center_target(doc, container, target);
                 if let Some((id, from, to)) = center {
                     self.scrolls.remove(container);
                     if *smooth && (from - to).abs() > 1.0 {
@@ -393,7 +392,7 @@ impl ApplicationHandler<BlitzShellEvent> for Launcher {
             return;
         }
         let redraw = matches!(event, NativeEvent::RedrawRequested);
-        let occlusion = matches!(event, NativeEvent::Occluded(_));
+        let occlusion = matches!(event, NativeEvent::Occluded(_) | NativeEvent::Resized(_));
         let started = (redraw && self.probe.is_some()).then(Instant::now);
         if redraw {
             view.poll();

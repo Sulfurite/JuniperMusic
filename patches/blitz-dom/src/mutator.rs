@@ -377,6 +377,8 @@ impl DocumentMutator<'_> {
             );
         } else if (tag, attr) == tag_and_attr!("canvas", "src") {
             self.recompute_is_animating = true;
+        } else if (tag, attr) == tag_and_attr!("img", "src") {
+            self.load_image(node_id);
         } else if (tag, attr) == tag_and_attr!("link", "href") {
             self.unload_stylesheet(node_id);
         }
@@ -854,16 +856,40 @@ impl<'doc> DocumentMutator<'doc> {
     }
 
     fn load_image(&mut self, target_id: usize) {
-        let node = &self.doc.nodes[target_id];
-        if let Some(raw_src) = node.attr(local_name!("src")) {
-            if !raw_src.is_empty() {
-                let src = self.doc.resolve_url(raw_src);
-                self.doc.net_provider.fetch(
-                    self.doc.id(),
-                    Request::get(src),
-                    Box::new(ImageHandler::new(target_id, ImageType::Image)),
-                );
-            }
+        use std::sync::{Arc, Weak};
+
+        let src = self.doc.nodes[target_id].attr(local_name!("src"))
+            .filter(|s| !s.is_empty()).map(|s| self.doc.resolve_url(s));
+        let element = self.doc.nodes[target_id].element_data_mut().unwrap();
+        element.special_data = SpecialElementData::None;
+        let Some(src) = src else {
+            element.image_source = None;
+            return;
+        };
+
+        // JuniperMusic: the same cover can be in a shelf, the queue and several rows.
+        // Only the elements own the pixels. Retry a failed decode on a fresh request.
+        let sources = &mut self.doc.image_sources;
+        let slot = sources.get(&src).and_then(Weak::upgrade)
+            .filter(|slot| !matches!(slot.get(), Some(None)))
+            .unwrap_or_else(|| {
+                if sources.len() == sources.capacity() {
+                    sources.retain(|_, slot| slot.strong_count() > 0);
+                }
+                let slot = Arc::default();
+                sources.insert(src.clone(), Arc::downgrade(&slot));
+                slot
+            });
+        element.image_source = Some(slot.clone());
+        if let Some(Some(image)) = slot.get() {
+            self.doc.load_resource(crate::net::Resource::Image(
+                target_id, ImageType::Image, image.width, image.height, image.data.clone(),
+            ));
+        } else {
+            self.doc.net_provider.fetch(
+                self.doc.id(), Request::get(src),
+                Box::new(ImageHandler::shared(target_id, Arc::downgrade(&slot))),
+            );
         }
     }
 

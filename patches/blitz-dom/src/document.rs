@@ -165,6 +165,8 @@ pub struct BaseDocument {
 
     /// Map of node ID's for fast lookups
     pub(crate) nodes_to_id: HashMap<String, usize>,
+    /// JuniperMusic: share a raster decode only while elements in this document use it.
+    pub(crate) image_sources: HashMap<Url, std::sync::Weak<crate::net::ImageSlot>>,
     /// Map of `<style>` and `<link>` node IDs to their associated stylesheet
     pub(crate) nodes_to_stylesheet: BTreeMap<usize, DocumentStyleSheet>,
     /// Stylesheets added by the useragent
@@ -284,6 +286,7 @@ impl BaseDocument {
             snapshots,
             style_attribute_blocks: Default::default(),
             nodes_to_id,
+            image_sources: HashMap::new(),
             viewport,
             devtool_settings: DevtoolSettings::default(),
             viewport_scroll: crate::Point::ZERO,

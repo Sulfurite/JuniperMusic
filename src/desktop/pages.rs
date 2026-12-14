@@ -205,9 +205,6 @@ fn PageBody(page: VisiblePage, view: View, tab: LibraryTab) -> Element {
     } else {
         Vec::new()
     };
-    let motion_index = picks.iter().position(|item| {
-        item.motion_tall.is_some() || item.motion_square.is_some() || item.motion_wide.is_some()
-    });
     let recent = if view == View::ForYou || view == View::Recent {
         player.settings.queue.recent().cloned().collect::<Vec<_>>()
     } else {
@@ -272,7 +269,7 @@ fn PageBody(page: VisiblePage, view: View, tab: LibraryTab) -> Element {
                 h2 { if view == View::ForYou { {t("Для вас")} } else { {t("Выбор редакции")} } }
                 div { class: if view == View::ForYou { "featured-grid" } else { "discover-grid" },
                     for (index, item) in picks.iter().cloned().enumerate() {
-                        Card { key: "{index}-{item.id}", item, featured: true, animated: animation && Some(index) == motion_index }
+                        Card { key: "{index}-{item.id}", item, featured: true, animated: animation }
                     }
                 }
             }
@@ -324,7 +321,7 @@ fn PageBody(page: VisiblePage, view: View, tab: LibraryTab) -> Element {
                                 if one_row {
                                     CardStrip { label: title.clone(),
                                         for item in collections.into_iter().take(if recent_home { 20 } else { usize::MAX }) {
-                                            Card { key: "{item.kind}-{item.id}", item: item.clone(), release_year }
+                                            Card { key: "{item.kind}-{item.id}", item: item.clone(), release_year, animated: animation }
                                         }
                                     }
                                 } else {
@@ -332,9 +329,7 @@ fn PageBody(page: VisiblePage, view: View, tab: LibraryTab) -> Element {
                                         for item in collections.into_iter().take(if home { HOME_ROW } else { usize::MAX }) {
                                             Card {
                                                 key: "{item.kind}-{item.id}", item: item.clone(),
-                                                animated: animation && view == View::ForYou && motion_index
-                                                    .and_then(|index| picks.get(index))
-                                                    .is_none_or(|pick| pick.kind != item.kind || pick.id != item.id),
+                                                animated: animation,
                                             }
                                         }
                                     }

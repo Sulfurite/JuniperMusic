@@ -564,17 +564,20 @@ fn StageScreenOptions() -> Element {
         SettingRow { label: t("Управление"), dropdown: true,
             Dropdown { label: t("Управление на весь экран"),
                 value: match options.controls {
+                    LyricStageControls::Both => "both",
                     LyricStageControls::Buttons => "buttons",
                     LyricStageControls::Progress => "progress",
                     LyricStageControls::Hidden => "hidden",
                 },
                 change: move |value: String| ui.settings(|s| s.extensions.lyric_stage_options.controls = match value.as_str() {
+                    "both" => LyricStageControls::Both,
                     "progress" => LyricStageControls::Progress,
                     "hidden" => LyricStageControls::Hidden,
                     _ => LyricStageControls::Buttons,
                 }),
                 options: [
                     DropdownOption::new("buttons", t("Кнопки")),
+                    DropdownOption::new("both", t("Кнопки и прогресс")),
                     DropdownOption::new("progress", t("Прогресс")),
                     DropdownOption::new("hidden", t("Ничего")),
                 ].into(),
@@ -1175,12 +1178,18 @@ fn Connections() -> Element {
             }
             SettingRow { label: t("Регион обзора"), hint: player.stores_error.map(|error| error.message().to_string()).or(Some(t("Чей каталог показывать в «Обзоре».").into())), dropdown: true,
                 Dropdown { label: t("Регион обзора"), value: player.settings.region.clone(), disabled: player.stores.is_empty(),
-                    change: move |value| ui.update(|p| {
+                    confirm_selection: true,
+                    change: move |value: String| ui.update(|p| {
+                        if value == p.settings.region || (!value.is_empty() && !p.stores.iter().any(|s| s.id == value)) {
+                            return;
+                        }
                         p.settings.region = value;
                         p.changed();
-                        p.refresh();
+                        if p.view == super::player::View::Browse { p.refresh(); }
                     }),
                     options: std::iter::once(DropdownOption::new("", t("По региону аккаунта")))
+                        .chain((!player.settings.region.is_empty() && !player.stores.iter().any(|s| s.id == player.settings.region))
+                            .then(|| DropdownOption::new(player.settings.region.clone(), player.settings.region.to_uppercase()).disabled(true)))
                         .chain(player.stores.iter().map(|store| DropdownOption::new(store.id.clone(), store.name.clone())))
                         .collect(),
                 }

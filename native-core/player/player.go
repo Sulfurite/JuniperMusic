@@ -464,20 +464,23 @@ func (p *Player) run(j *job, resolver Resolver, id, quality string, ahead *prepa
 }
 
 func (p *Player) openOutput(j *job, f codec.Format) error {
-	p.mu.Lock()
-	defer p.mu.Unlock()
 	if err := j.ctx.Err(); err != nil {
 		return err
 	}
+	// Opening a Windows device may block. State, Stop and volume changes
+	// must still reach the player while the driver is working.
+	p.mu.Lock()
+	volume := p.state.Volume
+	p.mu.Unlock()
 	var sink Output
 	var err error
 	if p.config.OpenOutput != nil {
-		sink, err = p.config.OpenOutput(f, float32(p.state.Volume/100))
+		sink, err = p.config.OpenOutput(f, float32(volume/100))
 	} else {
 		// A failed device returns a nil *audio.Sink; stored in the interface it would not
 		// compare equal to nil, and Stats/Position on it would crash the core.
 		var device *audio.Sink
-		if device, err = audio.New(f.SampleRate, f.Channels, f.Bits, float32(p.state.Volume/100)); err == nil && device != nil {
+		if device, err = audio.New(f.SampleRate, f.Channels, f.Bits, float32(volume/100)); err == nil && device != nil {
 			sink = device
 		}
 	}
@@ -487,9 +490,23 @@ func (p *Player) openOutput(j *job, f codec.Format) error {
 	if sink == nil {
 		return errors.New("audio output unavailable")
 	}
+	rate := audio.HardwareRate()
+	p.mu.Lock()
+	if j.ctx.Err() != nil || p.job != j {
+		p.mu.Unlock()
+		sink.Abort()
+		sink.Close()
+		return context.Canceled
+	}
+	defer p.mu.Unlock()
 	j.sink = sink
 	p.state.Format = &f
-	p.state.OutputRate = audio.HardwareRate()
+	p.state.OutputRate = rate
+	if volume != p.state.Volume {
+		if err := sink.Volume(float32(p.state.Volume / 100)); err != nil {
+			return err
+		}
+	}
 	if p.state.Status == "paused" {
 		return j.sink.Pause(true)
 	}
@@ -514,25 +531,22 @@ func (p *Player) writeOutput(j *job, format codec.Format, pcm []byte) error {
 
 func (p *Player) finishJob(j *job, err error) {
 	p.mu.Lock()
-	if j.sink != nil {
-		sink := j.sink
+	sink := j.sink
+	if sink != nil {
 		if output, ok := sink.(interface{ Stats() audio.Stats }); ok {
 			stats := output.Stats()
 			p.state.OutputStats = &stats
 		}
 		j.sink = nil
-		if j.ctx.Err() != nil || err != nil {
-			sink.Abort()
-		}
-		sink.Close()
 	}
+	var discard Keys
 	if j.ctx.Err() == nil {
 		if err != nil {
 			p.clearAheadLocked()
 			p.state.Status = "error"
 			p.state.Error = classify(err)
 			if !p.state.Live && j.keysSuspect && p.keys != nil {
-				p.keys.Close()
+				discard = p.keys
 				p.keys = nil
 			}
 		} else {
@@ -541,6 +555,16 @@ func (p *Player) finishJob(j *job, err error) {
 		}
 	}
 	p.mu.Unlock()
+	// Detached from the state above, still owned by this job until done closes.
+	if sink != nil {
+		if j.ctx.Err() != nil || err != nil {
+			sink.Abort()
+		}
+		sink.Close()
+	}
+	if discard != nil {
+		discard.Close()
+	}
 }
 func (p *Player) paused() bool {
 	p.mu.Lock()

@@ -714,8 +714,10 @@ time { font-variant-numeric: tabular-nums; }
 .lyrics-stage-poster {
     position: absolute; z-index: 0; inset: 0 auto 0 0; width: min(62%, var(--window-height, 100dvh)); pointer-events: none;
 }
-.lyrics-stage[data-artwork="poster"] :is(.lyrics-stage-lines, .lyrics-stage-now, .lyrics-stage-next) { z-index: 1; }
-.lyrics-stage[data-artwork="poster"][data-next="false"] .lyrics-stage-lines { grid-row: 1 / 3; }
+.lyrics-stage[data-artwork="poster"] :is(.lyrics-stage-lines, .lyrics-stage-now) { z-index: 1; }
+/* The tall controls belong to the left column. Reserve just the next strip at right. */
+.lyrics-stage:not([data-artwork="hidden"]) .lyrics-stage-lines { grid-row: 1 / 3; }
+.lyrics-stage:not([data-artwork="hidden"])[data-next="true"] .lyrics-stage-lines { margin-bottom: 78px; }
 .lyrics-stage-poster > .cover { position: absolute; inset: 0; width: 100%; height: 100%; border: 0; border-radius: 0; }
 /* The fade reaches the stage colour at the poster's edge and then thins out over a further
    strip, so neither the edge pixel of the picture nor a background that is not quite the stage
@@ -730,7 +732,9 @@ time { font-variant-numeric: tabular-nums; }
     background: linear-gradient(0deg, #00000080, transparent);
     padding-top: clamp(40px, 9vh, 96px);
 }
-/* Only the progress: a thin white bar with the times under it, as on Apple Music's stage. */
+.lyrics-stage[data-controls="both"] .lyrics-stage-now { gap: 6px; }
+.lyrics-stage[data-controls="both"] .lyrics-stage-now .now-progress { margin-top: 3px; }
+/* A thin white bar with the times under it. */
 .lyrics-stage-now .now-progress {
     position: relative; inset: auto; z-index: auto; height: auto; width: min(100%, 560px);
     display: flex; flex-direction: column-reverse; gap: 7px; margin-top: 12px;
@@ -769,6 +773,7 @@ time { font-variant-numeric: tabular-nums; }
 .lyrics-stage-lines .lyric-text { font-size: clamp(21px, calc(var(--lyric-size) * 1.38), 54px); }
 /* The patched Blitz reads `--scrollbar` (Stylo has no `scrollbar-width` outside Gecko). */
 .lyrics-stage .lyric-scroll { --scrollbar: none; }
+.lyrics-stage .lyric-scroll[data-timed="true"] .lyric-text { padding-block: 27vh 32vh; }
 .lyrics-stage .lyric-credits { padding: 14px 12px 28px; font-size: var(--type-body); line-height: var(--line-body); }
 .lyrics-stage-now {
     grid-area: 2 / 1; position: relative; align-self: end; min-width: 0; display: grid; gap: 10px;
@@ -781,14 +786,21 @@ time { font-variant-numeric: tabular-nums; }
 .lyrics-stage-title .subtle { font-size: clamp(14px, 1.15vw, 17px); line-height: 1.3; }
 .lyrics-stage-title :is(h1, .subtle) { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .lyrics-stage-now .player-controls { justify-self: start; margin-inline-start: -8px; }
-.lyrics-stage-next {
-    grid-area: 2 / 2; position: relative; align-self: end; justify-self: start; min-width: 0; max-width: min(100%, 380px);
-    display: grid; grid-template-columns: 52px minmax(0, 1fr); column-gap: 13px; align-items: center;
-    margin-inline-start: 26px; padding: 8px var(--stage-gutter) clamp(18px, 3.4vh, 34px) 0;
+.lyrics-stage-next-strip {
+    grid-area: 2 / 2; position: relative; z-index: 1; align-self: end; min-width: 0;
+    display: flex; align-items: center; height: 78px; padding-inline: 26px var(--stage-gutter);
+    backdrop-filter: blur(14px);
+    background: linear-gradient(180deg, transparent, #0000001f);
 }
-.lyrics-stage[data-artwork="hidden"] .lyrics-stage-next { justify-self: end; margin-inline-start: 0; }
+.lyrics-stage-next {
+    position: relative; min-width: 0; max-width: min(100%, 380px);
+    display: grid; grid-template-columns: 52px minmax(0, 1fr); column-gap: 13px; align-items: center;
+    padding: 0;
+}
+.lyrics-stage[data-artwork="hidden"] .lyrics-stage-next-strip { justify-content: end; }
 button.lyrics-stage-next {
-    background: none; border: 0; border-radius: 10px; color: inherit; font: inherit; text-align: start;
+    background: transparent; border: 0; border-radius: 0;
+    color: inherit; font: inherit; text-align: start;
     cursor: pointer; transition: opacity .15s ease;
 }
 button.lyrics-stage-next:hover { opacity: .8; }

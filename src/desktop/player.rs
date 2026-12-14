@@ -9,7 +9,7 @@ use crate::{
     discord,
     engine::{Command, Connection, Engine, Event},
     lyrics::{Lyrics, LyricsError},
-    model::{EndGate, Playback, Repeat, Settings, StartPage, State, Track, WaveMode},
+    model::{EndGate, LoopMarkers, Playback, Repeat, Settings, StartPage, State, Track, WaveMode},
 };
 use std::{
     collections::{HashMap, HashSet, VecDeque},
@@ -237,7 +237,9 @@ pub(super) struct Player {
     pub(super) cover_tone: Option<(String, [u8; 3])>,
     tone_requested: Option<String>,
     pub(super) seek: Option<f64>,
-    deferred_lyric_seek: Option<u64>,
+    pending_seek: Option<(u64, u64)>,
+    pub(super) skip_from: Option<u64>,
+    last_auto_seek: Option<(u64, Instant)>,
     pub(super) artist_info: bool,
     /// The lyrics' settings window is open.
     pub(super) lyrics_options: bool,
@@ -319,7 +321,9 @@ impl Player {
             state: State::default(),
             synced: Instant::now(),
             seek: None,
-            deferred_lyric_seek: None,
+            pending_seek: None,
+            skip_from: None,
+            last_auto_seek: None,
             artist_info: false,
             lyrics_options: false,
             confirmation: None,
@@ -491,20 +495,9 @@ impl Player {
                 }
             }
             Event::Storefronts(Ok(stores)) => {
+                // A partial storefront response must not overwrite an explicit choice.
                 self.stores = stores;
                 self.stores_error = None;
-                if !self.settings.region.is_empty()
-                    && !self
-                        .stores
-                        .iter()
-                        .any(|store| store.id == self.settings.region)
-                {
-                    self.settings.region.clear();
-                    self.changed();
-                    if self.view == View::Browse {
-                        self.refresh();
-                    }
-                }
             }
             Event::Storefronts(Err(error)) => self.stores_error = Some(error),
             Event::Update(release) => {
@@ -521,24 +514,19 @@ impl Player {
                 }
                 self.state = state;
                 self.synced = Instant::now();
-                if matches!(self.state.status, Playback::Playing | Playback::Paused)
-                    && let Some(position) = self.deferred_lyric_seek.take()
+                if self.state.status != Playback::Buffering
+                    && let Some((track, position)) = self.pending_seek.take()
+                    && generation == track
+                    && matches!(self.state.status, Playback::Playing | Playback::Paused)
                 {
                     self.seek_to(position);
                 }
-                if self.end_gate.consume(generation, self.state.status) && self.radio.is_none() {
-                    if self.sleep == Some(SleepTimer::AfterSong) {
-                        self.sleep = None;
-                        self.notice(t("Таймер сна: музыка остановлена."));
-                    } else {
-                        self.next(true);
-                    }
-                    // `launch_at` fades the next song in; with none started the volume comes back.
-                    self.cancel_fade();
+                if self.state.status == Playback::Ended && self.radio.is_none() {
+                    self.finish_song(false);
                 }
             }
             Event::PlayFailed(generation, message) if generation == self.generation => {
-                self.deferred_lyric_seek = None;
+                self.pending_seek = None;
                 self.state.status = Playback::Error;
                 self.notice(message);
             }
@@ -580,9 +568,10 @@ impl Player {
             }
             Event::StationTracks(id, station, result) => self.station_tracks(id, &station, result),
             Event::Wave(id, mode, result) if id == self.generation && self.wave_pending => {
+                // Loopy can stop the core while waiting for the next track, leaving it idle.
+                // A user stop explicitly cancels the request instead.
                 self.wave_pending = false;
                 if self.settings.extensions.wave_mode != mode
-                    || self.state.status == Playback::Idle
                     || !self.settings.queue.upcoming.is_empty()
                 {
                     return;
@@ -600,6 +589,10 @@ impl Player {
                 if let Some((artist_id, request)) = self.artist_data_active.get(&provider)
                     && id == *request
                 {
+                    if info.is_none() && self.artist_data.contains_key(&provider) {
+                        // Failed refresh after a disk preview. Do not mask it with a negative cache entry.
+                        return;
+                    }
                     if self.artist_data_cache.len() >= 48 {
                         self.artist_data_cache.clear();
                     }
@@ -978,7 +971,11 @@ impl Player {
             self.station_flow = None;
         }
         self.pending_collection = None;
-        self.deferred_lyric_seek = None;
+        self.pending_seek = None;
+        self.skip_from = None;
+        self.last_auto_seek = None;
+        let position = self.markers_for(&track.id, track.duration)
+            .map_or(position, |marks| marks.playable_position(position));
         self.wave_pending = false;
         self.generation += 1;
         self.state = State {
@@ -1011,6 +1008,20 @@ impl Player {
             let over = Duration::from_secs(u64::from(self.settings.crossfade.min(crate::model::CROSSFADE_MAX)));
             self.send(Command::Fade { to: self.effective_volume(), over });
         }
+    }
+
+    pub(super) fn stop(&mut self) {
+        self.wave_pending = false;
+        self.station_flow = None;
+        self.pending_collection = None;
+        self.pending_seek = None;
+        self.seek = None;
+        self.skip_from = None;
+        self.last_auto_seek = None;
+        // An Ended event already on its way must not advance the queue after Stop.
+        self.end_gate.consume(self.generation, Playback::Ended);
+        self.send(Command::Stop(self.generation));
+        self.cancel_fade();
     }
 
     pub(super) fn toggle(&mut self) {
@@ -1119,10 +1130,11 @@ impl Player {
         if !self.playable() || self.radio.is_some() {
             return;
         }
+        let first = self.current_markers().map_or(0, |m| m.playable_position(0));
         if matches!(self.state.status, Playback::Playing | Playback::Paused)
-            && self.position() > RESTART_AFTER_MS
+            && self.position().saturating_sub(first) > RESTART_AFTER_MS
         {
-            self.seek_to(0);
+            self.seek_to(first);
         } else if let Some(track) = self.settings.queue.previous() {
             self.launch(track);
         }
@@ -1370,6 +1382,9 @@ impl Player {
     }
 
     pub(super) fn duration(&self) -> u64 {
+        if self.radio.is_some() {
+            return 0;
+        }
         if self.state.duration > 0 {
             self.state.duration
         } else {
@@ -1388,7 +1403,14 @@ impl Player {
             0
         };
         // The core's numbers are not trusted to leave room for the elapsed time.
-        self.state.position.saturating_add(elapsed).min(self.duration())
+        self.clamp_position(self.state.position.saturating_add(elapsed))
+    }
+
+    fn clamp_position(&self, ms: u64) -> u64 {
+        match self.duration() {
+            0 => ms,
+            duration => ms.min(duration),
+        }
     }
 
     pub(super) fn effective_volume(&self) -> f32 {
@@ -1403,18 +1425,26 @@ impl Player {
     /// can fade in. The core plays one song at a time, so the two do not overlap.
     pub(super) fn check_crossfade(&mut self) {
         let window = u64::from(self.settings.crossfade.min(crate::model::CROSSFADE_MAX)) * 1000;
-        if window == 0
-            || self.fade_out == Some(self.generation)
-            || self.radio.is_some()
-            || self.state.status != Playback::Playing
-            || self.settings.repeat == Repeat::One
-            // A song shorter than three crossfades would spend most of itself fading.
-            || self.duration() < window * 3
-        {
+        if self.state.status != Playback::Playing {
             return;
         }
-        let remaining = self.duration().saturating_sub(self.position());
-        if remaining > window {
+        if window == 0 || self.radio.is_some() || self.settings.repeat == Repeat::One {
+            self.cancel_fade();
+            return;
+        }
+        let duration = self.duration();
+        let marks = self.current_markers();
+        let remaining_at = |at| marks.map_or_else(
+            || duration.saturating_sub(at),
+            |m| m.remaining(at, duration),
+        );
+        let remaining = remaining_at(self.position());
+        // Short sections would spend most of their audible time fading.
+        if remaining > window || remaining_at(0) < window * 3 {
+            self.cancel_fade();
+            return;
+        }
+        if self.fade_out == Some(self.generation) {
             return;
         }
         self.fade_out = Some(self.generation);
@@ -1498,8 +1528,15 @@ impl Player {
     }
 
     pub(super) fn seek_to(&mut self, position: u64) {
+        if self.radio.is_some() { return; }
+        let position = self.clamp_position(position);
+        let position = self.current_markers().map_or(position, |m| m.playable_position(position));
+        if self.state.status == Playback::Buffering {
+            self.pending_seek = Some((self.generation, position));
+            return;
+        }
         self.cancel_fade();
-        let position = position.min(self.duration());
+        self.last_auto_seek = None;
         self.state.position = position;
         self.synced = Instant::now();
         self.send(Command::Seek {
@@ -1509,9 +1546,9 @@ impl Player {
     }
 
     pub(super) fn seek_from_lyrics(&mut self, position: u64) {
+        if self.radio.is_some() { return; }
         match self.state.status {
-            Playback::Playing | Playback::Paused => self.seek_to(position),
-            Playback::Buffering => self.deferred_lyric_seek = Some(position),
+            Playback::Playing | Playback::Paused | Playback::Buffering => self.seek_to(position),
             _ => {
                 if self.playable()
                     && let Some(track) = self.settings.queue.current.clone().filter(Track::playable)
@@ -1525,6 +1562,73 @@ impl Player {
                 }
             }
         }
+    }
+
+    pub(super) fn markers_enabled(&self) -> bool {
+        self.settings.extensions.loopy_loop && self.radio.is_none()
+            && self.together.service.role() != Some(crate::listen_together::Role::Guest)
+    }
+
+    fn markers_for(&self, id: &str, duration: u64) -> Option<&LoopMarkers> {
+        if !self.markers_enabled() { return None; }
+        self.settings.extensions.loopy_tracks.get(id).filter(|m| m.valid(duration))
+    }
+
+    pub(super) fn current_markers(&self) -> Option<&LoopMarkers> {
+        self.markers_for(&self.settings.queue.current.as_ref()?.id, self.duration())
+    }
+
+    /// Wake at the next boundary even when the core reports only every few hundred ms.
+    pub(super) fn marker_delay(&self) -> Duration {
+        let idle = Duration::from_millis(400);
+        if self.state.status != Playback::Playing { return idle; }
+        let Some(m) = self.current_markers() else { return idle };
+        let now = self.position();
+        let next = m.skips.iter().map(|s| s.0).chain(m.end).filter(|&p| p > now).min();
+        next.map_or(idle, |at| Duration::from_millis((at - now).clamp(10, 400)))
+    }
+
+    fn finish_song(&mut self, early: bool) -> bool {
+        let generation = self.generation;
+        if !self.end_gate.consume(generation, Playback::Ended) { return false; }
+        if self.sleep == Some(SleepTimer::AfterSong) {
+            self.sleep = None;
+            self.notice(t("Таймер сна: музыка остановлена."));
+        } else {
+            self.next(true);
+        }
+        if early && self.generation == generation {
+            self.send(Command::Stop(generation));
+            self.state.status = Playback::Ended;
+        }
+        self.cancel_fade();
+        true
+    }
+
+    pub(super) fn apply_markers(&mut self) -> bool {
+        if self.state.status != Playback::Playing || self.seek.is_some() || !self.playable() {
+            return false;
+        }
+        let Some(m) = self.current_markers() else { return false };
+        let current = self.position();
+        let mut target = m.playable_position(current);
+        if target >= m.end.unwrap_or(self.duration()) && (m.end.is_some() || target != current) {
+            if self.settings.repeat == Repeat::One && self.sleep != Some(SleepTimer::AfterSong) {
+                target = m.playable_position(0);
+            } else {
+                return self.finish_song(true);
+            }
+        }
+        // Ignore duplicate core reports, without suppressing a real short loop.
+        let guard_ms = m.end.map_or(250, |end| end.saturating_sub(target).min(250));
+        if target == current || self.last_auto_seek.is_some_and(|(to, at)| {
+            to == target && at.elapsed() < Duration::from_millis(guard_ms)
+        }) {
+            return false;
+        }
+        self.seek_to(target);
+        self.last_auto_seek = Some((target, Instant::now()));
+        true
     }
 
     pub(super) fn toggle_shuffle(&mut self) {
@@ -1561,6 +1665,120 @@ mod tests {
     }
 
     #[test]
+    fn incomplete_storefronts_keep_the_browse_region() {
+        let mut p = signed_in();
+        p.settings.region = "ru".into();
+        p.receive(Event::Storefronts(Ok(vec![])));
+        p.navigate(View::Browse);
+        assert!(matches!(p.page_query, Some(ViewQuery::Browse(region)) if region == "ru"));
+    }
+
+    #[test]
+    fn buffering_coalesces_seeks_and_does_not_transfer_them_to_a_new_song() {
+        let mut p = signed_in();
+        p.launch(song("1"));
+        let id = p.generation;
+        p.seek_from_lyrics(7_500);
+        p.seek_to(13_400);
+        assert_eq!(p.state.position, 0);
+        p.receive(Event::Playback(id, State { status: Playback::Paused, ..State::default() }));
+        assert_eq!(p.position(), 13_400);
+        p.launch(song("2"));
+        p.seek_to(8_000);
+        p.launch(song("3"));
+        p.receive(Event::Playback(id + 1, State { status: Playback::Playing, ..State::default() }));
+        assert_eq!(p.state.status, Playback::Buffering);
+        p.receive(Event::Playback(id + 2, State { status: Playback::Paused, ..State::default() }));
+        assert_eq!(p.position(), 0);
+    }
+
+    #[test]
+    fn loopy_wave_survives_the_internal_stop() {
+        let mut p = signed_in();
+        p.settings.extensions.wave_mode = WaveMode::Flow;
+        p.settings.extensions.loopy_tracks.insert("1".into(), LoopMarkers {
+            end: Some(15_000), ..Default::default()
+        });
+        p.play(Track { duration: 60_000, ..song("1") });
+        p.state.status = Playback::Playing;
+        p.seek_to(15_000);
+        assert!(p.apply_markers());
+        assert!(p.wave_pending);
+        let id = p.generation;
+        p.receive(Event::Playback(id, State::default()));
+        p.receive(Event::Wave(id, WaveMode::Flow, Ok(vec![song("2")])));
+        assert_eq!(p.settings.queue.current.unwrap().id, "2");
+    }
+
+    #[test]
+    fn loopy_manual_stop_prevents_late_wave_and_end_events() {
+        let mut p = signed_in();
+        p.settings.extensions.wave_mode = WaveMode::Flow;
+        p.play(song("1"));
+        let id = p.generation;
+        p.next(false);
+        assert!(p.wave_pending);
+        p.stop();
+        p.receive(Event::Wave(id, WaveMode::Flow, Ok(vec![song("2")])));
+        p.receive(Event::Playback(id, State { status: Playback::Ended, ..State::default() }));
+        assert_eq!(p.generation, id);
+        assert!(!p.wave_pending);
+    }
+
+    #[test]
+    fn loopy_fades_at_the_last_playable_section() {
+        let mut p = signed_in();
+        p.settings.crossfade = 4;
+        p.settings.extensions.loopy_tracks.insert("1".into(), LoopMarkers {
+            start: Some(1_000), end: Some(30_000), skips: vec![(20_000, 25_000), (25_000, 31_000)]
+        });
+        p.play(Track { duration: 60_000, ..song("1") });
+        p.state.status = Playback::Playing;
+        p.seek_to(17_000);
+        p.check_crossfade();
+        assert_eq!(p.fade_out, Some(p.generation));
+        p.settings.extensions.loopy_tracks.clear();
+        p.check_crossfade();
+        assert_eq!(p.fade_out, None);
+        p.settings.extensions.loopy_tracks.insert("1".into(), LoopMarkers {
+            start: Some(50_000), ..Default::default()
+        });
+        p.seek_to(58_000);
+        p.check_crossfade();
+        assert_eq!(p.fade_out, None);
+    }
+
+    #[test]
+    fn loopy_respects_repeat_and_persists_per_track() {
+        let mut p = signed_in();
+        let bounds = LoopMarkers { start: Some(2000), end: Some(15_000), skips: vec![(5000, 7500), (7500, 9000)] };
+        assert!(!bounds.valid(14_000));
+        assert!(!LoopMarkers { skips: vec![(0, 15_000)], ..bounds.clone() }.valid(20_000));
+        p.settings.extensions.loopy_tracks.insert("1".into(), bounds.clone());
+        p.settings = serde_json::from_slice(&serde_json::to_vec(&p.settings).unwrap()).unwrap();
+        p.play(Track { duration: 20_000, ..song("1") });
+        assert_eq!(p.state.position, 2000);
+        p.state.status = Playback::Playing;
+        p.seek_to(6000);
+        assert_eq!(p.state.position, 9000);
+        p.settings.repeat = Repeat::One;
+        p.seek_to(15_100);
+        assert!(p.apply_markers());
+        assert_eq!(p.state.position, 2000);
+        assert!(!p.apply_markers());
+        p.settings.repeat = Repeat::Off;
+        p.settings.queue.upcoming.push(song("2"));
+        p.seek_to(15_001);
+        assert!(p.apply_markers());
+        assert_eq!(p.settings.queue.current.as_ref().unwrap().id, "2");
+        assert_eq!(p.state.position, 0);
+        p.settings.extensions.loopy_loop = false;
+        p.play(Track { duration: 20_000, ..song("1") });
+        assert_eq!(p.state.position, 0);
+        assert_eq!(p.settings.extensions.loopy_tracks["1"], bounds);
+    }
+
+    #[test]
     fn artist_data_source_switch_uses_its_own_cache_and_ignores_late_results() {
         let mut player = signed_in();
         let artist = serde_json::from_value(serde_json::json!({
@@ -1590,6 +1808,10 @@ mod tests {
         player.settings.extensions.artist_listeners = ArtistListenersSource::BothSeparate;
         player.refresh_artist_data();
         assert_eq!(player.artist_data_active[&Provider::Spotify].1, spotify);
+        let stale = ArtistInfo { monthly_listeners: Some(150), upcoming: None, cache_lifetime: Duration::ZERO };
+        player.receive(Event::ArtistData(spotify, Provider::Spotify, Some(Arc::new(stale))));
+        player.receive(Event::ArtistData(spotify, Provider::Spotify, None));
+        assert_eq!(count(&player, Provider::Spotify), Some(150));
         player.receive(Event::ArtistData(spotify, Provider::Spotify, info(200)));
         assert_eq!(count(&player, Provider::Spotify), Some(200));
 

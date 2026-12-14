@@ -319,11 +319,9 @@ impl blitz_traits::net::NetProvider<blitz_dom::net::Resource> for Embedded {
             return;
         };
         let loaded = self.0.clone();
-        let url = request.url.to_string();
         handler.bytes(doc_id, bytes, Arc::new(move |_, result| {
             if let Ok(resource) = result {
-                // As the app's own provider does: one decoded copy per address.
-                loaded.lock().unwrap().push(super::super::resources::shared(&url, resource));
+                loaded.lock().unwrap().push(resource);
             }
         }));
     }
@@ -476,6 +474,11 @@ impl Headless {
             for action in SENT.take() {
                 match &action {
                     Action::Close => self.closed = true,
+                    Action::Center { container, target, .. } => {
+                        if let Some((id, from, to)) = center_target(&self.doc, container, target) {
+                            scroll_node(&mut self.doc, id, 0.0, to - from);
+                        }
+                    }
                     Action::Measure(id, sender) => {
                         if let Some(sender) = sender.lock().unwrap().take() {
                             let _ = sender.send(rect_by_id(&self.doc, id));
@@ -534,11 +537,19 @@ impl Headless {
     }
 
     pub(in crate::desktop) fn click(&mut self, x: f64, y: f64) {
+        self.mouse_click(x, y, MouseEventButton::Main);
+    }
+
+    pub(in crate::desktop) fn right_click(&mut self, x: f64, y: f64) {
+        self.mouse_click(x, y, MouseEventButton::Secondary);
+    }
+
+    fn mouse_click(&mut self, x: f64, y: f64, button: MouseEventButton) {
         let event = BlitzMouseButtonEvent {
             x: x as f32,
             y: y as f32,
-            button: MouseEventButton::Main,
-            buttons: MouseEventButtons::Primary,
+            button,
+            buttons: button.into(),
             mods: Modifiers::empty(),
         };
         self.doc.handle_ui_event(UiEvent::MouseMove(event.clone()));
@@ -565,6 +576,11 @@ impl Headless {
         if let Some(id) = self.doc.query_selector(selector).ok().flatten() {
             scroll_node(&mut self.doc, id, x, y);
         }
+        self.settle();
+    }
+
+    pub(in crate::desktop) fn wheel_at(&mut self, x: f64, y: f64) {
+        self.doc.vdom.in_scope(ScopeId::ROOT, || self.window.notifications.emit(WindowEvent::Wheel { x, y }));
         self.settle();
     }
 

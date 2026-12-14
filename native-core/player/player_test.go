@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"github.com/InkCitrus/apple-music-native-core/catalog"
+	"github.com/InkCitrus/apple-music-native-core/codec"
 	"sync"
 	"testing"
 	"time"
@@ -13,6 +14,73 @@ import (
 type blockedResolver struct {
 	started chan struct{}
 	once    sync.Once
+}
+
+type delayedOutput struct {
+	Output
+	closing chan struct{}
+	release chan struct{}
+}
+
+func (o *delayedOutput) Abort() {}
+func (o *delayedOutput) Close() float64 {
+	close(o.closing)
+	<-o.release
+	return 0
+}
+
+func TestDeviceSwitchDoesNotLockState(t *testing.T) {
+	opening, releaseOpen := make(chan struct{}), make(chan struct{})
+	out := &delayedOutput{closing: make(chan struct{}), release: make(chan struct{})}
+	p := New(Config{OpenOutput: func(codec.Format, float32) (Output, error) {
+		close(opening)
+		<-releaseOpen
+		return out, nil
+	}})
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	j := &job{ctx: ctx, cancel: cancel, done: make(chan struct{})}
+	p.job = j
+	go func() {
+		defer close(j.done)
+		p.finishJob(j, p.openOutput(j, codec.Format{}))
+	}()
+	<-opening
+	stopped := make(chan struct{})
+	go func() { p.Stop(); close(stopped) }()
+	select {
+	case <-ctx.Done():
+	case <-time.After(time.Second):
+		t.Error("device open blocked cancellation")
+		cancel()
+	}
+	close(releaseOpen)
+	<-out.closing
+	read := make(chan struct{})
+	go func() { p.State(); close(read) }()
+	select {
+	case <-read:
+	case <-time.After(time.Second):
+		t.Error("device close blocked state")
+	}
+	close(out.release)
+	<-stopped
+	if j.sink != nil || p.State().Status != "idle" {
+		t.Fatal("stale device")
+	}
+}
+
+func TestRapidSelectionKeepsLatest(t *testing.T) {
+	p := New(Config{Resolver: &blockedResolver{started: make(chan struct{})}})
+	defer p.Close()
+	for i := 1; i <= 250; i++ {
+		if err := p.Play(context.Background(), fmt.Sprint(i), 0, "hires"); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if s := p.State(); s.TrackID != "250" || s.Status != "buffering" {
+		t.Fatal(s)
+	}
 }
 
 func (r *blockedResolver) Resolve(ctx context.Context, id, q string) (catalog.Plan, error) {

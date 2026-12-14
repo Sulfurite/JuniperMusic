@@ -82,6 +82,8 @@ pub struct ArtistInfo {
 /// Ordered by what it says about the source: a format change outweighs an outage.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub enum FetchError {
+    /// An artist link could not be resolved. The listener service is independent.
+    Discovery,
     /// No answer: the network, an HTTP error status or the time limit.
     Unavailable,
     /// An answer that does not read as expected: the source changed its format.
@@ -121,6 +123,7 @@ impl Health {
 
     pub fn record(&mut self, outcome: Result<(), FetchError>, now: Instant, wall: SystemTime) {
         match outcome {
+            Err(FetchError::Discovery) => {}
             Ok(()) => {
                 self.failures = 0;
                 self.format_failures = 0;
@@ -158,15 +161,28 @@ fn record(provider: Provider, outcome: Result<(), FetchError>) {
     );
 }
 
-/// Asks `provider` about the artist, unless it rests or is off; `None` when there is nothing.
-pub async fn artist(provider: Provider, lookup: Lookup) -> Option<ArtistInfo> {
+/// Local data stays available even while the remote service is cooling down.
+pub async fn artist(provider: Provider, lookup: Lookup, preview: impl FnOnce(ArtistInfo)) -> Option<ArtistInfo> {
+    let spotify = if provider == Provider::Spotify {
+        let directory = crate::model::app_data().join("spotify-artists");
+        let page = spotify::SpotifyPage::open(&lookup.apple_id, &directory).await;
+        if let Some(info) = page.preview() {
+            if !info.cache_lifetime.is_zero() || !health(provider).ready(Instant::now()) {
+                return Some(info);
+            }
+            preview(info);
+        }
+        Some(page)
+    } else {
+        None
+    };
     if !health(provider).ready(Instant::now()) {
         return None;
     }
     let lookup = async {
-        match provider {
-            Provider::Yandex => yandex::YandexMusic.fetch(lookup).await,
-            Provider::Spotify => spotify::SpotifyPage.fetch(lookup).await,
+        match spotify {
+            None => yandex::YandexMusic.fetch(lookup).await,
+            Some(page) => page.fetch(lookup).await,
         }
     };
     let result = tokio::time::timeout(LOOKUP_TIMEOUT, lookup).await.unwrap_or(Err(FetchError::Unavailable));
@@ -180,6 +196,14 @@ pub async fn artist(provider: Provider, lookup: Lookup) -> Option<ArtistInfo> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn discovery_outages_do_not_block_spotify() {
+        let now = Instant::now();
+        let mut health = Health::default();
+        health.record(Err(FetchError::Discovery), now, SystemTime::now());
+        assert!(health.ready(now));
+    }
 
     #[test]
     fn a_failure_rests_the_source_longer_each_time() {

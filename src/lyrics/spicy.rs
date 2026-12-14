@@ -492,9 +492,9 @@ impl Group {
         let syllables: Vec<_> = self
             .syllables
             .into_iter()
-            .filter(|item| !item.text.is_empty())
+            .filter(|item| !item.text.trim().is_empty())
             .collect();
-        let mut text = String::new();
+        let mut text = if syllables.is_empty() { self.text.text } else { String::new() };
         let mut romanized = String::new();
         let full_romanization = !syllables.is_empty()
             && syllables.iter().all(|item| {
@@ -575,12 +575,20 @@ fn milliseconds(seconds: f64) -> Option<u64> {
 }
 
 fn synced_content(rows: impl IntoIterator<Item = (StaticLine, Option<Line>)>) -> LyricsContent {
-    let (plain, mut timed): (Vec<_>, Vec<_>) = rows.into_iter().unzip();
-    timed.retain(Option::is_some);
-    if timed.is_empty() {
+    let mut plain = Vec::new();
+    let mut timed = Vec::new();
+    let mut incomplete = false;
+    for (text, line) in rows {
+        if let Some(line) = line {
+            timed.push(line);
+        } else if !text.text.trim().is_empty() {
+            incomplete = true;
+        }
+        plain.push(text);
+    }
+    if incomplete || timed.is_empty() {
         LyricsContent::Static(plain)
     } else {
-        let mut timed: Vec<_> = timed.into_iter().flatten().collect();
         timed.sort_by_key(|line| line.time);
         LyricsContent::Timed(timed)
     }
@@ -673,6 +681,25 @@ pub(super) fn decode(bytes: &[u8]) -> Result<Lyrics, Error> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn partial_line_times_retain_all_text_but_ignore_blank_separators() {
+        let lyrics = decode(br#"{"Body":{"Type":"Line","source":"apple_music",
+            "Content":[{"Text":"a","StartTime":1},{"Text":"b"}]}}"#).unwrap();
+        let LyricsContent::Static(lines) = lyrics.content else { panic!("incomplete timing") };
+        assert_eq!(lines[1].text, "b");
+        let lyrics = decode(br#"{"Body":{"Type":"Line","source":"apple_music",
+            "Content":[{"Text":"a","StartTime":1},{"Text":" "}]}}"#).unwrap();
+        assert!(matches!(lyrics.content, LyricsContent::Timed(_)));
+    }
+
+    #[test]
+    fn partial_syllable_data_keeps_lead_text() {
+        let lyrics = decode(br#"{"Body":{"Type":"Syllable","source":"apple_music",
+            "Content":[{"Lead":{"Text":"chorus","StartTime":1}}]}}"#).unwrap();
+        let LyricsContent::Timed(lines) = lyrics.content else { panic!("timed lead") };
+        assert_eq!(lines[0].text, "chorus");
+    }
 
     #[test]
     fn community_syllables_keep_localizations_duet_and_multiple_vocals() {

@@ -180,13 +180,6 @@ impl Window {
         }
     }
 
-    /// Used by the Windows-only motion artwork player.
-    #[cfg_attr(not(windows), allow(dead_code))]
-    pub(in crate::desktop) fn redraw_notifier(&self) -> impl Fn() + Send + Sync + 'static + use<> {
-        let native = self.native.clone();
-        move || native.request_redraw()
-    }
-
     /// The Win32 window handle, for `system_media` (taskbar buttons and media session).
     #[cfg(windows)]
     pub(in crate::desktop) fn hwnd(&self) -> Option<isize> {

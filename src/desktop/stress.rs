@@ -573,6 +573,34 @@ mod whole_app {
         feed(doc, ui);
     }
 
+    #[test]
+    fn browse_region_needs_an_explicit_choice() {
+        let runtime = runtime();
+        let _runtime = runtime.enter();
+        let mut player = app_player();
+        player.settings.region = "ru".into();
+        player.stores = ["ph", "ru", "us"].into_iter().map(|id| crate::catalog::Storefront {
+            id: id.into(), name: id.to_uppercase(),
+        }).collect();
+        let (mut doc, ui) = open_with(player, 1280, 900);
+        go(&mut doc, ui, Route::View(View::Settings));
+        let click = |doc: &mut Headless, selector: &str| {
+            let rect = doc.rect(selector).unwrap_or_else(|| panic!("{selector} missing"));
+            doc.click(rect.x + rect.width / 2.0, rect.y + rect.height / 2.0);
+        };
+        click(&mut doc, ".settings-tab[data-section=\"account\"]");
+        let select = ".settings-detail .native-select";
+        click(&mut doc, select);
+        doc.key(Key::ArrowUp, Modifiers::empty());
+        assert_eq!(ui.player.peek().settings.region, "ru");
+        doc.key(Key::Escape, Modifiers::empty());
+        doc.key(Key::ArrowUp, Modifiers::empty());
+        assert_eq!(ui.player.peek().settings.region, "ru");
+        click(&mut doc, select);
+        click(&mut doc, ".dropdown-item:nth-child(2)");
+        assert_eq!(ui.player.peek().settings.region, "ph");
+    }
+
     /// Pictures leave memory with their page: going round pages full of covers three times,
     /// painting each, holds no more decoded pictures, and the painter keeps no more picture ids,
     /// than the page in front shows; one cover shown in many places is decoded once. (A 4.5 GB
@@ -731,6 +759,13 @@ mod whole_app {
         let _runtime = runtime.enter();
         let selectors = [".artist-highlights h2", ".release-date-badge", "h1", ".card-copy > span", ".nav-item", ".track-title"];
         let colors = |doc: &Headless| selectors.map(|selector| doc.color(selector));
+        // Other tests populate the shared release-date cache for song 1 while
+        // this pair of windows is being painted. Give the pair a private song.
+        let themed = |settings| {
+            let mut player = app_player_with(settings);
+            player.settings.queue.current.as_mut().unwrap().id = "875300001".into();
+            open_with(player, 1280, 800)
+        };
         let cases = [
             ((Theme::Dark, Palette::Default), (Theme::Light, Palette::Default)),
             ((Theme::Dark, Palette::NordDark), (Theme::Light, Palette::NordDark)),
@@ -738,7 +773,7 @@ mod whole_app {
         ];
         for route in [Route::Collection("artists"), Route::View(View::ForYou)] {
             for ((theme, palette), (to_theme, to_palette)) in cases {
-                let (mut doc, ui) = open(1280, 800);
+                let (mut doc, ui) = themed(Settings::default());
                 doc.update(|| ui.settings(|s| { s.appearance = theme; s.palette = palette; }));
                 go(&mut doc, ui, route);
                 doc.update(|| ui.settings(|s| { s.appearance = to_theme; s.palette = to_palette; }));
@@ -746,7 +781,7 @@ mod whole_app {
                 let mut settings = Settings::default();
                 settings.appearance = to_theme;
                 settings.palette = to_palette;
-                let (mut fresh, fresh_ui) = open_with(app_player_with(settings), 1280, 800);
+                let (mut fresh, fresh_ui) = themed(settings);
                 go(&mut fresh, fresh_ui, route);
                 assert_eq!(live, colors(&fresh), "{route:?}: {theme:?} {palette:?} -> {to_theme:?} {to_palette:?}");
                 // What is painted, too: text takes its colour from the node its glyphs name.
@@ -1566,6 +1601,11 @@ mod whole_app {
         include!("perf_tests.rs");
     }
 
+    /// A screenshot tour of the app for visual review (tour_tests.rs).
+    mod tour {
+        include!("tour_tests.rs");
+    }
+
 
     /// Settings → Extensions, the catalogue of extensions and themes (`marketplace.rs`): its
     /// tabs, search, sorting, buttons and settings dialog in the whole app, and the generator of
@@ -1989,6 +2029,51 @@ mod whole_app {
             doc.click(rect.x + rect.width / 2.0, rect.y + rect.height / 2.0);
         }
 
+        #[test]
+        fn loopy_progress_menu_edits_the_song_without_seeking() {
+            let runtime = runtime();
+            let _runtime = runtime.enter();
+            let (mut doc, ui) = open_with(playing(), 1100, 740);
+            let slider = doc.rect(".now-progress .native-slider").unwrap();
+            let context = |doc: &mut Headless, fraction: f64| {
+                doc.right_click(slider.x + slider.width * fraction, slider.y + 6.0);
+                assert!(doc.rect(".section-editor").is_some(), "no marker menu at {fraction}");
+            };
+            context(&mut doc, 0.1);
+            click(&mut doc, ".section-editor > button:first-of-type");
+            context(&mut doc, 0.9);
+            click(&mut doc, ".section-editor > button:nth-of-type(2)");
+            for fraction in [0.6, 0.5] {
+                context(&mut doc, fraction);
+                click(&mut doc, ".section-editor > button:nth-of-type(3)");
+                assert_eq!(doc.rect(".section-pending").is_some(), fraction == 0.6);
+            }
+            assert_eq!(doc.rects(".section-ticks i").len(), 3);
+            doc.update(|| {
+                let player = ui.player.peek();
+                let marks = player.current_markers().unwrap();
+                assert!(marks.start.unwrap().abs_diff(24500) < 500);
+                assert!(marks.end.unwrap().abs_diff(220500) < 500);
+                assert_eq!(marks.skips.len(), 1);
+                assert_eq!(player.state.position, 9200);
+            });
+            context(&mut doc, 0.4);
+            if std::env::var_os("JUNIPER_UPDATE_LOOP_PREVIEW").is_some() {
+                let window = doc.pixels();
+                let menu = doc.rect(".section-editor").unwrap();
+                save(&window, around(menu, 404, &window), "loopy-loop");
+            }
+            let start = doc.update(|| ui.player.peek().current_markers().unwrap().start.unwrap());
+            click(&mut doc, ".section-adjust > button");
+            click(&mut doc, ".section-deltas > button:nth-of-type(4)");
+            assert_eq!(doc.update(|| ui.player.peek().current_markers().unwrap().start), Some(start + 10));
+            click(&mut doc, ".section-adjust > button:last-child");
+            assert!(doc.update(|| ui.player.peek().current_markers().unwrap().start.is_none()));
+            context(&mut doc, 0.4);
+            click(&mut doc, ".section-editor > button:last-child");
+            assert!(doc.update(|| ui.player.peek().current_markers().is_none()));
+        }
+
         fn names(doc: &Headless) -> Vec<String> {
             doc.texts(".market-card .market-name")
         }
@@ -2006,7 +2091,7 @@ mod whole_app {
 
             let runtime = runtime();
             let _runtime = runtime.enter();
-            let (mut doc, ui) = open_catalogue(1100, 1800);
+            let (mut doc, ui) = open_catalogue(1100, 2400);
             click(&mut doc, ".market-card[data-key=\"artist-data\"] .market-open");
             let dropdown = ".market-options .native-select";
             let selected = ".market-options .native-select-value";
@@ -2030,7 +2115,7 @@ mod whole_app {
             let runtime = runtime();
             let _runtime = runtime.enter();
             let (mut doc, _ui) = open_catalogue(1280, 800);
-            assert_eq!(names(&doc).len(), 13, "{:?}", names(&doc));
+            assert_eq!(names(&doc).len(), 14, "{:?}", names(&doc));
             assert_eq!(doc.text(".market-tab[aria-selected=\"true\"]").as_deref(), Some("Расширения"));
 
             // Cards of a row share their height, and the preview is square and loaded.
@@ -2068,10 +2153,10 @@ mod whole_app {
             assert!(doc.rect(".market-empty").is_some());
             doc.key(Key::Backspace, Modifiers::empty());
             doc.key(Key::Backspace, Modifiers::empty());
-            assert_eq!(names(&doc).len(), 13);
+            assert_eq!(names(&doc).len(), 14);
 
             // Newest first by default, then by name.
-            assert_eq!(names(&doc)[0], "Слушать вместе");
+            assert_eq!(names(&doc)[0], "Loopy Loop");
             click(&mut doc, ".market-sort .native-select");
             click(&mut doc, ".dropdown-item:nth-child(2)");
             assert_eq!(doc.text(".market-sort .native-select-value").as_deref(), Some("По названию"));
@@ -2087,7 +2172,7 @@ mod whole_app {
             let runtime = runtime();
             let _runtime = runtime.enter();
             // Tall enough that every card is on screen to click.
-            let (mut doc, ui) = open_catalogue(1100, 1500);
+            let (mut doc, ui) = open_catalogue(1100, 2400);
             let sky = ".market-card[data-key=\"cosmic-sky\"]";
             assert_eq!(doc.text(&format!("{sky} .market-install")).as_deref(), Some("Установить"));
             click(&mut doc, &format!("{sky} .market-install"));

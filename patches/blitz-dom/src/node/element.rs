@@ -49,6 +49,9 @@ pub struct ElementData {
     ///   - The text editor for input/textarea elements
     pub special_data: SpecialElementData,
 
+    /// JuniperMusic: lifetime of the decoded image for the current img src.
+    pub(crate) image_source: Option<Arc<crate::net::ImageSlot>>,
+
     pub background_images: Vec<Option<BackgroundImageData>>,
 
     /// Parley text layout (elements with inline inner display mode only)
@@ -125,6 +128,7 @@ impl ElementData {
             inline_layout_data: None,
             list_item_data: None,
             special_data: SpecialElementData::None,
+            image_source: None,
             template_contents: None,
             background_images: Vec::new(),
         };
