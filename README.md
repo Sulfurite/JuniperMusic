@@ -12,18 +12,17 @@ Juniper Music is an independent native Apple Music desktop player for Windows 11
 
 ## Screenshots
 
+| Black Cosmic Sky (WGSL starfield) | Full-window Lyrics Stage (Lossless 48 kHz) |
+| --- | --- |
+| ![Black Cosmic Sky theme](docs/media/theme-cosmic-sky.png) | ![Full-window lyrics stage with Bloom highlighting](docs/media/lyrics-stage.png) |
+
 | Catppuccin Mocha — Album view | Nord Dark — Extensions & Themes |
 | --- | --- |
 | ![Catppuccin Mocha theme](docs/media/theme-catppuccin.png) | ![Nord Dark theme and Extensions catalogue](docs/media/theme-nord-extensions.png) |
 
-| Full-window Lyrics Stage (Lossless 48 kHz) | Browse — Liquid Glass |
+| Browse — Liquid Glass | Always-on-top Mini-Player (`Ctrl+Shift+M`) |
 | --- | --- |
-| ![Full-window lyrics stage with Bloom highlighting](docs/media/lyrics-stage.png) | ![Browse view with Liquid Glass](docs/media/browse-liquid-glass.png) |
-
-<p align="center">
-  <img src="docs/media/mini-player.png" alt="Always-on-top Mini-Player" width="520"><br>
-  <sub>Always-on-top Mini-Player (<code>Ctrl+Shift+M</code>)</sub>
-</p>
+| ![Browse view with Liquid Glass](docs/media/browse-liquid-glass.png) | ![Always-on-top Mini-Player](docs/media/mini-player.png) |
 
 ## Getting started
 
