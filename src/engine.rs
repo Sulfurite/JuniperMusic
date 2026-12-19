@@ -67,6 +67,7 @@ pub enum Event {
 
 pub enum Command {
     Connect(CorePaths, f32, bool),
+    RetryCatalog,
     Prewarm(bool),
     Stop(u64),
     Authenticate,
@@ -221,6 +222,7 @@ struct Actor {
     warming: Option<JoinHandle<()>>,
     core: Option<Core>,
     catalog: Option<Arc<Catalog>>,
+    opening_catalog: Option<JoinHandle<Result<Catalog, ApiError>>>,
     hello: Option<Hello>,
     active: Option<Active>,
     requested: Option<u64>,
@@ -280,6 +282,7 @@ impl Actor {
             warming: None,
             core: None,
             catalog: None,
+            opening_catalog: None,
             hello: None,
             active: None,
             requested: None,
@@ -314,19 +317,22 @@ impl Actor {
     async fn run(&mut self, mut inbox: mpsc::UnboundedReceiver<Command>) {
         let (resolved, mut ready) = mpsc::unbounded_channel();
         let (auth_result, mut auth_ready) = mpsc::unbounded_channel();
-        let mut poll = tokio::time::interval(Duration::from_millis(200));
-        poll.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
         let mut last_poll = Instant::now();
         let mut fade_tick = tokio::time::interval(FADE_STEP);
         fade_tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
         loop {
+            let busy = self.auth.is_some() || matches!(self.state.status, Playback::Playing | Playback::Buffering);
+            let interval = Duration::from_millis(if busy { 200 } else { 1000 });
             tokio::select! {
-                biased;
                 command = inbox.recv() => {
                     let Some(command) = command else { break };
                     self.command(command, &resolved, &auth_result).await;
                 }
                 Some(result) = auth_ready.recv() => self.finish_auth(result).await,
+                Some(result) = async { Some(self.opening_catalog.as_mut()?.await) } => {
+                    self.opening_catalog = None;
+                    self.catalog_opened(result.unwrap_or(Err(ApiError::Unavailable)));
+                }
                 Some(play) = ready.recv() => self.queue_play(play),
                 _ = tokio::time::sleep_until(self.next_start),
                     if self.queued_audio.is_some() && self.starting_audio.is_none() => {
@@ -347,12 +353,10 @@ impl Actor {
                     }
                 },
                 _ = fade_tick.tick(), if self.fade.is_some() => self.step_fade().await,
-                _ = poll.tick() => {
+                _ = tokio::time::sleep_until(last_poll + interval), if self.core.is_some() => {
                     if self.auth.is_some() { self.poll_auth().await; }
-                    if self.active.is_some() || last_poll.elapsed() >= Duration::from_secs(1) {
-                        self.poll().await;
-                        last_poll = Instant::now();
-                    }
+                    self.poll().await;
+                    last_poll = Instant::now();
                 }
             }
         }
@@ -367,6 +371,7 @@ impl Actor {
         // Every command is listed, so a new one has to be given a domain.
         match command {
             Command::Connect(..)
+            | Command::RetryCatalog
             | Command::Authenticate
             | Command::AuthCredentials { .. }
             | Command::AuthCode(_)
@@ -399,6 +404,11 @@ impl Actor {
     /// Connecting to Native Core and signing in.
     async fn auth_command(&mut self, command: Command, auth_result: &mpsc::UnboundedSender<Result<(), CoreError>>) {
         match command {
+            Command::RetryCatalog => {
+                if self.catalog.is_none() && self.auth.is_none() && self.opening_catalog.is_none() {
+                    self.open_catalog().await;
+                }
+            }
             Command::Connect(paths, volume, prewarm) => {
                 self.prewarm = prewarm;
                 self.report(Connection::Connecting(t("Проверяем Native Core…")));
@@ -904,13 +914,13 @@ impl Actor {
         if tokens.is_ok() {
             self.warm(None);
         }
-        let result = match tokens {
-            Ok(tokens) => match catalog::http_client() {
-                Ok(client) => Catalog::open(client, tokens).await,
-                Err(error) => Err(error),
-            },
-            Err(error) => Err(error),
-        };
+        // A slow storefront lookup must not block transport controls, polling or shutdown.
+        self.opening_catalog = Some(tokio::spawn(async move {
+            Catalog::open(catalog::http_client()?, tokens?).await
+        }));
+    }
+
+    fn catalog_opened(&mut self, result: Result<Catalog, ApiError>) {
         let (store, catalog_error) = match result {
             Ok(catalog) => {
                 let store = catalog.store.clone();
@@ -953,6 +963,7 @@ impl Actor {
             return;
         };
         self.cancel_page_loads();
+        abort(&mut self.opening_catalog);
         self.active = None;
         self.state = State::default();
         self.auth_stage = AuthStage::Idle;
@@ -1328,7 +1339,8 @@ impl Actor {
                 job.abort();
             }
         }
-        self.warming.take();
+        abort(&mut self.warming);
+        abort(&mut self.opening_catalog);
         self.cancel_page_loads();
         abort(&mut self.resolve);
         abort(&mut self.starting_audio);

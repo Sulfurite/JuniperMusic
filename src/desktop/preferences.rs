@@ -61,7 +61,7 @@ impl Category {
             Self::Playback => t("Громкость, качество потока и быстрый старт."),
             Self::Appearance => t("Цвета, акцент и плотность интерфейса."),
             Self::Lyrics => t("Синхронизация, размер и источники текстов."),
-            Self::Extensions => t("Каталог расширений и тем: установка, удаление и настройки."),
+            Self::Extensions => t("Выберите тему и настройте расширения плеера."),
             Self::Discord => t("Что вы слушаете — в вашем профиле Discord."),
             Self::Account => t("Apple Music, регион и версия."),
         }
@@ -1132,6 +1132,7 @@ fn AudioSettings() -> Element {
 }
 
 pub(super) fn begin_login(player: &mut Player) {
+    player.cancel_interruption();
     player.login.start();
     player.state = Default::default();
     player.send(Command::Authenticate);
@@ -1171,10 +1172,11 @@ fn Connections() -> Element {
                 label: player.connection_message().to_string(),
                 hint: (!account_region.is_empty()).then(|| tf("Регион аккаунта · {}", &[&account_region.to_uppercase()])),
                 if connecting { super::controls::Loading { label: "", inline: true } }
-                if embedded_auth {
+                if embedded_auth && matches!(player.connection, Connection::SignedOut { .. } | Connection::Ready { catalog_error: Some(crate::catalog::ApiError::Authorization | crate::catalog::ApiError::NoSession), .. }) {
                     button { class: "button primary", onclick: move |_| ui.update(begin_login), {t("Войти")} }
+                } else if embedded_auth {
+                    button { class: "button", onclick: move |_| ui.update(begin_login), {t("Сменить аккаунт")} }
                 }
-                button { class: "button", disabled: connecting, onclick: move |_| ui.update(Player::reconnect), {t("Переподключить")} }
             }
             SettingRow { label: t("Регион обзора"), hint: player.stores_error.map(|error| error.message().to_string()).or(Some(t("Чей каталог показывать в «Обзоре».").into())), dropdown: true,
                 Dropdown { label: t("Регион обзора"), value: player.settings.region.clone(), disabled: player.stores.is_empty(),
@@ -1293,15 +1295,22 @@ fn Disclosure(label: &'static str, hint: &'static str, open: bool, children: Ele
     }
 }
 
+pub(super) fn cancel_login(player: &mut Player) {
+    player.cancel_interruption();
+    player.send(Command::AuthCancel);
+    player.login = Default::default();
+}
+
 #[component]
 pub(super) fn SignIn() -> Element {
     let ui = use_context::<Ui>();
+    let _ = ui.structure.read();
     let player = ui.player.peek();
     let stage = player.login.stage;
     let error = player.login.error;
     rsx! {
         Modal { title: t("Вход в Apple Music"),
-            dismiss: move |_| ui.update(|p| { p.send(Command::AuthCancel); p.login = Default::default(); }),
+            dismiss: move |_| ui.update(cancel_login),
             if let Some(error) = error {
                 p { class: "subtle", role: "alert", "{error}" }
                 button { class: "button primary", onclick: move |_| ui.update(begin_login), {t("Попробовать ещё раз")} }
@@ -1324,6 +1333,7 @@ pub(super) fn SignIn() -> Element {
 
 #[component]
 fn NativeAppleCredentials() -> Element {
+    use_effect(|| super::shell::focus("apple-account"));
     let ui = use_context::<Ui>();
     let mut account = use_signal(|| Zeroizing::new(String::new()));
     let mut prompting = use_signal(|| false);
@@ -1361,7 +1371,7 @@ fn NativeAppleCredentials() -> Element {
     rsx! {
         div { class: "login-form",
             label { {t("Почта или телефон")},
-                input { r#type: "text", name: "account", maxlength: "256", autocomplete: "off",
+                input { id: "apple-account", r#type: "text", name: "account", maxlength: "256", autocomplete: "off",
                     oninput: move |event| account.set(Zeroizing::new(event.value())),
                     onkeydown: move |event| if event.key() == Key::Enter && activation_key(&event) { submit(); },
                 }
@@ -1377,6 +1387,7 @@ fn NativeAppleCredentials() -> Element {
 
 #[component]
 fn NativeAppleCode() -> Element {
+    use_effect(|| super::shell::focus("apple-code"));
     let ui = use_context::<Ui>();
     let mut code = use_signal(|| Zeroizing::new(String::new()));
     let submit = move || {
@@ -1395,7 +1406,7 @@ fn NativeAppleCode() -> Element {
     rsx! {
         div { class: "login-form",
             label { {t("Шестизначный код с доверенного устройства")},
-                input { r#type: "text", name: "code", inputmode: "numeric", autocomplete: "off", maxlength: "6",
+                input { id: "apple-code", r#type: "text", name: "code", inputmode: "numeric", autocomplete: "off", maxlength: "6",
                     oninput: move |event| code.set(Zeroizing::new(event.value())),
                     onkeydown: move |event| if event.key() == Key::Enter && activation_key(&event) { submit(); },
                 }

@@ -41,8 +41,9 @@ To install a package, put its folder in the plugins folder:
 %LOCALAPPDATA%\JuniperMusic\plugins\<any-folder-name>\plugin.json
 ```
 
-You can open the folder from **Настройки → Расширения → Открыть папку**. **Обновить** rescans it
-without restarting. Juniper loads every subfolder that contains a `plugin.json`, in name order,
+You can open the folder from **Настройки → Расширения и темы → Открыть папку расширений**.
+Reopening the catalogue rescans the manifest and referenced files in the background. Disabling
+an extension keeps its files and settings. Juniper loads subfolders containing a `plugin.json`, in name order,
 and skips folders whose names start with a dot.
 
 While you develop, point Juniper at your working folder instead:
@@ -74,6 +75,8 @@ refused. Other files, such as your sources or a README, are ignored.
 
 Size limits: `plugin.json` 64 KB, each stylesheet 256 KB (after comments are removed),
 `preview.png` 512 KB, the `main` module 4 MB.
+For live reloads, Juniper reuses identical versions and keeps at most 512 distinct external
+package revisions with a total payload of 128 MiB per process. Restart to clear old revisions.
 
 ## The manifest
 

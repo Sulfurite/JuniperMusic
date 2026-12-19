@@ -1534,13 +1534,31 @@ fn run_shortcut(ui: Ui, key: Key, modifiers: Modifiers) -> bool {
         capture_hotkey(ui, action, &key, modifiers);
         return true;
     }
-    if key == Key::Escape && ui.player.peek().lyrics_options {
-        ui.update(|p| p.lyrics_options = false);
-        return true;
-    }
     if key == Key::Escape && ui.menu.peek().is_some() {
         close_menu(ui);
         return true;
+    }
+    // The native shell consumes Escape outside text fields before it reaches the DOM.
+    if key == Key::Escape {
+        if ui.player.peek().login.visible {
+            ui.update(super::preferences::cancel_login);
+            return true;
+        }
+        if super::marketplace::dismiss() || super::release_date::dismiss() {
+            return true;
+        }
+        if ui.player.peek().artist_info {
+            ui.update(|p| p.artist_info = false);
+            return true;
+        }
+        if ui.player.peek().confirmation.is_some() {
+            ui.update(|p| p.confirmation = None);
+            return true;
+        }
+        if ui.player.peek().lyrics_options {
+            ui.update(|p| p.lyrics_options = false);
+            return true;
+        }
     }
     if key == Key::Escape && search::is_open(ui) {
         search::close(ui);

@@ -507,6 +507,34 @@ mod whole_app {
         (doc, ui)
     }
 
+    #[test]
+    fn signed_out_login_follows_core_stages_and_recovers_without_reusing_credentials() {
+        use crate::core::{AuthStage, CoreError};
+        use crate::desktop::{preferences, system_media};
+        let runtime = runtime();
+        let _runtime = runtime.enter();
+        let mut p = app_player();
+        let signed_out = Connection::SignedOut { embedded_auth: true };
+        p.receive(Event::Connection(signed_out.clone()));
+        let (mut doc, ui) = open_with(p, 700, 500);
+        let signin = doc.rect(".welcome button").unwrap();
+        assert!(signin.y + signin.height <= 500.0);
+        doc.update(|| ui.transport(|p| system_media::apply(p, system_media::MediaCommand::Reopened)));
+        assert!(doc.text(".toast").unwrap().contains("Juniper Music"));
+        doc.update(|| ui.update(preferences::begin_login));
+        doc.update(|| ui.update(|p| p.receive(Event::AuthStage(AuthStage::Credentials))));
+        assert_eq!(doc.focused().as_deref(), Some("apple-account"));
+        doc.update(|| ui.update(|p| p.receive(Event::AuthStage(AuthStage::Code))));
+        assert_eq!(doc.focused().as_deref(), Some("apple-code"));
+        doc.update(|| ui.update(|p| p.receive(Event::Connection(Connection::Fault(CoreError::Pipe)))));
+        assert!(doc.rect("#apple-code").is_none());
+        doc.update(|| ui.update(|p| p.receive(Event::Connection(signed_out))));
+        doc.update(|| ui.update(|p| p.receive(Event::AuthStage(AuthStage::Credentials))));
+        assert_eq!(doc.focused().as_deref(), Some("apple-account"));
+        doc.key(Key::Escape, Modifiers::empty());
+        assert!(!ui.player.peek().login.visible);
+    }
+
     /// Answers the page the player asked the (absent) core for.
     fn feed(doc: &mut Headless, ui: Ui) {
         doc.update(|| {
@@ -2174,12 +2202,12 @@ mod whole_app {
             // Tall enough that every card is on screen to click.
             let (mut doc, ui) = open_catalogue(1100, 2400);
             let sky = ".market-card[data-key=\"cosmic-sky\"]";
-            assert_eq!(doc.text(&format!("{sky} .market-install")).as_deref(), Some("Установить"));
+            assert_eq!(doc.text(&format!("{sky} .market-install")).as_deref(), Some("Включить"));
             click(&mut doc, &format!("{sky} .market-install"));
             assert!(doc.update(|| ui.player.peek().settings.extensions.cosmic_sky));
             assert!(doc.rect(".market-detail").is_none(), "the button does not open the card");
             assert!(doc.rect(&format!("{sky}[data-installed=\"true\"]")).is_some());
-            assert_eq!(doc.text(&format!("{sky} .market-installed")).as_deref(), Some("✓ Установлено"));
+            assert_eq!(doc.text(&format!("{sky} .market-installed")).as_deref(), Some("✓ Включено"));
             click(&mut doc, &format!("{sky} .market-remove"));
             assert!(!doc.update(|| ui.player.peek().settings.extensions.cosmic_sky));
 

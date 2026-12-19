@@ -221,22 +221,26 @@ async fn wikidata_artist(client: &Client, apple_id: &str) -> Option<String> {
     let query = format!(
         r#"SELECT DISTINCT ?spotify WHERE {{ ?artist wdt:P2850 "{apple_id}" ; wdt:P1902 ?spotify . }} LIMIT 2"#
     );
-    // Keep room for the public page request inside LOOKUP_TIMEOUT. A transient gateway
-    // error must not leave MusicBrainz as the only option during an outage.
+    // Let a cold TLS connection finish. Two identical short deadlines can fail twice
+    // on a slow link; bound both attempts together so there is time for Spotify.
+    let deadline = Instant::now() + Duration::from_secs(8);
     for attempt in 0..2 {
+        let remaining = deadline.saturating_duration_since(Instant::now());
+        if remaining < Duration::from_millis(500) { break; }
         let response = client.get("https://query.wikidata.org/sparql")
             .header(reqwest::header::USER_AGENT, USER_AGENT)
+            .header(reqwest::header::ACCEPT, "application/sparql-results+json")
             .query(&[("query", query.as_str()), ("format", "json")])
-            .timeout(Duration::from_secs(3))
+            .timeout(remaining)
             .send().await;
         let transient = match &response {
-            Err(error) => error.is_timeout() || error.is_connect(),
+            Err(error) => error.is_connect() && !error.is_timeout(),
             Ok(r) => matches!(r.status(), StatusCode::BAD_GATEWAY | StatusCode::GATEWAY_TIMEOUT)
                 && !r.headers().contains_key(reqwest::header::RETRY_AFTER),
         };
         if attempt == 0 && transient {
             #[cfg(test)]
-            eprintln!("Retrying transient Wikidata request");
+            eprintln!("Transient Wikidata response: {:?}", response.as_ref().map(|r| r.status()).map_err(|e| e.is_timeout()));
             tokio::time::sleep(Duration::from_millis(150)).await;
             continue;
         }
@@ -257,13 +261,40 @@ fn wikidata_id(bytes: &[u8]) -> Option<String> {
 }
 
 async fn find_artist(client: &Client, lookup: &Lookup) -> Result<Option<CachedArtist>, FetchError> {
-    if let Some(id) = wikidata_artist(client, &lookup.apple_id).await {
+    // Let the exact-ID lookup run alone on fast connections. When it stalls, give
+    // MusicBrainz the rest of the same 12 s budget rather than starting it at the end.
+    let exact = wikidata_artist(client, &lookup.apple_id);
+    tokio::pin!(exact);
+    let fallback = find_by_name(client, lookup);
+    tokio::pin!(fallback);
+    let mut fallback_result = None;
+    let id = tokio::select! {
+        id = &mut exact => id,
+        _ = tokio::time::sleep(Duration::from_secs(3)) => {
+            tokio::select! {
+                id = &mut exact => id,
+                result = &mut fallback => {
+                    // A matching name is never preferred over an exact catalog link.
+                    fallback_result = Some(result);
+                    exact.await
+                }
+            }
+        }
+    };
+    if let Some(id) = id {
         match fetch_profile(client, &id).await {
             Ok(profile) => return Ok(Some(CachedArtist::new(&id, profile.stats.monthly_listeners))),
             Err(ProfileError::Failed(error)) => return Err(error),
             Err(ProfileError::Missing) => {}
         }
     }
+    match fallback_result {
+        Some(result) => result,
+        None => fallback.await,
+    }
+}
+
+async fn find_by_name(client: &Client, lookup: &Lookup) -> Result<Option<CachedArtist>, FetchError> {
     let expected = artist_key(&lookup.name);
     if expected.is_empty() {
         return Ok(None);

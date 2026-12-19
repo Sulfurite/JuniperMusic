@@ -1050,25 +1050,41 @@ impl BaseDocument {
 
     pub fn focus_next_node(&mut self) -> Option<usize> {
         let focussed_node_id = self.get_focussed_node_id()?;
+        if let Some(root) = self.focused_modal() {
+            let mut stops = TreeTraverser::new_with_root(self, root)
+                .filter(|&id| self.is_tab_stop(&self.nodes[id]));
+            let first = stops.clone().next()?;
+            let id = stops.find(|&id| id == focussed_node_id).and_then(|_| stops.next()).unwrap_or(first);
+            self.set_focus_to(id);
+            return Some(id);
+        }
         let id = self.next_node(&self.nodes[focussed_node_id], |node| self.is_tab_stop(node))?;
         self.set_focus_to(id);
         Some(id)
     }
 
+    /// Once the dialog takes focus, Tab in either direction stays inside the nearest modal.
+    fn focused_modal(&self) -> Option<usize> {
+        let current = self.focus_node_id?;
+        let modal = markup5ever::LocalName::from("aria-modal");
+        std::iter::once(current).chain(crate::traversal::AncestorTraverser::new(self, current))
+            .find(|&id| self.nodes[id].attr(modal.clone()) == Some("true"))
+    }
+
     /// Moves focus to the previous tab stop in tree order, wrapping at the start (Shift+Tab;
     /// added by JuniperMusic).
     pub fn focus_previous_node(&mut self) -> Option<usize> {
-        let mut stops = Vec::new();
-        self.visit(|id, node| {
-            if self.is_tab_stop(node) {
-                stops.push(id);
+        let root = self.focused_modal().unwrap_or(0);
+        let mut previous = None;
+        for id in TreeTraverser::new_with_root(self, root) {
+            if self.focus_node_id == Some(id) && previous.is_some() {
+                break;
             }
-        });
-        let current = self.focus_node_id.and_then(|id| stops.iter().position(|stop| *stop == id));
-        let id = match current {
-            Some(0) | None => *stops.last()?,
-            Some(index) => stops[index - 1],
-        };
+            if self.is_tab_stop(&self.nodes[id]) {
+                previous = Some(id);
+            }
+        }
+        let id = previous?;
         self.set_focus_to(id);
         Some(id)
     }

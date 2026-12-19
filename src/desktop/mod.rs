@@ -219,7 +219,6 @@ fn App() -> Element {
         // A package's thread wakes the loop below when it has answered.
         player.plugins.set_waker(Arc::new(move || plugin_wake.notify_one()));
         player.together.service.set_waker(Arc::new(move || together_wake.notify_one()));
-        player.plugins.load_installed();
         if player.engine.is_some() {
             player.reconnect();
             player.refresh_cover_tone();
@@ -283,6 +282,7 @@ fn App() -> Element {
                     player.receive(event);
                     queue |= previous != (player.generation, player.logged_playback);
                 }
+                player.retry_when_due();
                 let plugins = plugins::Host::sync(&mut player);
                 structural |= plugins.structural;
                 playback |= plugins.playback;
@@ -755,12 +755,18 @@ fn Confirm() -> Element {
 
 #[component]
 fn Modal(title: String, dismiss: EventHandler<MouseEvent>, children: Element) -> Element {
+    let ui = use_context::<Ui>();
+    use_effect(|| shell::take_focus("juniper-dialog"));
+    use_drop(shell::return_focus);
     rsx! {
         div { class: "modal-shade", onclick: move |event| dismiss.call(event),
             section {
-                class: "modal", role: "dialog", "aria-modal": "true", "aria-label": "{title}",
+                id: "juniper-dialog", tabindex: "-1", class: "modal", role: "dialog", "aria-modal": "true", "aria-label": "{title}",
                 onclick: move |event| event.stop_propagation(),
-                onkeydown: move |event| event.stop_propagation(),
+                onkeydown: move |event| {
+                    event.stop_propagation();
+                    if event.key() == Key::Escape { controls::native_shortcut(ui, Key::Escape, event.modifiers()); }
+                },
                 div { class: "modal-title",
                     h2 { "{title}" }
                     IconButton { icon: "close", label: t("Закрыть"), action: dismiss }

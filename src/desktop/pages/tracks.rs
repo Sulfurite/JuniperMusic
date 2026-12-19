@@ -119,12 +119,7 @@ pub(super) fn compare_added(left: Option<i64>, right: Option<i64>, descending: b
 
 pub(super) fn date_added(timestamp: i64) -> Option<String> {
     let date = time::OffsetDateTime::from_unix_timestamp(timestamp).ok()?;
-    Some(format!(
-        "{:02}.{:02}.{}",
-        date.day(),
-        u8::from(date.month()),
-        date.year()
-    ))
+    Some(crate::i18n::short_date(date.day(), u8::from(date.month()), date.year()))
 }
 
 #[component]

@@ -194,7 +194,7 @@ impl Tab {
         match self {
             Self::Extensions => t("Расширения"),
             Self::Themes => t("Темы"),
-            Self::Installed => t("Установленное"),
+            Self::Installed => t("Активные"),
         }
     }
 
@@ -229,7 +229,7 @@ impl Sort {
         match self {
             Self::Updated => t("По дате обновления"),
             Self::Name => t("По названию"),
-            Self::Installed => t("Сначала установленные"),
+            Self::Installed => t("Сначала активные"),
         }
     }
 }
@@ -262,6 +262,14 @@ pub(super) static TAB: GlobalSignal<Tab> = Signal::global(|| Tab::Extensions);
 /// The item whose settings are open, shown by [`Detail`] at the root of the window.
 static OPEN: GlobalSignal<Option<Item>> = Signal::global(|| None);
 
+pub(super) fn dismiss() -> bool {
+    if OPEN.peek().is_none() {
+        return false;
+    }
+    *OPEN.write() = None;
+    true
+}
+
 #[component]
 pub(super) fn Marketplace() -> Element {
     let ui = use_context::<Ui>();
@@ -279,11 +287,11 @@ pub(super) fn Marketplace() -> Element {
     let heading = match tab {
         Tab::Extensions => t("Все расширения"),
         Tab::Themes => t("Все темы"),
-        Tab::Installed => t("Установлено сейчас"),
+        Tab::Installed => t("Сейчас включены"),
     };
     let placeholder = match tab {
         Tab::Themes => t("Искать темы…"),
-        Tab::Installed => t("Искать установленное…"),
+        Tab::Installed => t("Искать среди активных…"),
         Tab::Extensions => t("Искать расширения…"),
     };
     rsx! {
@@ -319,8 +327,10 @@ pub(super) fn Marketplace() -> Element {
                     }
                 }
             }
-            super::plugins::ui::Installed {}
-            h3 { class: "market-heading", "{heading}", span { class: "market-count", "{items.len()}" } }
+            div { class: "market-summary",
+                h3 { class: "market-heading", "{heading}", span { class: "market-count", "{items.len()}" } }
+                super::plugins::ui::Installed {}
+            }
             if items.is_empty() {
                 p { class: "market-empty",
                     if filter.is_empty() { {t("Здесь пока ничего нет.")} } else { {t("Ничего не нашлось. Попробуйте другое слово.")} }
@@ -336,27 +346,32 @@ pub(super) fn Marketplace() -> Element {
     }
 }
 
-/// "Установить", or "✓ Установлено" with "Удалить".
+/// Packages already exist on disk. Disabling one never deletes its data.
 #[component]
-fn InstallState(item: Item, installed: bool) -> Element {
+fn InstallState(item: Item, installed: bool, #[props(default)] detail: bool) -> Element {
     let ui = use_context::<Ui>();
     let name = item.info().name;
+    let review = !detail && (item.third_party() || item.0.wasm.is_some()) && !item.0.manifest.permissions.is_empty();
     let set = move |event: MouseEvent, on: bool| {
         event.stop_propagation();
         ui.update(|player| item.set(player, on));
     };
     rsx! {
         if installed {
-            span { class: "market-installed", {t("✓ Установлено")} }
+            span { class: "market-installed", {t("✓ Включено")} }
             if item.removable() {
-                button { class: "button market-remove", "aria-label": tf("Удалить {}", &[&name]),
-                    onclick: move |event| set(event, false), {t("Удалить")}
+                button { class: "button market-remove", "aria-label": tf("Отключить: {}", &[&name]),
+                    onclick: move |event| set(event, false), {t("Отключить")}
                 }
             }
+        } else if review {
+            button { class: "button primary market-install", "aria-label": tf("{}: подробнее", &[&name]),
+                onclick: move |_| *OPEN.write() = Some(item), {t("Подробнее")}
+            }
         } else {
-            button { class: "button primary market-install", "aria-label": tf("Установить {}", &[&name]),
+            button { class: "button primary market-install", "aria-label": if item.is_theme() { tf("Применить: {}", &[&name]) } else { tf("Включить: {}", &[&name]) },
                 onclick: move |event| set(event, true),
-                if item.is_theme() { {t("Применить")} } else { {t("Установить")} }
+                if item.is_theme() { {t("Применить")} } else { {t("Включить")} }
             }
         }
     }
@@ -391,6 +406,14 @@ fn Card(item: Item, installed: bool) -> Element {
 /// The settings of the open item.
 #[component]
 pub(super) fn Detail() -> Element {
+    let mut focused = use_hook(|| CopyValue::new(false));
+    use_effect(move || {
+        let open = OPEN().is_some();
+        if open != *focused.peek() {
+            if open { super::shell::take_focus("market-dialog"); } else { super::shell::return_focus(); }
+            focused.set(open);
+        }
+    });
     let Some(item) = OPEN() else {
         return rsx! {};
     };
@@ -406,7 +429,7 @@ pub(super) fn Detail() -> Element {
     rsx! {
         // `Modal`, with a class of its own: the page shows through Liquid Glass less here.
         div { class: "modal-shade", onclick: move |_| *OPEN.write() = None,
-          section { class: "modal market-modal", role: "dialog", "aria-modal": "true", "aria-label": info.name,
+          section { id: "market-dialog", tabindex: "-1", class: "modal market-modal", role: "dialog", "aria-modal": "true", "aria-label": info.name,
             onclick: move |event| event.stop_propagation(),
             onkeydown: move |event| {
                 event.stop_propagation();
@@ -430,7 +453,7 @@ pub(super) fn Detail() -> Element {
                             for tag in info.tags.iter().copied() { span { key: "{tag}", class: "market-tag", "{tag}" } }
                         }
                         p { class: "market-detail-description", "{info.description}" }
-                        div { class: "market-footer", InstallState { item, installed } }
+                        div { class: "market-footer", InstallState { item, installed, detail: true } }
                         if let Some(source) = info.source {
                             a { class: "market-source", href: source, target: "_blank", rel: "noreferrer",
                                 {t("Исходный проект")}

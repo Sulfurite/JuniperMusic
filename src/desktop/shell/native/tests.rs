@@ -694,6 +694,28 @@ fn focused_button_responds_to_enter_and_space() {
 }
 
 #[test]
+fn tab_wraps_inside_a_modal_in_both_directions() {
+    fn fixture() -> Element {
+        rsx! {
+            button { "Behind" }
+            section { "aria-modal": "true", role: "dialog", id: "dialog", tabindex: "-1",
+                button { id: "first", "First" }
+                button { id: "last", "Last" }
+            }
+            button { "Also behind" }
+        }
+    }
+    let mut doc = DioxusDocument::new(VirtualDom::new(fixture), DocumentConfig::default());
+    doc.initial_build();
+    doc.resolve(0.0);
+    let [dialog, first, last] = ["dialog", "first", "last"].map(|id| doc.get_element_by_id(id).unwrap());
+    doc.set_focus_to(dialog);
+    assert_eq!(doc.focus_next_node(), Some(first));
+    assert_eq!(doc.focus_previous_node(), Some(last));
+    assert_eq!(doc.focus_next_node(), Some(first));
+}
+
+#[test]
 fn keyboard_reaches_list_options_both_ways_and_skips_hidden_ones() {
     use blitz_dom::Document;
     use blitz_traits::events::{BlitzKeyEvent, KeyState, UiEvent};

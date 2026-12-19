@@ -64,10 +64,9 @@ impl Player {
             self.notice(radio::UNSUPPORTED);
             return;
         }
-        if !station.playable() {
-            self.notice(radio::INVALID);
-            return;
-        }
+        self.cancel_interruption();
+        self.station_flow = None;
+        self.pending_seek = None;
         self.pending_collection = None;
         self.wave_pending = false;
         self.generation += 1;

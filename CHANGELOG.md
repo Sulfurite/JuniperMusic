@@ -7,6 +7,8 @@ All notable changes to Juniper Music are listed here. The format follows
 
 ## [Unreleased]
 
+## [0.2.0] - 2026-12-20
+
 ### Added
 - A settings file that does not parse is kept as `settings.corrupt-<time>.json` instead of
   being overwritten by defaults, and the window says so once.
@@ -31,6 +33,12 @@ All notable changes to Juniper Music are listed here. The format follows
   (`aria-label`, `role`, slider values, pressed, selected, expanded, disabled).
 
 ### Changed
+- Home has a dedicated sign-in screen. Search uses Ctrl+Tab to switch sources; Tab and
+  Shift+Tab move through controls. Extension cards distinguish enabling from deleting files.
+- Native Core and the catalog recover automatically from temporary connection failures.
+  An interrupted song resumes after a short outage; paused tracks stay paused.
+- External package rescans run off the UI thread, notice changes in nested assets and reuse
+  unchanged versions. Active playback no longer copies the entire extension settings map.
 - Settings carry a `schema_version`; every migration of older files is in one place.
 - A settings file from a newer version of Juniper is left untouched for the session.
 - The plugin developer guide and the packaging script are part of the repository again.
@@ -38,10 +46,14 @@ All notable changes to Juniper Music are listed here. The format follows
   answers stop reading as expected three times in a row is off until restart.
 
 ### Fixed
+- Opening Juniper twice during startup now queues activation until the window is ready.
+- Listen Together protects the guest's own Up Next during autosave and on exit.
+- Escape dismisses extension details, sign-in and confirmation dialogs. Tab stays in the dialog.
+- Ctrl+Enter on a radio result no longer interrupts playback. Plugin Play/Pause commands
+  handle buffering consistently with the Windows media controls.
 - Tab reaches every control with a `tabindex` (the seek and volume sliders, list rows) and
   passes over hidden ones; Shift+Tab goes back; Enter and Space activate focused options,
   menu items and tabs as they do buttons.
-
 - Video covers and the moving starfield stop when Windows' "Animation effects" are off, as
   the rest of the interface already did; before, only the Animations switch stopped them.
 - A page scrolled to its end keeps its bottom padding: the names under the last home shelf
@@ -63,5 +75,6 @@ Apple Music playback through Native Core, the library, search, artist pages, syn
 full-window lyrics stage, radio, themes, Liquid Glass, the plugin API with its catalogue,
 Listen Together, Discord Rich Presence, and the Russian and English interface.
 
-[Unreleased]: https://github.com/Sulfurite/JuniperMusic/compare/7af6a00...HEAD
+[Unreleased]: https://github.com/Sulfurite/JuniperMusic/compare/v0.2.0...HEAD
+[0.2.0]: https://github.com/Sulfurite/JuniperMusic/compare/7af6a00...v0.2.0
 [0.1.0]: https://github.com/Sulfurite/JuniperMusic/tree/7af6a00

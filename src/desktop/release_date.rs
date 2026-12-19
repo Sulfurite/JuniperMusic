@@ -42,6 +42,12 @@ const REFRESH_ICON: &str = "M12 4V1L8 5l4 4V6c3.3 0 6 2.7 6 6 0 1-.3 2-.7 2.8l1.
 /// The settings dialog that a click on the date opens, as upstream's menu.
 static DIALOG: GlobalSignal<bool> = Signal::global(|| false);
 
+pub(super) fn dismiss() -> bool {
+    if !*DIALOG.peek() { return false; }
+    *DIALOG.write() = false;
+    true
+}
+
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub(crate) enum AlbumKind {
     #[default]

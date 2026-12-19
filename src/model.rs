@@ -32,6 +32,9 @@ pub struct Track {
     pub in_favorites: Option<bool>,
     #[serde(default)]
     pub play_count: Option<u32>,
+    /// A Listen Together suggestion, not a user-queued copy of the same song.
+    #[serde(skip)]
+    pub room_hint: bool,
 }
 
 impl Track {
@@ -108,7 +111,8 @@ impl Queue {
         }
     }
 
-    pub fn start(&mut self, track: Track) -> Track {
+    pub fn start(&mut self, mut track: Track) -> Track {
+        track.room_hint = false;
         if let Some(last) = self.current.replace(track.clone())
             && !last.same_song(&track)
         {

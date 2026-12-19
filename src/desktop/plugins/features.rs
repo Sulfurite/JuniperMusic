@@ -12,12 +12,11 @@
 use super::{Plugin, manifest::Feature};
 use crate::desktop::player::Player;
 use crate::model::{LyricsStyle, Palette, Settings, WaveMode};
-use std::collections::BTreeSet;
 
 /// What the settings say is on.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(in crate::desktop) struct Features {
-    on: BTreeSet<Feature>,
+    on: [bool; Feature::ALL.len()],
     palette: Palette,
     theme: Option<String>,
 }
@@ -37,7 +36,7 @@ pub(in crate::desktop) fn palette_of(theme: Option<&str>) -> Palette {
 
 /// `None` stands for the original theme.
 fn normalize(theme: Option<&str>) -> Option<String> {
-    theme.filter(|id| *id != theme_id(Palette::Default)).map(str::to_owned)
+    theme.filter(|id| *id != "theme-default").map(str::to_owned)
 }
 
 impl Features {
@@ -58,8 +57,12 @@ impl Features {
             (Feature::ArtistStats, extensions.artist_data),
             (Feature::ListenTogether, extensions.listen_together),
         ];
+        let mut on = [false; Feature::ALL.len()];
+        for (feature, enabled) in flags {
+            on[feature as usize] = enabled;
+        }
         Self {
-            on: flags.into_iter().filter(|(_, on)| *on).map(|(feature, _)| feature).collect(),
+            on,
             palette: settings.palette,
             theme: normalize(extensions.plugin_theme.as_deref()),
         }
@@ -71,7 +74,7 @@ impl Features {
         if before == *self && player.settings.extensions.plugin_theme == self.theme {
             return false;
         }
-        let on = |feature| self.on.contains(&feature);
+        let on = |feature: Feature| self.on[feature as usize];
         let settings = &mut player.settings;
         let extensions = &mut settings.extensions;
         extensions.lyrics_style = if on(Feature::SpicyLyrics) {
@@ -104,7 +107,7 @@ impl Features {
         if !extensions.lyric_stage {
             player.lyrics_stage = false;
         }
-        if before.on.contains(&Feature::ArtistStats) != on(Feature::ArtistStats) {
+        if before.on[Feature::ArtistStats as usize] != on(Feature::ArtistStats) {
             player.refresh_artist_data();
         }
         true
@@ -139,26 +142,28 @@ pub(in crate::desktop) fn set_enabled(player: &mut Player, plugin: &'static Plug
 pub(in crate::desktop) fn reconcile(player: &mut Player) -> bool {
     let current = Features::read(&player.settings);
     let last = player.plugins.features.take();
-    let states_before = player.settings.extensions.plugins.clone();
-    let packages = player.plugins.packages().to_vec();
+    // Called on every playback update: never copy the map of plugin settings and secrets.
+    let mut changed = false;
 
     // Flags changed from outside since the last sync (all of them on the first one).
     for feature in Feature::ALL {
-        let now = current.on.contains(&feature);
-        if last.as_ref().is_some_and(|last| last.on.contains(&feature) == now) {
+        let now = current.on[feature as usize];
+        if last.as_ref().is_some_and(|last| last.on[feature as usize] == now) {
             continue;
         }
-        let providers = packages.iter().copied().filter(|plugin| !plugin.is_theme() && plugin.manifest.has(feature)).collect::<Vec<_>>();
+        let providers = player.plugins.packages().iter().copied().filter(|plugin| !plugin.is_theme() && plugin.manifest.has(feature)).collect::<Vec<_>>();
         if now {
             if !providers.iter().any(|plugin| enabled(player, plugin))
                 && let Some(plugin) = providers.iter().copied().find(|plugin| plugin.bundled).or(providers.first().copied())
             {
                 set_enabled(player, plugin, true);
+                changed = true;
             }
         } else {
             for plugin in providers {
                 if enabled(player, plugin) {
                     set_enabled(player, plugin, false);
+                    changed = true;
                 }
             }
         }
@@ -169,19 +174,23 @@ pub(in crate::desktop) fn reconcile(player: &mut Player) -> bool {
         theme = normalize(Some(&theme_id(current.palette)));
     }
     // A theme whose package is gone gives way to the original one.
+    let packages = player.plugins.packages();
     theme = theme.filter(|id| packages.iter().any(|plugin| plugin.is_theme() && plugin.manifest.id == *id));
 
     // Then the settings follow the packages.
-    let on = packages
+    let mut on = [false; Feature::ALL.len()];
+    for feature in packages
         .iter()
         .filter(|plugin| !plugin.is_theme() && enabled(player, plugin))
         .flat_map(|plugin| plugin.manifest.contributes.features.iter().copied())
-        .collect::<BTreeSet<_>>();
+    {
+        on[feature as usize] = true;
+    }
     let palette = palette_of(theme.as_deref());
     let derived = Features { on, palette, theme };
     let wrote = derived.write(player);
-    player.plugins.features = Some(Features::read(&player.settings));
-    wrote || player.settings.extensions.plugins != states_before
+    player.plugins.features = Some(derived);
+    wrote || changed
 }
 
 #[cfg(test)]

@@ -386,6 +386,10 @@ fn selected(ui: Ui) -> Option<Entry> {
 
 /// Opens or plays an entry; `next` queues it and keeps the window open.
 fn activate(ui: Ui, entry: &Entry, next: bool) {
+    if next && !matches!(entry, Entry::Track(_)) && !matches!(entry, Entry::Collection(item) if supports_collection_play(item)) {
+        ui.update(|player| player.notice(t("В очередь можно добавить песни, альбомы и плейлисты.")));
+        return;
+    }
     let mut search = ui.search;
     if entry.kind().is_some() {
         let term = search.peek().term().to_owned();
@@ -442,7 +446,7 @@ fn on_key(event: &KeyboardEvent, ui: Ui) {
     let modified = control || modifiers.contains(Modifiers::ALT) || modifiers.contains(Modifiers::META);
     match key {
         Key::Escape => close(ui),
-        Key::Tab if !modified => {
+        Key::Tab if control => {
             let library = !search.peek().library;
             search.write().set_library(library);
         }
@@ -542,7 +546,12 @@ pub(super) fn SearchWindow() -> Element {
     rsx! {
         div { class: "search-shade", onclick: move |_| close(ui) }
         section { class: "search-window", role: "dialog", "aria-modal": "true", "aria-label": t("Поиск"),
-            onkeydown: move |event| on_key(&event, ui),
+            onkeydown: move |event| {
+                if event.key() == Key::Escape || (event.key() == Key::Tab && event.modifiers().contains(Modifiers::CONTROL)) {
+                    on_key(&event, ui);
+                }
+                event.stop_propagation();
+            },
             onclick: move |_| if opened() && ui.menu.peek().is_none() { shell::focus(INPUT) },
             // The glass is a layer of its own: a backdrop filter on the window would anchor
             // and clip the fixed-position row menus.
@@ -552,6 +561,7 @@ pub(super) fn SearchWindow() -> Element {
                 div { class: "search-box",
                     Placeholder { text: t("Песни, артисты, альбомы"), shown: empty }
                     input { id: INPUT, r#type: "search", value: "{search.read().query}",
+                        onkeydown: move |event| on_key(&event, ui),
                         placeholder: t("Песни, артисты, альбомы"), "aria-label": t("Поиск музыки"),
                         autocomplete: "off", spellcheck: "false",
                         role: "combobox", "aria-expanded": "true", "aria-controls": LIST,
@@ -580,7 +590,7 @@ pub(super) fn SearchWindow() -> Element {
                 span { kbd { "↑" } kbd { "↓" } {t("Выбрать")} }
                 span { kbd { "Enter" } {t("Открыть")} }
                 span { kbd { "Ctrl" } kbd { "Enter" } {t("Следующим")} }
-                span { kbd { "Tab" } {t("Раздел")} }
+                span { kbd { "Ctrl" } kbd { "Tab" } {t("Раздел")} }
                 span { kbd { "Esc" } {t("Закрыть")} }
             }
         }
@@ -1184,9 +1194,9 @@ pub(super) mod tests {
         }
 
         #[test]
-        fn tab_switches_the_source_and_recents_fill_the_query() {
+        fn control_tab_switches_the_source_and_recents_fill_the_query() {
             let (mut doc, ui) = opened();
-            none(&mut doc, Key::Tab);
+            doc.key(Key::Tab, Modifiers::CONTROL);
             assert!(ui.search.peek().library);
             assert_eq!(doc.focused().as_deref(), Some(INPUT));
             none(&mut doc, Key::ArrowDown);

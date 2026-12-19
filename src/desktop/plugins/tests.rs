@@ -149,6 +149,24 @@ fn the_examples_load_from_disk() {
 }
 
 #[test]
+fn rescans_share_unchanged_packages_and_see_nested_styles() {
+    let root = tempfile::tempdir().unwrap();
+    let path = root.path().join("nested");
+    write(&path, &[("plugin.json", &manifest("dev.test.nested", r#","styles":["assets/ui.css"]"#))]);
+    write(&path.join("assets"), &[("ui.css", ".a { color: red }")]);
+    let mut host = Host::default();
+    host.load(root.path());
+    let first = host.find("dev.test.nested").unwrap();
+    host.load(root.path());
+    assert_eq!(host.find("dev.test.nested"), Some(first));
+    write(&path.join("assets"), &[("ui.css", ".a { color: blue }")]);
+    host.load(root.path());
+    let second = host.find("dev.test.nested").unwrap();
+    assert_ne!(first, second);
+    assert!(second.css.contains("blue"));
+}
+
+#[test]
 fn broken_packages_are_listed_with_their_reason_and_never_load() {
     let root = tempfile::tempdir().unwrap();
     let folder = root.path().join("plugins");
@@ -603,7 +621,7 @@ mod whole_app {
     use super::*;
     use crate::desktop::{Ui, shell::Headless};
     use dioxus::dioxus_core::{ScopeId, consume_context_from_scope};
-    use dioxus::prelude::ReadableExt;
+    use dioxus::prelude::{Key, Modifiers, ReadableExt};
 
     fn open(player: Player) -> (Headless, Ui, tokio::runtime::Runtime) {
         open_sized(player, 1180, 760)
@@ -726,11 +744,16 @@ mod whole_app {
         assert_eq!(doc.text(".plugin-open-folder").as_deref(), Some("Открыть папку расширений"));
 
         click(&mut doc, &format!("{card} .market-install"));
-        assert!(ui.player.peek().settings.extensions.plugins[EXTENSION].enabled);
+        assert!(!ui.player.peek().settings.extensions.plugins.get(EXTENSION).is_some_and(|p| p.enabled));
+        assert_eq!(doc.focused().as_deref(), Some("market-dialog"));
+        doc.update(|| crate::desktop::controls::native_shortcut(ui, Key::Escape, Modifiers::empty()));
+        assert!(doc.rect(".market-modal").is_none());
         click(&mut doc, &format!("{card} .market-open"));
         let permissions = doc.texts(".plugin-permission");
         assert_eq!(permissions.len(), 4, "{permissions:?}");
         assert!(permissions.iter().any(|text| text.trim_start_matches('•') == Permission::PlaybackControl.label()), "{permissions:?}");
+        click(&mut doc, ".market-detail .market-install");
+        assert!(ui.player.peek().settings.extensions.plugins[EXTENSION].enabled);
         assert!(doc.rect(".plugin-settings .toggle-switch").is_some(), "the extension's settings are shown");
         snapshot(&mut doc, "plugin-details");
         click(&mut doc, ".plugin-settings .toggle-switch");

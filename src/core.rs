@@ -61,15 +61,15 @@ impl CoreError {
             }
             Self::Integrity => t("Контрольная сумма Native Core не совпала. Установка остановлена."),
             Self::Incompatible => t("Требуется Native Core 0.2.0 с протоколом 1."),
-            Self::Pipe => t("Связь с ядром прервана. Подключите ядро заново."),
-            Self::Timeout => t("Ядро не ответило вовремя. Подключите ядро заново."),
+            Self::Pipe => t("Связь с плеером прервана."),
+            Self::Timeout => t("Плеер не ответил вовремя."),
             Self::Protocol => t("Ядро вернуло неожиданный ответ."),
             Self::SignIn => t("Войдите в Apple Music в настройках Juniper."),
             Self::SessionRefresh => {
                 t("SDK не обновил сессию Apple Music. Войдите заново в настройках Juniper.")
             }
             Self::SessionInUse => {
-                t("Эта сессия Apple Music открыта в другом окне Juniper. Закройте его и переподключите ядро.")
+                t("Сессия Apple Music занята. Подключимся, когда она освободится.")
             }
             Self::Setup => t("Проверьте папку runtime и содержимое нативного комплекта."),
             Self::Unsupported => {
@@ -171,6 +171,19 @@ struct Transport {
     next_id: AtomicU64,
 }
 
+/// A cancelled RPC (for example a superseded prewarm) never reaches the end of exchange.
+/// Unregister it on drop as well as on success, without retaining its reply channel.
+struct PendingCall<'a> {
+    transport: &'a Transport,
+    id: u64,
+}
+
+impl Drop for PendingCall<'_> {
+    fn drop(&mut self) {
+        self.transport.pending.lock().unwrap().calls.remove(&self.id);
+    }
+}
+
 impl Transport {
     fn closed(&self) -> bool {
         self.pending.lock().unwrap().closed
@@ -212,7 +225,10 @@ impl Transport {
             params: Option<&'a T>,
         }
         let id = self.next_id.fetch_add(1, Ordering::Relaxed);
-        let mut bytes = Zeroizing::new(Vec::with_capacity(8192));
+        // State polls and volume ramps are tiny. Reserve the full credential buffer only
+        // for auth to avoid copying sensitive fields during reallocations.
+        let capacity = if method == "authSubmit" { 8192 } else { 192 };
+        let mut bytes = Zeroizing::new(Vec::with_capacity(capacity));
         serde_json::to_writer(&mut *bytes, &Request { id, method, params })
             .map_err(|_| CoreError::Protocol)?;
         bytes.push(b'\n');
@@ -227,6 +243,7 @@ impl Transport {
             }
             pending.calls.insert(id, reply);
         }
+        let _pending = PendingCall { transport: self, id };
         let send = async {
             let mut guard = self.writer.lock().await;
             let writer = guard.as_mut().ok_or(std::io::ErrorKind::BrokenPipe)?;
@@ -243,7 +260,6 @@ impl Transport {
             Ok(Err(_)) => Err(CoreError::Pipe),
             Err(_) => Err(CoreError::Timeout),
         };
-        self.pending.lock().unwrap().calls.remove(&id);
         if matches!(result, Err(CoreError::Pipe)) {
             self.disconnect();
         }
@@ -498,6 +514,24 @@ mod tests {
         let without_aac: Hello =
             serde_json::from_str(r#"{"protocol":1,"version":"0.2.0","formats":["alac"]}"#).unwrap();
         assert!(!without_aac.live_radio);
+    }
+
+    #[test]
+    fn cancelled_rpc_unregisters_without_a_reply() {
+        let transport = Transport {
+            pending: Mutex::default(), writer: AsyncMutex::new(None), next_id: AtomicU64::new(1),
+        };
+        let rt = tokio::runtime::Builder::new_current_thread().enable_time().build().unwrap();
+        rt.block_on(async {
+            let _blocked = transport.writer.lock().await;
+            let exchange = transport.exchange::<Value>("state", None, RPC_TIMEOUT);
+            tokio::select! {
+                biased;
+                _ = exchange => panic!("writer must still be locked"),
+                _ = tokio::task::yield_now() => {},
+            }
+            assert!(transport.pending.lock().unwrap().calls.is_empty());
+        });
     }
 
     #[test]

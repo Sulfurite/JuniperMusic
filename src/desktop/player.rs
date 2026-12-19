@@ -5,7 +5,7 @@ use crate::{
         ApiError, ArtistSection, Collection, FavoriteKey, FavoriteTarget, Page, Storefront,
         ViewQuery,
     },
-    core::AuthStage,
+    core::{AuthStage, CoreError},
     discord,
     engine::{Command, Connection, Engine, Event},
     lyrics::{Lyrics, LyricsError},
@@ -197,9 +197,44 @@ impl SleepTimer {
     }
 }
 
+#[derive(Default)]
+struct Recovery {
+    retry_at: Option<Instant>,
+    attempts: u32,
+    healthy_since: Option<Instant>,
+    // Paused on the UI side only. A replacement core has no track to `resume`.
+    interrupted: bool,
+    resume_until: Option<Instant>,
+    restart_login: bool,
+}
+
+impl Recovery {
+    fn schedule(&mut self, connection: &Connection, now: Instant) {
+        self.retry_at = None;
+        let floor = match connection {
+            Connection::Fault(CoreError::Pipe | CoreError::Timeout | CoreError::Download | CoreError::SessionInUse | CoreError::Unavailable | CoreError::Busy)
+            | Connection::Ready { catalog_error: Some(ApiError::Network | ApiError::Unavailable), .. } => 1,
+            Connection::Ready { catalog_error: Some(ApiError::RateLimited), .. } => 60,
+            Connection::Ready { catalog_error: None, .. } | Connection::SignedOut { .. } => {
+                self.healthy_since = Some(now);
+                return;
+            }
+            _ => return,
+        };
+        // A core that dies immediately after every successful handshake must back off too.
+        if self.healthy_since.take().is_some_and(|at| now.duration_since(at) >= Duration::from_secs(30)) {
+            self.attempts = 0;
+        }
+        let delay = (1u64 << self.attempts.min(6)).clamp(floor, 60);
+        self.attempts = self.attempts.saturating_add(1);
+        self.retry_at = Some(now + Duration::from_secs(delay));
+    }
+}
+
 pub(super) struct Player {
     pub(super) engine: Option<Engine>,
     pub(super) connection: Connection,
+    recovery: Recovery,
     pub(super) settings: Settings,
     pub(super) file: PathBuf,
     pub(super) dirty: Option<Instant>,
@@ -237,7 +272,7 @@ pub(super) struct Player {
     pub(super) cover_tone: Option<(String, [u8; 3])>,
     tone_requested: Option<String>,
     pub(super) seek: Option<f64>,
-    pending_seek: Option<(u64, u64)>,
+    pub(super) pending_seek: Option<(u64, u64)>,
     pub(super) skip_from: Option<u64>,
     last_auto_seek: Option<(u64, Instant)>,
     pub(super) artist_info: bool,
@@ -293,6 +328,7 @@ impl Player {
         let mut player = Self {
             engine,
             connection,
+            recovery: Recovery::default(),
             settings,
             file,
             dirty: None,
@@ -353,7 +389,10 @@ impl Player {
             plugins: Default::default(),
             together: Default::default(),
         };
-        // The built-in extensions and themes are packages: they follow the saved flags.
+        // Resolve third-party themes before reconciling; otherwise a saved theme looks missing.
+        if player.engine.is_some() {
+            player.plugins.load_installed();
+        }
         super::plugins::features::reconcile(&mut player);
         player
     }
@@ -418,21 +457,57 @@ impl Player {
     pub(super) fn receive(&mut self, event: Event) {
         match event {
             Event::Connection(connection) => {
+                let now = Instant::now();
+                self.recovery.schedule(&connection, now);
                 if let Connection::Fault(error) = connection {
-                    self.login.finish(Err(error.message()));
+                    if self.recovery.retry_at.is_some() && self.login.visible {
+                        self.recovery.restart_login = true;
+                        self.login.start();
+                    } else {
+                        self.login.finish(Err(error.message()));
+                    }
+                    if self.recovery.retry_at.is_some() && !self.recovery.interrupted
+                        && (self.playback_running() || self.state.status == Playback::Paused)
+                    {
+                        self.recovery.interrupted = true;
+                        self.recovery.resume_until = self.playback_running().then(|| now + Duration::from_secs(30));
+                        self.state.position = self.pending_seek.take().map_or_else(|| self.position(), |(_, p)| p);
+                        self.state.status = Playback::Paused;
+                        self.fade_out = None;
+                    }
                 }
                 let previous_store = match &self.connection {
                     Connection::Ready { store, .. } => store.clone(),
                     _ => None,
                 };
                 self.connection = connection;
+                if self.recovery.restart_login && !matches!(self.connection, Connection::Connecting(_))
+                    && self.recovery.retry_at.is_none()
+                {
+                    self.recovery.restart_login = false;
+                    if self.login.visible {
+                        if matches!(self.connection, Connection::SignedOut { embedded_auth: true }) {
+                            // Restart only the prompt. Never resubmit the user's password or 2FA code.
+                            self.login.start();
+                            self.send(Command::Authenticate);
+                        } else {
+                            self.login = Login::default();
+                        }
+                    }
+                }
                 if matches!(
                     self.connection,
                     Connection::Fault(_)
                         | Connection::SignedOut { .. }
                         | Connection::ProtectionFailed
                 ) {
-                    self.state = State::default();
+                    if self.recovery.retry_at.is_none() {
+                        self.cancel_interruption();
+                        self.state = State::default();
+                    }
+                    if let Some(flow) = &mut self.station_flow {
+                        flow.pending = false;
+                    }
                     self.seek = None;
                     self.clear_catalog();
                 }
@@ -445,7 +520,9 @@ impl Player {
                     self.send(Command::Storefronts);
                     self.send(Command::FavoriteIds(self.settings.favorites_playlist.clone()));
                     self.refresh();
-                    if let Some(track) = self
+                    if self.recovery.resume_until.take().is_some_and(|until| now < until) {
+                        self.restart_interrupted();
+                    } else if let Some(track) = self
                         .settings
                         .queue
                         .current
@@ -627,7 +704,7 @@ impl Player {
             }
             Event::Notice(message) => self.notice(message),
             Event::AuthStage(stage) => self.login.stage(stage),
-            Event::AuthFinished(result) => self.login.finish(result),
+            Event::AuthFinished(result) if !self.recovery.restart_login => self.login.finish(result),
             _ => {}
         }
     }
@@ -804,11 +881,17 @@ impl Player {
         self.dirty = Some(Instant::now());
     }
 
+    pub(super) fn settings_snapshot(&self) -> Settings {
+        let mut settings = self.settings.clone();
+        self.together.restore_personal_queue(&mut settings.queue.upcoming);
+        settings
+    }
+
     pub(super) fn save(&mut self) {
         if self.settings_write.is_some() || self.dirty.take().is_none() {
             return;
         }
-        let snapshot = self.settings.clone();
+        let snapshot = self.settings_snapshot();
         let path = self.file.clone();
         let (done, result) = std::sync::mpsc::channel();
         tokio::task::spawn_blocking(move || {
@@ -838,24 +921,51 @@ impl Player {
             .settings_write
             .take()
             .is_some_and(|write| write.recv() != Ok(true));
-        if (failed || self.dirty.take().is_some()) && self.settings.save(&self.file).is_err() {
+        if (self.dirty.take().is_some() || failed) && self.settings_snapshot().save(&self.file).is_err() {
             self.notice(t("Не удалось сохранить настройки и очередь."));
         }
     }
 
     pub(super) fn reconnect(&mut self) {
-        self.save();
-        self.state = State::default();
-        self.seek = None;
         self.stores.clear();
         self.stores_error = None;
-        self.clear_catalog();
         self.connection = Connection::Connecting(t("Проверяем Native Core…"));
         self.send(Command::Connect(
             self.settings.core.clone(),
             self.effective_volume(),
             self.settings.prewarm,
         ));
+    }
+
+    pub(super) fn retry_when_due(&mut self) {
+        if !self.recovery.retry_at.is_some_and(|at| Instant::now() >= at) {
+            return;
+        }
+        self.recovery.retry_at = None;
+        match self.connection {
+            Connection::Ready { .. } => self.send(Command::RetryCatalog),
+            Connection::Fault(_) => self.reconnect(),
+            _ => {}
+        }
+    }
+
+    pub(super) fn cancel_interruption(&mut self) {
+        self.recovery.interrupted = false;
+        self.recovery.resume_until = None;
+        self.recovery.restart_login = false;
+    }
+
+    fn restart_interrupted(&mut self) {
+        let counted = self.logged_playback == Some(self.generation);
+        if let Some(station) = self.radio.clone() {
+            self.play_station(station);
+        } else if let Some(track) = self.settings.queue.current.clone() {
+            self.launch_at(track, self.state.position);
+            if counted {
+                self.logged_playback = Some(self.generation);
+            }
+            self.continue_station();
+        }
     }
 
     pub(super) fn clear_catalog(&mut self) {
@@ -962,6 +1072,7 @@ impl Player {
     }
 
     pub(super) fn launch_at(&mut self, track: Track, position: u64) {
+        self.cancel_interruption();
         // A song started while the last one fades out, by its end, a skip or the Listen
         // Together host, fades in.
         let fade_in = self.fade_out.take().is_some();
@@ -1011,6 +1122,10 @@ impl Player {
     }
 
     pub(super) fn stop(&mut self) {
+        if self.recovery.interrupted {
+            self.cancel_interruption();
+            self.state = State::default();
+        }
         self.wave_pending = false;
         self.station_flow = None;
         self.pending_collection = None;
@@ -1026,6 +1141,15 @@ impl Player {
 
     pub(super) fn toggle(&mut self) {
         self.cancel_fade();
+        if self.recovery.interrupted {
+            if self.has_catalog() {
+                self.restart_interrupted();
+            } else {
+                self.recovery.resume_until = None;
+                self.notice(self.connection_message());
+            }
+            return;
+        }
         if !self.playable() {
             self.notice(t("Подключите Apple Music в настройках."));
             return;
@@ -1364,6 +1488,12 @@ impl Player {
     }
 
     pub(super) fn connection_message(&self) -> &'static str {
+        if self.recovery.retry_at.is_some() {
+            return match self.connection {
+                Connection::Ready { .. } => t("Каталог недоступен. Повторим подключение автоматически."),
+                _ => t("Восстанавливаем соединение с плеером…"),
+            };
+        }
         match &self.connection {
             Connection::Connecting(message) => message,
             Connection::Ready {
@@ -1462,6 +1592,7 @@ impl Player {
             return false;
         }
         self.sleep = None;
+        self.recovery.resume_until = None;
         if self.playback_running() {
             self.toggle();
         }
@@ -1539,6 +1670,9 @@ impl Player {
         self.last_auto_seek = None;
         self.state.position = position;
         self.synced = Instant::now();
+        if self.recovery.interrupted {
+            return;
+        }
         self.send(Command::Seek {
             position,
             quality: self.settings.quality,
@@ -1662,6 +1796,73 @@ mod tests {
 
     fn song_key(id: &str) -> FavoriteKey {
         FavoriteKey { kind: FavoriteKind::Song, id: id.to_owned() }
+    }
+
+    #[test]
+    fn recovery_preserves_queue_position_and_does_not_count_song_twice() {
+        let mut p = signed_in();
+        let ready = p.connection.clone();
+        p.play(song("1"));
+        p.settings.queue.upcoming.push(song("2"));
+        p.receive(Event::Playback(p.generation, State { status: Playback::Playing, position: 13_400, ..State::default() }));
+        let previous = p.generation;
+        p.receive(Event::Connection(Connection::Fault(CoreError::Pipe)));
+        assert!(p.recovery.retry_at.is_some());
+        assert_eq!(p.state.status, Playback::Paused);
+        let position = p.position();
+        assert!(position >= 13_400);
+        p.receive(Event::Connection(Connection::Fault(CoreError::Timeout)));
+        p.receive(Event::Connection(ready));
+        assert_eq!(p.generation, previous + 1);
+        assert_eq!(p.position(), position);
+        assert_eq!(p.state.status, Playback::Buffering);
+        p.receive(Event::Playback(previous, State { status: Playback::Ended, ..State::default() }));
+        p.receive(Event::Playback(p.generation, State { status: Playback::Playing, ..State::default() }));
+        assert_eq!(p.settings.queue.play_count(&song("1")), Some(1));
+        assert_eq!(p.settings.queue.upcoming, [song("2")]);
+    }
+
+    #[test]
+    fn interrupted_pause_and_expired_sleep_timer_wait_for_explicit_play() {
+        for status in [Playback::Paused, Playback::Playing] {
+            let mut p = signed_in();
+            let ready = p.connection.clone();
+            p.play(song("1"));
+            p.state.status = status;
+            p.state.position = 8300;
+            p.receive(Event::Connection(Connection::Fault(CoreError::Pipe)));
+            if status == Playback::Playing {
+                p.set_sleep(Some(SleepTimer::At(Instant::now())));
+                p.check_sleep_timer();
+            }
+            p.receive(Event::Connection(ready));
+            assert_eq!(p.state.status, Playback::Paused);
+            p.seek_to(13_700);
+            p.toggle();
+            assert_eq!((p.state.status, p.position()), (Playback::Buffering, 13_700));
+        }
+    }
+
+    #[test]
+    fn retry_backoff_respects_rate_limit_and_stops_for_permanent_failures() {
+        let mut r = Recovery::default();
+        let now = Instant::now();
+        for seconds in [1, 2, 4, 8, 16, 32, 60, 60] {
+            r.schedule(&Connection::Fault(CoreError::Pipe), now);
+            assert_eq!(r.retry_at, Some(now + Duration::from_secs(seconds)));
+        }
+        r.schedule(&signed_in().connection, now);
+        let later = now + Duration::from_secs(31);
+        r.schedule(&Connection::Fault(CoreError::Pipe), later);
+        assert_eq!(r.retry_at, Some(later + Duration::from_secs(1)));
+        for (error, delay) in [(ApiError::RateLimited, Some(60)), (ApiError::Authorization, None)] {
+            r.schedule(&Connection::Ready { store: None, aac: true, embedded_auth: true, catalog_error: Some(error) }, later);
+            assert_eq!(r.retry_at, delay.map(|s| later + Duration::from_secs(s)));
+        }
+        for error in [CoreError::Missing, CoreError::Integrity, CoreError::Incompatible, CoreError::SignIn] {
+            r.schedule(&Connection::Fault(error), later);
+            assert!(r.retry_at.is_none());
+        }
     }
 
     #[test]

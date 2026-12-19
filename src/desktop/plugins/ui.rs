@@ -316,7 +316,7 @@ pub(in crate::desktop) fn Details(plugin: &'static Plugin, installed: bool) -> E
                                         span { class: "native-field",
                                             Placeholder { text: "", shown: text.is_empty() }
                                             input { r#type: "text", "aria-label": label, maxlength: "{max_length}", value: "{text}",
-                                                onkeydown: move |event| event.stop_propagation(),
+                                                onkeydown: move |event| if event.key() != Key::Escape { event.stop_propagation() },
                                                 oninput: move |event| save_setting(ui, plugin, key, event.value().into()),
                                             }
                                         }
@@ -331,7 +331,7 @@ pub(in crate::desktop) fn Details(plugin: &'static Plugin, installed: bool) -> E
                                             Placeholder { text: "", shown: text.is_empty() }
                                             input { r#type: "password", "aria-label": label, maxlength: "{max_length}", value: "{text}",
                                                 autocomplete: "off", spellcheck: "false", "data-secret": "true",
-                                                onkeydown: move |event| event.stop_propagation(),
+                                                onkeydown: move |event| if event.key() != Key::Escape { event.stop_propagation() },
                                                 oninput: move |event| save_setting(ui, plugin, key, event.value().into()),
                                             }
                                         }
@@ -378,10 +378,13 @@ pub(in crate::desktop) fn Installed() -> Element {
     let folder = player.plugins.folder().map(|folder| folder.to_path_buf());
     drop(player);
     // Packages dropped into the folder show up the next time the catalogue opens.
+    let scan_folder = folder.clone();
     use_hook(move || {
         spawn(async move {
+            let Some(folder) = scan_folder else { return };
+            let Ok((packages, problems)) = tokio::task::spawn_blocking(move || super::scan(&folder)).await else { return };
             ui.update(|player| {
-                player.plugins.refresh();
+                player.plugins.install_scan(packages, problems);
                 Host::sync(player);
             });
         })

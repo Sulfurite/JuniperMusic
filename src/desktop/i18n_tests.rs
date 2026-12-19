@@ -64,7 +64,7 @@ fn the_app_switches_to_english_and_back() {
 
     // The catalogue: tabs, cards from the bundled packages' English text, dates.
     click(&mut doc, ".settings-tab[data-section=\"extensions\"]");
-    assert_eq!(doc.texts(".market-tab"), ["Extensions", "Themes", "Installed"]);
+    assert_eq!(doc.texts(".market-tab"), ["Extensions", "Themes", "Active"]);
     let names = doc.texts(".market-name");
     assert!(has(&names, &["Full-Screen Lyrics", "Artist Data", "Spicy Lyrics"]), "{names:?}");
     let descriptions = doc.texts(".market-description").join(" ");
@@ -80,7 +80,7 @@ fn the_app_switches_to_english_and_back() {
     // The new language mounts the page afresh, on its first section.
     assert_eq!(doc.text(".settings-heading h2").as_deref(), Some("Основные"));
     click(&mut doc, ".settings-tab[data-section=\"extensions\"]");
-    assert_eq!(doc.texts(".market-tab"), ["Расширения", "Темы", "Установленное"]);
+    assert_eq!(doc.texts(".market-tab"), ["Расширения", "Темы", "Активные"]);
     assert!(has(&doc.texts(".market-name"), &["Текст на весь экран", "Данные об артистах"]));
     assert_eq!(ui.player.peek().settings.language, LanguageChoice::Russian);
 }

@@ -5,10 +5,12 @@ Juniper Music is an independent Apple Music desktop player for Windows 11 x64. T
 ## Getting started
 
 1. Extract `JuniperMusic-windows-x64.zip` and open `Juniper Music.exe`. Keep the `native-core` directory beside the executable.
-2. Open **Settings → Connections** and sign in to Apple Music. Juniper reuses the saved session on the next launch.
+2. Select **Sign in to Apple Music** on Home or open **Settings → Account**. Juniper reuses the saved session on the next launch.
 3. Use an active Apple Music subscription for full-track playback. The core downloads its required runtime files during the first setup.
 
 Session storage requires a Windows installation and NTFS volume that support EFS. Juniper creates and protects the session directory during setup.
+
+Launching Juniper again restores the existing window. If Native Core stops, Juniper reconnects automatically. A song that was playing resumes at its previous position after a short interruption (up to 30 seconds). Paused tracks stay paused. A temporary catalog outage is retried separately, without restarting audio.
 
 ## Features
 
@@ -38,6 +40,9 @@ Session storage requires a Windows installation and NTFS volume that support EFS
 | Previous or next track | `Ctrl+Left` or `Ctrl+Right` |
 | Adjust volume | `Ctrl+Up` or `Ctrl+Down` |
 | Search | `Ctrl+K` or `Ctrl+F` |
+| Switch between Apple Music and library search | `Ctrl+Tab` in search |
+| Queue the selected song or collection next | `Ctrl+Enter` in search |
+| Move between controls / dismiss a dialog | `Tab`, `Shift+Tab` / `Esc` |
 | Open the current track's album | `Ctrl+L` |
 | Open settings | `Ctrl+,` |
 | Toggle mini-player | `Ctrl+Shift+M` |

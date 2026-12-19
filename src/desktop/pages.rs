@@ -97,6 +97,27 @@ pub(super) fn Content() -> Element {
                 super::plugins::ui::Page { plugin }
             } else if view == View::Queue {
                 Queue {}
+            } else if view == View::ForYou && matches!(player.connection, Connection::SignedOut { embedded_auth: true }) {
+                section { class: "welcome",
+                    div { class: "welcome-art", "aria-hidden": "true",
+                        div { class: "welcome-disc",
+                            for size in [90, 81, 73, 64, 56, 48] {
+                                span { class: "welcome-groove", style: "width:{size}%;height:{size}%;" }
+                            }
+                            span { class: "welcome-label" }
+                        }
+                        div { class: "welcome-sleeve",
+                            span { class: "welcome-sun" }
+                            span { class: "welcome-hill far" }
+                            span { class: "welcome-hill near" }
+                            Glyph { name: "note" }
+                        }
+                    }
+                    h1 { "Juniper Music" }
+                    p { {t("Войдите, чтобы слушать свою медиатеку, плейлисты и рекомендации Apple Music.")} }
+                    button { class: "button primary", onclick: move |_| ui.update(super::preferences::begin_login), {t("Войти в Apple Music")} }
+                    small { {t("Для воспроизведения нужна подписка Apple Music.")} }
+                }
             } else {
                 if let Some(tab) = active_tab {
                     div { class: "library-heading",

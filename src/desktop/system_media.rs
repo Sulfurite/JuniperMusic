@@ -124,6 +124,7 @@ struct NowPlaying {
     album: String,
     /// An `https` artwork URL.
     art: Option<String>,
+    art_template: Option<String>,
     duration: u64,
     status: Status,
     can_previous: bool,
@@ -134,7 +135,7 @@ struct NowPlaying {
 #[cfg_attr(not(windows), allow(dead_code))]
 impl NowPlaying {
     /// The same state the transport buttons in the window show.
-    fn of(player: &Player) -> Self {
+    fn changed(player: &Player, shown: Option<&Self>) -> Option<Self> {
         let available = player.playable();
         // A station on air replaces the song, as in the title bar.
         let station = player.radio.as_ref().map(crate::radio::Station::as_track);
@@ -151,22 +152,40 @@ impl NowPlaying {
             (Some(_), Playback::Paused) => Status::Paused,
             (Some(_), _) => Status::Stopped,
         };
-        Self {
+        let duration = player.duration();
+        let can_previous = available && current;
+        let can_toggle = available && (current || next || radio);
+        let can_next = available && next;
+        let template = track.and_then(|track| track.art.as_deref());
+        // Most updates advance only the clock. Compare borrowed metadata before allocating
+        // strings and parsing artwork URLs for Windows.
+        if shown.is_some_and(|old| {
+            old.status == status && old.duration == duration && old.can_previous == can_previous
+                && old.can_toggle == can_toggle && old.can_next == can_next
+                && old.art_template.as_deref() == template
+                && old.id == track.map_or("", |t| t.id.as_str())
+                && old.title == track.map_or("", |t| t.title.as_str())
+                && old.artist == track.map_or("", |t| t.artist.as_str())
+                && old.album == track.map_or("", |t| t.album.as_str())
+        }) {
+            return None;
+        }
+        Some(Self {
             id: track.map(|track| track.id.clone()).unwrap_or_default(),
             title: track.map(|track| track.title.clone()).unwrap_or_default(),
             artist: track.map(|track| track.artist.clone()).unwrap_or_default(),
             album: track.map(|track| track.album.clone()).unwrap_or_default(),
-            art: track
-                .and_then(|track| track.art.as_deref())
+            art_template: template.map(str::to_owned),
+            art: template
                 .and_then(|template| crate::catalog::artwork_url(template, 600))
                 .filter(|url| url.scheme() == "https")
                 .map(String::from),
-            duration: if radio { 0 } else { player.duration() },
+            duration,
             status,
-            can_previous: available && current,
-            can_toggle: available && (current || next || radio),
-            can_next: available && next,
-        }
+            can_previous,
+            can_toggle,
+            can_next,
+        })
     }
 }
 
@@ -384,9 +403,16 @@ mod platform {
             if let Ok(mut slot) = SENDER.lock() {
                 *slot = Some(sender);
             }
+            // A launch before the subclass was attached cannot have reached its procedure.
+            if crate::instance::take_reopen() {
+                send(MediaCommand::Reopened, Source::System);
+            }
             let mut debounce = Debounce::default();
             while let Some((command, source, at)) = receiver.recv().await {
                 if debounce.accept(command, source, at) {
+                    if command == MediaCommand::Reopened {
+                        activate();
+                    }
                     ui.transport(|player| super::apply(player, command));
                     update(&ui.player.peek());
                 }
@@ -394,15 +420,27 @@ mod platform {
         });
     }
 
+    fn activate() {
+        if let Some(raw) = shell::window().hwnd() {
+            let hwnd = HWND(raw as _);
+            // SAFETY: this is the main window on its owning thread.
+            unsafe {
+                let _ = ShowWindow(hwnd, if IsIconic(hwnd).as_bool() { SW_RESTORE } else { SW_SHOW });
+                let _ = SetForegroundWindow(hwnd);
+            }
+        }
+    }
+
     /// Shows the player's current state in Windows. Cheap when nothing changed.
     pub(in crate::desktop) fn update(player: &Player) {
-        let now = NowPlaying::of(player);
-        let position = player.position();
+        if crate::instance::take_reopen() {
+            send(MediaCommand::Reopened, Source::System);
+        }
         BACKEND.with(|backend| {
             if let Ok(mut backend) = backend.try_borrow_mut()
                 && let Some(backend) = backend.as_mut()
             {
-                backend.show(now, position);
+                backend.show(player);
             }
         });
     }
@@ -480,13 +518,11 @@ mod platform {
         }
         let reopen = REOPEN.load(Ordering::Relaxed);
         if reopen != 0 && message == reopen {
-            // SAFETY: `hwnd` is this procedure's live window; the second launch allowed this
-            // process to take the foreground.
-            unsafe {
-                let _ = ShowWindow(hwnd, if IsIconic(hwnd).as_bool() { SW_RESTORE } else { SW_SHOW });
-                let _ = SetForegroundWindow(hwnd);
+            // Older versions broadcast without setting the event. Otherwise leave it
+            // pending until our UI receiver exists, including during window creation.
+            if wparam.0 == 0 || (SENDER.lock().is_ok_and(|s| s.is_some()) && crate::instance::take_reopen()) {
+                send(MediaCommand::Reopened, Source::System);
             }
-            send(MediaCommand::Reopened, Source::System);
             return LRESULT(0);
         }
         let created = BUTTON_CREATED.load(Ordering::Relaxed);
@@ -814,9 +850,9 @@ mod platform {
             }
         }
 
-        fn show(&mut self, now: NowPlaying, position: u64) {
-            let changed = self.shown.as_ref() != Some(&now);
-            if changed {
+        fn show(&mut self, player: &Player) {
+            let position = player.position();
+            if let Some(now) = NowPlaying::changed(player, self.shown.as_ref()) {
                 if let Some(controls) = &self.controls
                     && let Err(error) = controls.show(&now, self.shown.as_ref())
                 {

@@ -29,7 +29,7 @@ use serde_json::{Map, Value, json};
 use std::{
     collections::{BTreeMap, VecDeque},
     path::{Path, PathBuf},
-    sync::Mutex,
+    sync::{Mutex, OnceLock},
     time::{Duration, Instant},
 };
 use view::ViewNode;
@@ -149,7 +149,7 @@ fn package_file(root: &Path, relative: &str, limit: u64) -> Result<Vec<u8>, Stri
 }
 
 /// Reads and checks one package folder.
-pub(super) fn load_package(folder: &Path) -> Result<Plugin, String> {
+fn load_package(folder: &Path) -> Result<(Plugin, String), String> {
     let root = folder.canonicalize().map_err(|error| error.to_string())?;
     let json = read_limited(&root.join(MANIFEST_FILE), MAX_MANIFEST)?;
     let json = String::from_utf8(json).map_err(|_| t("plugin.json не в UTF-8").to_owned())?;
@@ -182,16 +182,47 @@ pub(super) fn load_package(folder: &Path) -> Result<Plugin, String> {
         }
         None => None,
     };
-    Ok(Plugin { manifest, folder: root, css, preview, wasm, bundled: false })
+    Ok((Plugin { manifest, folder: root, css, preview, wasm, bundled: false }, json))
 }
 
-/// Every package the app has loaded, for the `/preview` address of their cards.
-static LOADED: Mutex<Vec<&'static Plugin>> = Mutex::new(Vec::new());
+// Navigation history and UI callbacks keep static references to immutable package versions.
+// Intern identical versions (including nested assets) and bound both count and payload bytes.
+const MAX_VERSIONS: usize = 512;
+const VERSION_BUDGET: usize = 128 * 1024 * 1024;
+static VERSIONS: [OnceLock<Box<Plugin>>; MAX_VERSIONS] = [const { OnceLock::new() }; MAX_VERSIONS];
+static LOADED: Mutex<Vec<Revision>> = Mutex::new(Vec::new());
+
+struct Revision {
+    plugin: &'static Plugin,
+    manifest: String,
+    size: usize,
+}
+
+fn intern(plugin: Plugin, manifest: String) -> Result<&'static Plugin, String> {
+    let mut loaded = LOADED.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    if let Some(index) = loaded.iter().position(|old| {
+        old.plugin.folder == plugin.folder && old.manifest == manifest && old.plugin.css == plugin.css
+            && old.plugin.wasm == plugin.wasm && old.plugin.preview == plugin.preview
+    }) {
+        let revision = loaded.remove(index);
+        let plugin = revision.plugin;
+        loaded.push(revision);
+        return Ok(plugin);
+    }
+    let size = manifest.len() + plugin.css.len() + plugin.wasm.as_ref().map_or(0, Vec::len)
+        + plugin.preview.as_ref().map_or(0, Vec::len);
+    if loaded.len() == MAX_VERSIONS || loaded.iter().map(|r| r.size).sum::<usize>() + size > VERSION_BUDGET {
+        return Err(t("Достигнут лимит версий расширений. Перезапустите Juniper Music.").into());
+    }
+    let plugin = VERSIONS[loaded.len()].get_or_init(|| Box::new(plugin)).as_ref();
+    loaded.push(Revision { plugin, manifest, size });
+    Ok(plugin)
+}
 
 /// The card preview of a loaded package, by id.
 pub(super) fn preview(id: &str) -> Option<&'static [u8]> {
     let loaded = LOADED.lock().ok()?;
-    loaded.iter().rev().find(|plugin| plugin.manifest.id == id).and_then(|plugin| plugin.preview.as_deref())
+    loaded.iter().rev().find(|r| r.plugin.manifest.id == id).and_then(|r| r.plugin.preview.as_deref())
 }
 
 /// Loads every package folder in `folder`, in name order. The first package with an id wins;
@@ -210,35 +241,20 @@ pub(super) fn scan(folder: &Path) -> (Vec<&'static Plugin>, Vec<Problem>) {
             continue;
         }
         match load_package(&path) {
-            Ok(plugin) if bundled::packages().iter().any(|other| other.manifest.id == plugin.manifest.id) => {
+            Ok((plugin, _)) if bundled::packages().iter().any(|other| other.manifest.id == plugin.manifest.id) => {
                 problems.push(Problem { folder: name, reason: tf("id «{}» занят встроенным пакетом", &[&plugin.manifest.id]) });
             }
-            Ok(plugin) if packages.iter().any(|other| other.manifest.id == plugin.manifest.id) => {
+            Ok((plugin, _)) if packages.iter().any(|other| other.manifest.id == plugin.manifest.id) => {
                 problems.push(Problem { folder: name, reason: tf("id «{}» уже занят другим пакетом", &[&plugin.manifest.id]) });
             }
-            Ok(plugin) => {
-                let plugin: &'static Plugin = Box::leak(Box::new(plugin));
-                if let Ok(mut loaded) = LOADED.lock() {
-                    loaded.push(plugin);
-                }
-                packages.push(plugin);
-            }
+            Ok((plugin, json)) => match intern(plugin, json) {
+                Ok(plugin) => packages.push(plugin),
+                Err(reason) => problems.push(Problem { folder: name, reason }),
+            },
             Err(reason) => problems.push(Problem { folder: name, reason }),
         }
     }
     (packages, problems)
-}
-
-/// Every file one level inside each package folder, with its modification time.
-fn signature(folder: &Path) -> Vec<(PathBuf, Option<std::time::SystemTime>)> {
-    let mut files = Vec::new();
-    for package in std::fs::read_dir(folder).into_iter().flatten().flatten().take(100) {
-        for file in std::fs::read_dir(package.path()).into_iter().flatten().flatten().take(64) {
-            files.push((file.path(), file.metadata().and_then(|metadata| metadata.modified()).ok()));
-        }
-    }
-    files.sort();
-    files
 }
 
 /// What the app looks like to packages at one moment. [`Host::sync`] compares two snapshots to
@@ -302,7 +318,8 @@ fn view_for(key: &str) -> Option<View> {
 
 impl Snapshot {
     pub fn of(player: &Player) -> Self {
-        let track = player.settings.queue.current.as_ref();
+        let station = player.radio.as_ref().map(crate::radio::Station::as_track);
+        let track = station.as_ref().or(player.settings.queue.current.as_ref());
         let position = player.position();
         let (lyrics_line, lyrics_next) = current_lyrics(player, position);
         Self {
@@ -352,6 +369,7 @@ impl Snapshot {
 /// The line of the current song's synced lyrics being sung at `position`, and the next one.
 fn current_lyrics(player: &Player, position: u64) -> (Option<(usize, String)>, String) {
     use crate::lyrics::LyricsContent;
+    if player.radio.is_some() { return (None, String::new()); }
     let Some(Ok(lyrics)) = &player.lyrics else {
         return (None, String::new());
     };
@@ -700,8 +718,6 @@ pub(super) struct Host {
     waker: Option<Waker>,
     /// The services as [`features::reconcile`] last left them in the settings.
     features: Option<features::Features>,
-    /// What the plugins folder held at the last load: see [`Host::refresh`].
-    signature: Vec<(PathBuf, Option<std::time::SystemTime>)>,
 }
 
 impl Default for Host {
@@ -717,7 +733,6 @@ impl Default for Host {
             notice: None,
             waker: None,
             features: None,
-            signature: Vec::new(),
         }
     }
 }
@@ -729,25 +744,23 @@ impl Host {
         self.load(&installed_folder());
     }
 
-    /// (Re)loads every package in `folder`. Running packages restart with the new files.
+    /// (Re)loads every package in `folder`.
     pub fn load(&mut self, folder: &Path) {
-        self.signature = signature(folder);
         let (packages, problems) = scan(folder);
-        self.packages = bundled::packages().iter().copied().chain(packages).collect();
-        self.problems = problems;
         self.folder = Some(folder.to_owned());
-        self.running.clear();
-        self.last = None;
-        self.features = None;
+        self.install_scan(packages, problems);
     }
 
-    /// Reloads only when a package folder appeared, went away or had its files changed, so the
-    /// packages running keep running when nothing did.
-    pub fn refresh(&mut self) {
-        let Some(folder) = self.folder.clone() else { return };
-        let signature = signature(&folder);
-        if signature != self.signature {
-            self.load(&folder);
+    fn install_scan(&mut self, packages: Vec<&'static Plugin>, problems: Vec<Problem>) {
+        self.problems = problems;
+        let next: Vec<_> = bundled::packages().iter().copied().chain(packages).collect();
+        if self.packages != next {
+            for old in self.packages.iter().filter(|old| !next.contains(old)) {
+                self.running.remove(old.id());
+            }
+            self.queued.retain(|(plugin, _)| next.contains(plugin));
+            self.packages = next;
+            self.features = None;
         }
     }
 
@@ -838,7 +851,7 @@ impl Host {
         let host = &mut player.plugins;
         let states = &player.settings.extensions.plugins;
         let mut events: Vec<(&'static Plugin, Value)> = Vec::new();
-        let previous = host.last.replace(snapshot.clone());
+        let previous = host.last.take();
         let mut outcome = Outcome { structural: reconciled, playback: false };
 
         let enabled = host
@@ -888,6 +901,7 @@ impl Host {
                 }
             }
         }
+        host.last = Some(snapshot);
         events.extend(std::mem::take(&mut host.queued).into_iter().filter(|(plugin, _)| enabled.contains(plugin)));
 
         // Hand the events to the packages' threads; never wait for them here.
@@ -979,7 +993,7 @@ impl Host {
 
 /// Carries out a playback command a package was allowed to give.
 pub(super) fn apply_player(player: &mut Player, action: PlayerAction) {
-    let playing = player.state.status == Playback::Playing;
+    let playing = player.playback_running();
     match action {
         PlayerAction::Toggle => player.toggle(),
         PlayerAction::Play if !playing => player.toggle(),

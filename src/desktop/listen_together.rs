@@ -28,8 +28,6 @@ pub(super) struct Together {
     pub service: Service,
     /// The guest's own upcoming songs while the host's queue is shared.
     backup: Option<Vec<Track>>,
-    /// The id of the host's next song put first in the guest's queue.
-    hint: Option<String>,
 }
 
 impl Default for Together {
@@ -40,7 +38,16 @@ impl Default for Together {
 
 impl Together {
     pub fn with_service(service: Service) -> Self {
-        Self { service, backup: None, hint: None }
+        Self { service, backup: None }
+    }
+
+    /// Autosave and shutdown must never make the host's queue permanent.
+    pub fn restore_personal_queue(&self, upcoming: &mut Vec<Track>) {
+        if let Some(own) = &self.backup {
+            upcoming.clone_from(own);
+        } else {
+            upcoming.retain(|track| !track.room_hint);
+        }
     }
 }
 
@@ -101,11 +108,7 @@ fn local(player: &Player) -> Local {
 }
 
 fn remove_hint(player: &mut Player) {
-    if let Some(hint) = player.together.hint.take()
-        && player.settings.queue.upcoming.first().is_some_and(|track| track.id == hint)
-    {
-        player.settings.queue.upcoming.remove(0);
-    }
+    player.settings.queue.upcoming.retain(|track| !track.room_hint);
 }
 
 /// Carries out what the session asks of the player.
@@ -143,9 +146,9 @@ pub(super) fn apply(player: &mut Player, command: Command) {
             if let Some(song) = next
                 && player.settings.queue.upcoming.first().is_none_or(|track| track.id != song.id)
             {
-                let track = track_of(player, &song);
+                let mut track = track_of(player, &song);
+                track.room_hint = true;
                 player.settings.queue.upcoming.insert(0, track);
-                player.together.hint = Some(song.id);
             }
             player.changed();
         }
@@ -517,6 +520,20 @@ mod tests {
         assert_eq!(texts(&doc, ".together-control span").last().map(String::as_str), Some("Только у хоста"));
         assert_eq!(texts(&doc, ".together-leave"), ["Отключиться"]);
         assert_eq!(count(&doc, ".together-room"), 0, "no code card or switches for the guest");
+    }
+
+    #[test]
+    fn autosave_keeps_personal_queue_even_after_reordering_and_shared_queue() {
+        let mut p = player(&crate::listen_together::MemoryNetwork::default());
+        let own = track_of(&p, &song("2"));
+        apply(&mut p, Command::Upcoming(Some(song("2"))));
+        p.settings.queue.upcoming.insert(0, own.clone());
+        assert_eq!(p.settings_snapshot().queue.upcoming, std::slice::from_ref(&own));
+        apply(&mut p, Command::ReplaceQueue(vec![song("4")]));
+        assert_eq!(p.settings_snapshot().queue.upcoming, std::slice::from_ref(&own));
+        assert_eq!(p.settings.queue.upcoming[0].id, "4");
+        apply(&mut p, Command::OwnQueue);
+        assert_eq!(p.settings.queue.upcoming, [own]);
     }
 
     #[test]

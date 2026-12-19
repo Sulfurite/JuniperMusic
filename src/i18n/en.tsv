@@ -39,13 +39,17 @@ SDK не обновил сессию Apple Music. Войдите заново в
 Контрольная сумма Native Core не совпала. Установка остановлена.	The Native Core checksum didn't match. Installation stopped.
 Не удалось загрузить Native Core с GitHub. Проверьте сеть или укажите путь к установленному ядру.	Couldn't download Native Core from GitHub. Check your network or set the path to an installed core.
 Проверьте папку runtime и содержимое нативного комплекта.	Check the runtime folder and the contents of the native bundle.
-Связь с ядром прервана. Подключите ядро заново.	The connection to the core was lost. Reconnect the core.
+Связь с плеером прервана.	The connection to the player was lost.
+Восстанавливаем соединение с плеером…	Reconnecting to the player…
+Войдите, чтобы слушать свою медиатеку, плейлисты и рекомендации Apple Music.	Sign in to listen to your library, playlists and Apple Music recommendations.
+Для воспроизведения нужна подписка Apple Music.	Playback requires an Apple Music subscription.
+Каталог недоступен. Повторим подключение автоматически.	The catalog is unavailable. We'll retry automatically.
 Требуется Native Core 0.2.0 с протоколом 1.	Native Core 0.2.0 with protocol 1 is required.
 Укажите путь к amcore.exe версии 0.2.0 в настройках.	Set the path to amcore.exe version 0.2.0 in Settings.
-Эта сессия Apple Music открыта в другом окне Juniper. Закройте его и переподключите ядро.	This Apple Music session is open in another Juniper window. Close it and reconnect the core.
+Сессия Apple Music занята. Подключимся, когда она освободится.	The Apple Music session is in use. We'll reconnect when it's available.
 Ядро вернуло неожиданный ответ.	The core returned an unexpected response.
 Ядро занято. Дождитесь завершения операции.	The core is busy. Wait for the operation to finish.
-Ядро не ответило вовремя. Подключите ядро заново.	The core didn't respond in time. Reconnect the core.
+Плеер не ответил вовремя.	The player didn't respond in time.
 Ядро не смогло воспроизвести трек. Проверьте соединение, подписку и доступность выбранного качества.	The core couldn't play the track. Check your connection, subscription and whether the selected quality is available.
 # Credentials
 Введите ключ в поле «Пароль».	Enter the key in the “Password” field.
@@ -128,7 +132,7 @@ SDK не обновил сессию Apple Music. Войдите заново в
 Здесь пока ничего нет.	Nothing here yet.
 Искать расширения…	Search extensions…
 Искать темы…	Search themes…
-Искать установленное…	Search installed…
+Искать среди активных…	Search active items…
 Исходный проект	Original project
 Как показывать слушателей	How to show listeners
 Каталог	Catalog
@@ -149,14 +153,15 @@ SDK не обновил сессию Apple Music. Войдите заново в
 Сортировка	Sorting
 Сторонний	Third-party
 Темы	Themes
-Удалить	Remove
-Удалить {}	Remove {}
-Установить	Install
-Установить {}	Install {}
-Установленное	Installed
-Установлено сейчас	Installed now
+Включить	Enable
+Включить: {}	Enable: {}
+Применить: {}	Apply: {}
+Подробнее	Details
+Активные	Active
+Достигнут лимит версий расширений. Перезапустите Juniper Music.	Extension version limit reached. Restart Juniper Music.
+Сейчас включены	Enabled now
 сторонний	third-party
-✓ Установлено	✓ Installed
+✓ Включено	✓ Enabled
 # Window
 Загружаем треки подборки…	Loading the collection's tracks…
 Закрыть Juniper Music?	Close Juniper Music?
@@ -463,7 +468,7 @@ discord статус presence активность профиль	discord status
 Использовать Spicy Lyrics API	Use the Spicy Lyrics API
 Используется вместо встроенного приложения Juniper Music.	Used instead of the built-in Juniper Music application.
 Как подсвечивается текущая строка.	How the current line is highlighted.
-Каталог расширений и тем: установка, удаление и настройки.	The catalog of extensions and themes: install, remove and configure.
+Выберите тему и настройте расширения плеера.	Choose a theme and customize your extensions.
 Качество	Quality
 Качество потока	Stream quality
 Ключ проверен.	Key verified.
@@ -500,7 +505,8 @@ discord статус presence активность профиль	discord status
 Первый трек начинает играть быстрее.	The first track starts playing sooner.
 Перевод	Translation
 Перезапустить его с новым качеством.	Restart it with the new quality.
-Переподключить	Reconnect
+Сменить аккаунт	Switch account
+В очередь можно добавить песни, альбомы и плейлисты.	You can queue songs, albums and playlists.
 Плавные переходы и движение интерфейса.	Smooth transitions and interface motion.
 По региону аккаунта	By account region
 Поверх других окон	On top of other windows
@@ -816,7 +822,7 @@ id занят	id taken
 Вид фона — в настройках Spicy Lyrics.	The background style is in the Spicy Lyrics settings.
 По дате обновления	Recently updated
 По названию	By name
-Сначала установленные	Installed first
+Сначала активные	Active first
 Juniper Music уже открыт	Juniper Music is already open
 Сообщить о проблеме	Report a problem
 Отчёт для разработчика	Report for the developer
