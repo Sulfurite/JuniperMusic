@@ -57,6 +57,9 @@ try {
     $app = Join-Path $release 'Juniper Music.exe'
     Copy-Item -LiteralPath (Join-Path $project 'target\release\juniper-music.exe') -Destination $app
     Copy-Item -LiteralPath (Join-Path $project 'README.md') -Destination $release
+    if (Test-Path -LiteralPath (Join-Path $project 'LICENSE')) {
+        Copy-Item -LiteralPath (Join-Path $project 'LICENSE') -Destination $release
+    }
     Copy-Item -LiteralPath (Join-Path $project 'assets\Inter-OFL.txt') -Destination $release
     Copy-Item -LiteralPath (Join-Path $project 'assets\third-party') -Destination $release -Recurse
     Copy-Item -LiteralPath (Join-Path $project 'patches\anyrender_vello') -Destination (Join-Path $release 'third-party') -Recurse

@@ -3,6 +3,10 @@ name = "juniper-music"
 version = "0.2.0"
 edition = "2024"
 rust-version = "1.88"
+license = "AGPL-3.0-or-later"
+description = "Independent native Apple Music desktop player for Windows 11 built with Rust, Dioxus Native, Blitz, and Vello."
+repository = "https://github.com/Sulfurite/JuniperMusic"
+homepage = "https://github.com/Sulfurite/JuniperMusic"
 
 [dependencies]
 arboard = { version = "3.7", default-features = false }
