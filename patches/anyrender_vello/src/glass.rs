@@ -139,10 +139,15 @@ impl Splitter {
             return;
         }
         let next = self.spare.pop().unwrap_or_default();
-        let below = std::mem::replace(scene, next);
+        let mut below = std::mem::replace(scene, next);
+        // Close open clip/blend layers on the finished segment so Vello emits CMD_END_CLIP
+        // and composites them onto the backdrop on partial 16x16 edge tiles.
+        for _ in 0..self.layers.len() {
+            below.pop_layer();
+        }
         self.segments.push(Segment { scene: below, glass: vec![glass] });
         self.painted.clear();
-        // Vello closes the open layers of the finished scene; the next one opens them again.
+        // Re-open the same layers on the next segment.
         for layer in &self.layers {
             scene.push_layer(layer.blend, layer.alpha, layer.transform, &layer.clip);
         }
@@ -592,5 +597,19 @@ mod tests {
         glass(&mut splitter, &mut scene, Rect::new(20.0, 20.0, 90.0, 40.0));
         assert_eq!(splitter.segments[0].glass[0].clip, Rect::new(20.0, 20.0, 50.0, 40.0));
         assert_eq!(splitter.segments[0].glass[0].alpha, 0.5);
+    }
+
+    #[test]
+    fn glass_cut_closes_open_layers_on_finished_segment() {
+        let mut splitter = Splitter::default();
+        let mut scene = Scene::new();
+        let clip = Rect::new(0.0, 0.0, 1465.0, 764.0);
+        splitter.push_layer(peniko::Mix::Normal.into(), 1.0, Affine::IDENTITY, &clip);
+        scene.push_layer(peniko::Mix::Normal, 1.0, Affine::IDENTITY, &clip);
+        splitter.painted(Affine::IDENTITY, clip);
+        glass(&mut splitter, &mut scene, Rect::new(0.0, 0.0, 1465.0, 61.0));
+        assert_eq!(splitter.segments.len(), 1);
+        assert_eq!(splitter.segments[0].scene.encoding().n_open_clips, 0);
+        assert_eq!(scene.encoding().n_open_clips, 1);
     }
 }
