@@ -130,9 +130,17 @@ impl Entry {
                     line: None,
                 });
             }
-            let next = lines
-                .get(index + 1)
-                .map_or(duration.max(line.time), |line| line.time);
+            let fallback_end = if duration > line.time {
+                duration
+            } else if !line.text.is_empty() {
+                line.time.saturating_add(10_000)
+            } else {
+                line.time
+            };
+            let next = lines[index + 1..]
+                .iter()
+                .find(|other| other.time > line.time)
+                .map_or(fallback_end, |other| other.time);
             // The row lasts until its last word, lead or background, is sung: a line whose own
             // end comes before its last word's showed that word sung while it was still sung.
             let vocal_end = line
@@ -147,7 +155,12 @@ impl Entry {
                 .chain(line.words.iter().filter_map(|word| word.end))
                 .max()
                 .unwrap_or_default();
-            let end = line.end.unwrap_or(next).max(vocal_end).max(line.time);
+            let end = line
+                .end
+                .filter(|&end| end > line.time)
+                .unwrap_or(next)
+                .max(vocal_end)
+                .max(line.time);
             entries.push(Self {
                 start: line.time,
                 end,
@@ -644,6 +657,7 @@ fn vocal(
             let next = words.get(index + 1).map(|next| next.time);
             let end = word
                 .end
+                .filter(|&end| end > start)
                 .or(next)
                 .unwrap_or(row.end)
                 .min(next.filter(|&next| next > start).unwrap_or(u64::MAX))
@@ -1035,5 +1049,26 @@ mod tests {
         assert!(cursor.line(&entries, 1, 4250).active);
         assert!(cursor.line(&entries, 0, 4700).settling);
         assert!(!cursor.line(&entries, 0, 5100).settling);
+    }
+
+    #[test]
+    fn zero_duration_and_simultaneous_lines_span_to_next_distinct_start() {
+        let entries = Entry::collect(
+            &[
+                line(20_830, Some(20_830)),
+                line(23_590, None),
+                line(23_590, None),
+                line(26_460, Some(26_460)),
+            ],
+            30_000,
+            false,
+            false,
+        );
+        assert_eq!(entries[0].end, 23_590);
+        assert_eq!(entries[1].end, 26_460);
+        assert_eq!(entries[2].end, 26_460);
+        assert_eq!(entries[3].end, 30_000);
+        let cursor = Cursor::at(&entries, 22_000);
+        assert!(cursor.line(&entries, 0, 22_000).active);
     }
 }

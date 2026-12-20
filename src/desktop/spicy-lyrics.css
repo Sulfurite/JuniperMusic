@@ -57,11 +57,10 @@
 .lyric-text[data-renderer="bloom"] .lyric-row { margin-bottom: .28em; }
 .lyric-text[data-hide-past="true"] .lyric-row[data-past="true"][data-settling="false"] { display: none; }
 .lyric-text[data-gpu="false"][data-hide-past="true"] .lyric-row[data-settling="true"] { opacity: .24; }
-.lyric-text[data-renderer="spring"] .lyric-row[data-active="false"] .lyric-line { color: #ffffff82; }
-.lyric-text[data-renderer="spring"] .lyric-row[data-past="true"] .lyric-line { color: #ffffff7f; }
+.lyric-text[data-gpu="true"][data-renderer="spring"] .lyric-row[data-active="false"] .lyric-line { color: #ffffff82; }
+.lyric-text[data-gpu="true"][data-renderer="spring"] .lyric-row[data-past="true"] .lyric-line { color: #ffffff7f; }
 .lyric-text[data-renderer="bloom"][data-gpu="true"] .lyric-row[data-active="false"] .lyric-line { color: #ffffff2e; }
-.lyric-text[data-highlight="true"] .lyric-line:hover:not([disabled]),
-.lyric-text[data-highlight="true"] .lyric-line:focus { background: #ffffff1a; color: white; }
+.lyric-text[data-gpu="true"][data-highlight="true"] .lyric-row .lyric-line:is(:hover:not([disabled]), :focus) { background: #ffffff1a; color: white; }
 .lyric-text[data-gpu="true"][data-highlight="true"] .lyric-line { border-radius: 16px; }
 .lyric-text[data-manual-scroll="false"] .lyric-row[data-active="false"][data-settling="false"] .lyric-vocal:not(.lyric-gpu-row) {
     filter: blur(var(--lyric-blur));

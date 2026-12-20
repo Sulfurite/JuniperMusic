@@ -21,7 +21,7 @@ impl Timing {
         let begin = time(b"begin");
         let end = time(b"end")
             .or_else(|| begin?.checked_add(time(b"dur")?))
-            .filter(|end| begin.is_none_or(|begin| *end >= begin));
+            .filter(|end| begin.is_none_or(|begin| *end > begin));
         Self { begin, end }
     }
 }

@@ -623,3 +623,32 @@ fn a_word_synced_line_paints_on_the_lines_its_row_holds() {
         }
     }
 }
+
+#[test]
+fn zero_duration_ttml_cues_still_highlight_until_next_line() {
+    let runtime = runtime();
+    let _runtime = runtime.enter();
+    let (mut doc, ui) = stage_in(LyricsStyle::Beautiful, [1116, 802]);
+    let tick = |doc: &mut Headless, ms| {
+        runtime.block_on(async { tokio::time::sleep(std::time::Duration::from_millis(ms)).await });
+        doc.settle();
+    };
+    let ttml = r#"<tt><body><div>
+        <p begin="20.83s" end="20.83s">Детка горит, в крови гламур</p>
+        <p begin="23.59s" end="23.59s">На мне Париж — месье, bonjour</p>
+        <p begin="26.46s" end="26.46s">Слезы на шелка</p>
+    </div></body></tt>"#;
+    let parsed = crate::lyrics::parse_any(ttml.as_bytes()).pop().unwrap();
+    doc.update(|| ui.update(|p| {
+        p.lyrics_id += 1;
+        p.lyrics = Some(Ok(Arc::new(parsed)));
+    }));
+    at(&mut doc, ui, 22_000);
+    tick(&mut doc, 80);
+    assert_eq!(doc.text(".lyric-line.active").as_deref(), Some("Детка горит, в крови гламур"));
+    assert_eq!(doc.color(".lyric-line.active"), Some([245, 246, 251, 255]));
+    at(&mut doc, ui, 24_500);
+    tick(&mut doc, 80);
+    assert_eq!(doc.text(".lyric-line.active").as_deref(), Some("На мне Париж — месье, bonjour"));
+    assert_eq!(doc.color(".lyric-line.active"), Some([245, 246, 251, 255]));
+}
