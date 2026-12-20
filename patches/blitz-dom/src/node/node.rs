@@ -777,10 +777,28 @@ impl Node {
     /// The hit and the `z-index` layer it sits at in the nearest stacking context around
     /// this node (`self.z_index()` when this node starts one).
     fn hit_layered(&self, x: f32, y: f32) -> Option<(HitResult, i32)> {
-        let mut x = x - self.final_layout.location.x + self.scroll_offset.x as f32;
-        let mut y = y - self.final_layout.location.y + self.scroll_offset.y as f32;
-
+        let box_x = x - self.final_layout.location.x;
+        let box_y = y - self.final_layout.location.y;
         let size = self.final_layout.size;
+        let (clip_x, clip_y) = self
+            .primary_styles()
+            .map(|styles| {
+                let box_styles = styles.get_box();
+                (
+                    !matches!(box_styles.overflow_x, style::values::computed::Overflow::Visible),
+                    !matches!(box_styles.overflow_y, style::values::computed::Overflow::Visible),
+                )
+            })
+            .unwrap_or((false, false));
+        if (clip_x && (box_x < 0.0 || box_x > size.width))
+            || (clip_y && (box_y < 0.0 || box_y > size.height))
+        {
+            return None;
+        }
+
+        let mut x = box_x + self.scroll_offset.x as f32;
+        let mut y = box_y + self.scroll_offset.y as f32;
+
         let matches_self = !(x < 0.0
             || x > size.width + self.scroll_offset.x as f32
             || y < 0.0
