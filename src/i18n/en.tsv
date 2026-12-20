@@ -281,6 +281,14 @@ Windows не смогла включить EFS для папки сессии. �
 Убрать из избранного Apple Music	Remove from Apple Music favorites
 Удалено из избранного Apple Music.	Removed from Apple Music favorites.
 Этого нет в каталоге Apple Music, поэтому его нельзя добавить в избранное	This isn't in the Apple Music catalog, so it can't be added to favorites
+Apple Music не сохранил изменение медиатеки. Состояние восстановлено.	Apple Music didn't save the library change. The previous state is restored.
+Войдите в Apple Music, чтобы добавлять в медиатеку	Sign in to Apple Music to add to your library
+Добавлено в медиатеку Apple Music.	Added to Apple Music library.
+Добавить в медиатеку Apple Music	Add to Apple Music library
+Удалено из медиатеки Apple Music.	Removed from Apple Music library.
+Удалить из медиатеки Apple Music	Remove from Apple Music library
+Этого нет в каталоге Apple Music, поэтому его нельзя добавить в медиатеку	This isn't in the Apple Music catalog, so it can't be added to your library
+Этого нет в каталоге Apple Music, поэтому его нельзя добавить в медиатеку.	This isn't in the Apple Music catalog, so it can't be added to your library.
 # Packages: loading and the host API (shown in the catalogue and an extension's log)
 id «{}» занят встроенным пакетом	id “{}” is taken by a built-in package
 id «{}» уже занят другим пакетом	id “{}” is already taken by another package

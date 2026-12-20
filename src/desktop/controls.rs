@@ -118,6 +118,7 @@ pub(super) fn Glyph(name: &'static str) -> Element {
         }
         "down" => "m6 9 6 6 6-6",
         "check" => "m5 12.5 4.5 4.5L19 7.5",
+        "plus" => "M12 5v14M5 12h14",
         "star" => "m12 3 2.7 5.5 6.1.9-4.4 4.3 1 6.1-5.4-2.9-5.4 2.9 1-6.1-4.4-4.3 6.1-.9z",
         "history" => "M3 10a9 9 0 1 1 1.4 7M3 5v5h5m4-3v5l3 2",
         "settings" => "M4 6h16M4 12h16M4 18h16M9 4v4m6 2v4m-5 2v4",
@@ -755,17 +756,27 @@ pub(super) fn CollectionMenu(item: Collection) -> Element {
     let search = item.name.clone();
     let target = FavoriteTarget::Collection(Box::new(item.clone()));
     let favorite = target.key().is_some().then(|| player.favorite_control(&target));
+    let library = target.library_key().is_some().then(|| player.library_control(&target));
+    let library_target = target.clone();
     rsx! {
         button { onclick: move |_| ui.update(|p| p.open_collection(open.clone())), "{opens}" }
         if playback {
             hr {}
             CollectionPlaybackMenu { item }
         }
-        if let Some(favorite) = favorite {
+        if favorite.is_some() || library.is_some() {
             hr {}
-            button { disabled: !favorite.enabled, title: favorite.tooltip,
-                onclick: move |_| ui.update(|p| p.toggle_favorite(target.clone())),
-                "{favorite.label}"
+            if let Some(library) = library {
+                button { disabled: !library.enabled, title: library.tooltip,
+                    onclick: move |_| ui.update(|p| p.toggle_library(library_target.clone())),
+                    "{library.label}"
+                }
+            }
+            if let Some(favorite) = favorite {
+                button { disabled: !favorite.enabled, title: favorite.tooltip,
+                    onclick: move |_| ui.update(|p| p.toggle_favorite(target.clone())),
+                    "{favorite.label}"
+                }
             }
         }
         if player.has_catalog() {
@@ -787,6 +798,21 @@ pub(super) fn FavoriteButton(target: FavoriteTarget, #[props(default = "")] clas
         IconButton { class, icon, label: favorite.tooltip,
             active: favorite.active, disabled: !favorite.enabled, busy: favorite.busy,
             action: move |_| ui.update(|p| p.toggle_favorite(target.clone())),
+        }
+    }
+}
+
+/// Adds a song, album or playlist to the account's Apple Music library.
+#[component]
+pub(super) fn LibraryButton(target: FavoriteTarget, #[props(default = "")] class: &'static str) -> Element {
+    let ui = use_context::<Ui>();
+    let _ = ui.structure.read();
+    let library = ui.player.peek().library_control(&target);
+    let icon = if library.active { "check" } else { "plus" };
+    rsx! {
+        IconButton { class, icon, label: library.tooltip,
+            active: library.active, disabled: !library.enabled, busy: library.busy,
+            action: move |_| ui.update(|p| p.toggle_library(target.clone())),
         }
     }
 }
@@ -1450,12 +1476,15 @@ pub(super) fn TrackMenu(
     let playable = track.playable();
     let catalog = player.has_catalog();
     let available = playable && player.playable();
-    let favorite = player.favorite_control(&FavoriteTarget::Song(track.clone()));
+    let song_target = FavoriteTarget::Song(track.clone());
+    let favorite = player.favorite_control(&song_target);
+    let in_library = player.library_control(&song_target);
     let play = queue_index.map_or(TrackAction::Play, TrackAction::Jump);
     let mut options = vec![
         (play, t("Воспроизвести"), available),
         (TrackAction::Next, t("Воспроизвести следующим"), available),
         (TrackAction::Queue, t("Добавить в очередь"), available),
+        (TrackAction::Library, in_library.label, in_library.enabled),
         (TrackAction::Favorite, favorite.label, favorite.enabled),
     ];
     if catalog {
@@ -1476,9 +1505,13 @@ pub(super) fn TrackMenu(
                 let library = library.clone();
                 rsx! {
                     div { key: "{label}", class: "menu-row",
-                        if matches!(action, TrackAction::Favorite | TrackAction::Remove(_)) { hr {} }
+                        if matches!(action, TrackAction::Library | TrackAction::Remove(_)) { hr {} }
                         button { disabled: !enabled,
-                            title: matches!(action, TrackAction::Favorite).then_some(favorite.tooltip),
+                            title: match action {
+                                TrackAction::Favorite => Some(favorite.tooltip),
+                                TrackAction::Library => Some(in_library.tooltip),
+                                _ => None,
+                            },
                             onclick: {
                                 let window = shell::window();
                                 move |_| {

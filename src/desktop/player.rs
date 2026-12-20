@@ -138,6 +138,7 @@ pub(super) enum TrackAction {
     Next,
     Queue,
     Favorite,
+    Library,
     Artist,
     Album,
     Jump(usize),
@@ -152,6 +153,8 @@ struct Location {
 
 /// Tooltip of the favorite controls while no Apple Music account is connected.
 pub(super) const FAVORITES_SIGN_IN: &str = n_("Войдите в Apple Music, чтобы добавлять в избранное");
+/// Tooltip of the library controls while no Apple Music account is connected.
+pub(super) const LIBRARY_SIGN_IN: &str = n_("Войдите в Apple Music, чтобы добавлять в медиатеку");
 /// How long a confirmed change outranks an Apple Music index that has not caught up yet.
 const FAVORITE_GRACE: Duration = Duration::from_secs(120);
 
@@ -173,6 +176,16 @@ fn favorite_error(error: ApiError) -> &'static str {
             error.message()
         }
         _ => t("Apple Music не сохранил изменение избранного. Состояние восстановлено."),
+    }
+}
+
+fn library_error(error: ApiError) -> &'static str {
+    match error {
+        ApiError::NoSession | ApiError::Authorization | ApiError::Region => error.message(),
+        ApiError::NotInCatalog => {
+            t("Этого нет в каталоге Apple Music, поэтому его нельзя добавить в медиатеку.")
+        }
+        _ => t("Apple Music не сохранил изменение медиатеки. Состояние восстановлено."),
     }
 }
 
@@ -254,6 +267,11 @@ pub(super) struct Player {
     /// Optimistic and recently confirmed changes, newer than `favorite_index`.
     favorite_overrides: HashMap<FavoriteKey, (bool, Instant)>,
     favorite_pending: HashSet<FavoriteKey>,
+    /// Every song, album and playlist in the user's Apple Music library.
+    library_index: Option<HashSet<FavoriteKey>>,
+    /// Optimistic and recently confirmed library changes, newer than `library_index`.
+    library_overrides: HashMap<FavoriteKey, (bool, Instant)>,
+    library_pending: HashSet<FavoriteKey>,
     pub(super) notice: Option<(&'static str, Instant)>,
     /// A newer release, found this run.
     pub(super) update: Option<crate::update::Release>,
@@ -346,6 +364,9 @@ impl Player {
             favorite_index: None,
             favorite_overrides: HashMap::new(),
             favorite_pending: HashSet::new(),
+            library_index: None,
+            library_overrides: HashMap::new(),
+            library_pending: HashSet::new(),
             notice: None,
             update: None,
             generation: 0,
@@ -519,6 +540,7 @@ impl Player {
                     self.clear_catalog();
                     self.send(Command::Storefronts);
                     self.send(Command::FavoriteIds(self.settings.favorites_playlist.clone()));
+                    self.send(Command::LibraryIds);
                     self.refresh();
                     if self.recovery.resume_until.take().is_some_and(|until| now < until) {
                         self.restart_interrupted();
@@ -642,6 +664,46 @@ impl Player {
                         || (changed.elapsed() < FAVORITE_GRACE && ids.contains(key) != *wanted)
                 });
                 self.favorite_index = Some(ids);
+            }
+            Event::Library(key, wanted, result) => {
+                if !self.library_pending.remove(&key) {
+                    return;
+                }
+                match result {
+                    Ok(changed) => {
+                        let now = Instant::now();
+                        self.library_overrides.insert(key, (wanted, now));
+                        self.library_overrides.insert(changed, (wanted, now));
+                        self.pages.retain(|(query, _)| {
+                            !matches!(
+                                query,
+                                ViewQuery::Library | ViewQuery::LibrarySongs | ViewQuery::LibraryArtists
+                            )
+                        });
+                        self.library_artists = None;
+                        self.notice(if wanted {
+                            t("Добавлено в медиатеку Apple Music.")
+                        } else {
+                            t("Удалено из медиатеки Apple Music.")
+                        });
+                        self.send(Command::LibraryIds);
+                        if self.view == View::Library {
+                            self.refresh();
+                        }
+                    }
+                    Err(error) => {
+                        self.library_overrides.remove(&key);
+                        self.notice(library_error(error));
+                    }
+                }
+            }
+            Event::LibraryIds(ids) => {
+                let pending = &self.library_pending;
+                self.library_overrides.retain(|key, (wanted, changed)| {
+                    pending.contains(key)
+                        || (changed.elapsed() < FAVORITE_GRACE && ids.contains(key) != *wanted)
+                });
+                self.library_index = Some(ids);
             }
             Event::StationTracks(id, station, result) => self.station_tracks(id, &station, result),
             Event::Wave(id, mode, result) if id == self.generation && self.wave_pending => {
@@ -980,6 +1042,9 @@ impl Player {
         self.favorite_index = None;
         self.favorite_overrides.clear();
         self.favorite_pending.clear();
+        self.library_index = None;
+        self.library_overrides.clear();
+        self.library_pending.clear();
     }
 
     pub(super) fn collection_action(&mut self, item: Collection, action: CollectionAction) {
@@ -1278,6 +1343,7 @@ impl Player {
                 self.notice(t("Трек добавлен в очередь."));
             }
             TrackAction::Favorite => self.toggle_favorite(FavoriteTarget::Song(track.clone())),
+            TrackAction::Library => self.toggle_library(FavoriteTarget::Song(track.clone())),
             TrackAction::Artist => self.open_artist_for(track),
             TrackAction::Album => self.open_track_collection(track, "album-of-song", &track.album),
             TrackAction::Jump(index) => {
@@ -1385,6 +1451,80 @@ impl Player {
             label
         };
         FavoriteControl { active, busy, enabled: self.has_catalog() && key.is_some() && !busy, label, tooltip }
+    }
+
+    /// Adds a song, album or playlist to the Apple Music library, or removes it when it is in it.
+    pub(super) fn toggle_library(&mut self, target: FavoriteTarget) {
+        if !self.has_catalog() {
+            self.notice(t(LIBRARY_SIGN_IN));
+            return;
+        }
+        let Some(key) = target.library_key() else {
+            self.notice(library_error(ApiError::NotInCatalog));
+            return;
+        };
+        if self.library_pending.contains(&key) {
+            return;
+        }
+        let wanted = !self.in_library(&target);
+        self.library_pending.insert(key.clone());
+        self.library_overrides.insert(key, (wanted, Instant::now()));
+        self.send(Command::Library(target, wanted));
+    }
+
+    /// Whether the item was removed from the library in this session.
+    pub(super) fn removed_from_library(&self, key: Option<FavoriteKey>) -> bool {
+        key.is_some_and(|key| self.library_override(&key) == Some(false))
+    }
+
+    fn library_override(&self, key: &FavoriteKey) -> Option<bool> {
+        let (wanted, changed) = self.library_overrides.get(key)?;
+        (self.library_pending.contains(key) || changed.elapsed() < FAVORITE_GRACE).then_some(*wanted)
+    }
+
+    pub(super) fn in_library(&self, target: &FavoriteTarget) -> bool {
+        let Some(key) = target.library_key() else {
+            return false;
+        };
+        if let Some(state) = self.library_override(&key) {
+            return state;
+        }
+        if let FavoriteTarget::Collection(item) = target
+            && item.kind.starts_with("library-")
+        {
+            return true;
+        }
+        if let FavoriteTarget::Song(track) = target
+            && track.date_added.is_some()
+        {
+            return true;
+        }
+        self.library_index.as_ref().is_some_and(|index| index.contains(&key))
+    }
+
+    pub(super) fn library_control(&self, target: &FavoriteTarget) -> FavoriteControl {
+        let key = target.library_key();
+        let active = self.has_catalog() && self.in_library(target);
+        let busy = key.as_ref().is_some_and(|key| self.library_pending.contains(key));
+        let label = if active {
+            t("Удалить из медиатеки Apple Music")
+        } else {
+            t("Добавить в медиатеку Apple Music")
+        };
+        let tooltip = if !self.has_catalog() {
+            t(LIBRARY_SIGN_IN)
+        } else if key.is_none() {
+            t("Этого нет в каталоге Apple Music, поэтому его нельзя добавить в медиатеку")
+        } else {
+            label
+        };
+        FavoriteControl {
+            active,
+            busy,
+            enabled: self.has_catalog() && key.is_some() && !busy,
+            label,
+            tooltip,
+        }
     }
 
     pub(super) fn play_collection(&mut self, tracks: Vec<Track>, shuffle: bool) {
@@ -2219,5 +2359,37 @@ mod tests {
             player.page.as_ref().unwrap().as_ref().unwrap(),
             &artists
         ));
+    }
+
+    #[test]
+    fn apple_music_library_toggle_is_optimistic_and_rolls_back_when_refused() {
+        let mut player = signed_in();
+        let track = song("42");
+        let target = FavoriteTarget::Song(track.clone());
+        player.receive(Event::LibraryIds(HashSet::new()));
+        assert!(player.library_control(&target).enabled && !player.library_control(&target).active);
+
+        player.track_action(&track, TrackAction::Library);
+        let control = player.library_control(&target);
+        assert!(control.active && control.busy && !control.enabled);
+
+        player.receive(Event::Library(song_key("42"), true, Err(ApiError::Unavailable)));
+        let control = player.library_control(&target);
+        assert!(!control.active && !control.busy && control.enabled);
+
+        player.track_action(&track, TrackAction::Library);
+        player.receive(Event::Library(song_key("42"), true, Ok(song_key("42"))));
+        player.receive(Event::LibraryIds(HashSet::new()));
+        let control = player.library_control(&target);
+        assert!(control.active && !control.busy && control.enabled);
+
+        // Clicking again removes from library optimistically and honours grace window.
+        player.receive(Event::LibraryIds(HashSet::from([song_key("42")])));
+        player.track_action(&track, TrackAction::Library);
+        assert!(!player.in_library(&target));
+        player.receive(Event::Library(song_key("42"), false, Ok(song_key("42"))));
+        player.receive(Event::LibraryIds(HashSet::from([song_key("42")])));
+        assert!(!player.in_library(&target));
+        assert!(player.library_control(&target).label.starts_with("Добавить"));
     }
 }

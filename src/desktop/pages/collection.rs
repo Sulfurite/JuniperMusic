@@ -81,6 +81,9 @@ pub(super) fn CollectionHeader(item: Collection, tracks: Vec<Track>) -> Element 
                         }
                     }
                     div { class: "collection-links",
+                        if favorite_target.library_key().is_some() {
+                            super::super::controls::LibraryButton { class: "collection-library", target: favorite_target.clone() }
+                        }
                         if favorite_target.key().is_some() {
                             super::super::controls::FavoriteButton { class: "collection-favorite", target: favorite_target.clone() }
                         }

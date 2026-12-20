@@ -303,8 +303,14 @@ fn PageBody(page: VisiblePage, view: View, tab: LibraryTab) -> Element {
                 {
                     let recent_home = view == View::ForYou && group.title == crate::catalog::RECENTLY_PLAYED;
                     let collections = group.collections.iter().filter(|item| {
-                        view != View::Browse || !picks.iter().any(|pick| pick.id == item.id && pick.kind == item.kind)
+                        (view != View::Browse || !picks.iter().any(|pick| pick.id == item.id && pick.kind == item.kind))
+                            && (view != View::Library || !player.removed_from_library(FavoriteKey::collection(item)))
                     }).collect::<Vec<_>>();
+                    let group_tracks = if view == View::Library {
+                        group.tracks.iter().filter(|track| !player.removed_from_library(FavoriteKey::song(track))).cloned().collect::<Vec<_>>()
+                    } else {
+                        group.tracks.clone()
+                    };
                     let artist_section = artist.and_then(|_| [
                         ArtistSection::TopSongs, ArtistSection::Albums, ArtistSection::Singles,
                         ArtistSection::AppearsOn, ArtistSection::SimilarArtists,
@@ -324,7 +330,7 @@ fn PageBody(page: VisiblePage, view: View, tab: LibraryTab) -> Element {
                                     Some(credited_artist(album, &credit.id, &credit.name))
                                 }) } else { None },
                             }
-                        } else if !collections.is_empty() || !group.tracks.is_empty() {
+                        } else if !collections.is_empty() || !group_tracks.is_empty() {
                           section { key: "{index}", class: "shelf",
                             if recent_home {
                                 h2 { button { class: "section-link", onclick: move |_| ui.update(|p| p.navigate(View::Recent)), "{title}", Glyph { name: "forward" } } }
@@ -356,11 +362,11 @@ fn PageBody(page: VisiblePage, view: View, tab: LibraryTab) -> Element {
                                     }
                                 }
                             }
-                            if !group.tracks.is_empty() {
+                            if !group_tracks.is_empty() {
                                 if home {
-                                    HomeTracks { label: title.clone(), tracks: group.tracks.iter().take(HOME_ROW).cloned().collect::<Vec<_>>() }
+                                    HomeTracks { label: title.clone(), tracks: group_tracks.iter().take(HOME_ROW).cloned().collect::<Vec<_>>() }
                                 } else {
-                                    Tracks { tracks: group.tracks.clone(), table: view == View::Library && tab == LibraryTab::Songs,
+                                    Tracks { tracks: group_tracks, table: view == View::Library && tab == LibraryTab::Songs,
                                         album_artist: album_artist.map(str::to_owned),
                                     }
                                 }

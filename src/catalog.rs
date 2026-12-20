@@ -191,6 +191,12 @@ impl FavoriteTarget {
             Self::Collection(item) => FavoriteKey::collection(item),
         }
     }
+
+    /// Key for adding this item to the Apple Music library (`POST /v1/me/library`).
+    /// Artists cannot be added directly to the library.
+    pub fn library_key(&self) -> Option<FavoriteKey> {
+        self.key().filter(|key| key.kind != FavoriteKind::Artist)
+    }
 }
 
 /// Songs of the "Favorite Songs" playlist plus the library albums, artists and playlists

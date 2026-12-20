@@ -56,6 +56,9 @@ pub enum Event {
     /// catalog item Apple Music changed.
     Favorite(catalog::FavoriteKey, bool, Result<catalog::FavoriteKey, ApiError>),
     FavoriteIds(std::collections::HashSet<catalog::FavoriteKey>),
+    /// A finished library change: the requested key, whether it was added, and the catalog item changed.
+    Library(catalog::FavoriteKey, bool, Result<catalog::FavoriteKey, ApiError>),
+    LibraryIds(std::collections::HashSet<catalog::FavoriteKey>),
     Lyrics(u64, Result<Arc<Lyrics>, LyricsError>),
     CoverTone(String, Option<[u8; 3]>),
     Notice(&'static str),
@@ -112,6 +115,10 @@ pub enum Command {
     Favorite(catalog::FavoriteTarget, bool),
     /// Every Apple Music favorite; the argument is the "Favorite Songs" playlist override.
     FavoriteIds(String),
+    /// Adds (`true`) or removes a song, album or playlist from the Apple Music library.
+    Library(catalog::FavoriteTarget, bool),
+    /// Every song, album and playlist in the Apple Music library.
+    LibraryIds,
     Lyrics(u64, Option<Track>, lyrics::SpicyMode),
     /// Dominant colour of an artwork template, answered with `Event::CoverTone`.
     CoverTone(String),
@@ -247,6 +254,8 @@ struct Actor {
     stores: Option<JoinHandle<()>>,
     favorites: Vec<JoinHandle<()>>,
     favorite_index: Option<JoinHandle<()>>,
+    library_adds: Vec<JoinHandle<()>>,
+    library_index: Option<JoinHandle<()>>,
     lyrics: Option<JoinHandle<()>>,
     cover_tone: Option<JoinHandle<()>>,
     auth: Option<JoinHandle<()>>,
@@ -306,6 +315,8 @@ impl Actor {
             stores: None,
             favorites: Vec::new(),
             favorite_index: None,
+            library_adds: Vec::new(),
+            library_index: None,
             lyrics: None,
             cover_tone: None,
             auth: None,
@@ -397,7 +408,9 @@ impl Actor {
             | Command::ArtistData(..)
             | Command::ReleaseInfo(_)
             | Command::FavoriteIds(_)
-            | Command::Favorite(..) => self.catalog_command(command),
+            | Command::Favorite(..)
+            | Command::LibraryIds
+            | Command::Library(..) => self.catalog_command(command),
         }
     }
 
@@ -810,6 +823,30 @@ impl Actor {
                         None => Err(ApiError::NoSession),
                     };
                     events.send(Event::Favorite(key, favorite, result));
+                }));
+            }
+            Command::LibraryIds => {
+                abort(&mut self.library_index);
+                if let Some(catalog) = self.catalog.clone() {
+                    let events = self.events.clone();
+                    self.library_index = Some(tokio::spawn(async move {
+                        if let Ok(ids) = catalog.library_ids().await {
+                            events.send(Event::LibraryIds(ids));
+                        }
+                    }));
+                }
+            }
+            Command::Library(target, add) => {
+                let Some(key) = target.library_key() else { return };
+                self.library_adds.retain(|task| !task.is_finished());
+                let catalog = self.catalog.clone();
+                let events = self.events.clone();
+                self.library_adds.push(tokio::spawn(async move {
+                    let result = match catalog {
+                        Some(catalog) => catalog.set_library(target, add).await,
+                        None => Err(ApiError::NoSession),
+                    };
+                    events.send(Event::Library(key, add, result));
                 }));
             }
             _ => unreachable!("only catalogue commands come here"),
@@ -1332,6 +1369,7 @@ impl Actor {
 
     async fn disconnect(&mut self) {
         abort(&mut self.favorite_index);
+        abort(&mut self.library_index);
         {
             abort(&mut self.wave);
             abort(&mut self.station);
@@ -1350,6 +1388,9 @@ impl Actor {
         self.fade = None;
         abort(&mut self.stores);
         for task in self.favorites.drain(..) {
+            task.abort();
+        }
+        for task in self.library_adds.drain(..) {
             task.abort();
         }
         abort(&mut self.lyrics);
