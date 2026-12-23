@@ -20,6 +20,12 @@ Apple Music отклонил авторизацию. Проверьте подп
 Песни	Songs
 Плейлист «Избранные песни» не найден. Выберите его в медиатеке.	The “Favorite Songs” playlist wasn't found. Choose it in your library.
 Плейлисты	Playlists
+Все плейлисты	All playlists
+Мои плейлисты	My playlists
+Новый плейлист	New playlist
+По названию в обратном порядке	By name, descending
+В порядке Apple Music	Apple Music order
+Чтобы создать плейлист, нажмите правой кнопкой на «Плейлисты» в боковой панели.	Right-click Playlists in the sidebar to create a playlist.
 Подключите аккаунт Apple Music в настройках.	Connect your Apple Music account in Settings.
 Популярные песни	Top Songs
 Последний релиз	Latest Release
@@ -597,7 +603,7 @@ discord статус presence активность профиль	discord status
 Язык	Language
 Язык интерфейса	Interface language
 Язык, запуск, подтверждения и сочетания клавиш.	Language, startup, confirmations and keyboard shortcuts.
-звук громкость качество aac lossless поток подготовка фон кроссфейд переход затухание	sound volume quality aac lossless stream prepare background crossfade transition fade
+звук громкость нормализация lufs качество aac lossless поток подготовка фон кроссфейд переход затухание	sound volume normalization loudness lufs quality aac lossless stream prepare background crossfade transition fade
 расширения темы тема палитра каталог маркетплейс wave queue cosmic glass звёзды дата релиза артист smart	extensions themes theme palette catalog marketplace wave queue cosmic glass stars release date artist smart
 текст синхронизация сдвиг размер spicy beautiful перевод транслитерация ключ	lyrics sync offset size spicy beautiful translation romanization key
 цвет акцент светлая тёмная меню компакт анимации обложки видео	color accent light dark menu compact animations artwork video
@@ -853,12 +859,75 @@ Juniper Music уже открыт	Juniper Music is already open
 Отключено до перезапуска: сервис изменил формат ответа.	Off until restart: the service changed the format of its answers.
 Сервис не ответил, повтор через {}.	The service didn't answer; retrying in {}.
 {n} мин.	{n} min
-Вышла новая версия Juniper Music: ссылка — в настройках, раздел «Основные».	A new version of Juniper Music is out: the link is in Settings → General.
+Доступно обновление Juniper Music. Откройте настройки → Основные.	A Juniper Music update is available. Open Settings → General.
 Обновления	Updates
 Проверять обновления	Check for updates
-Раз в сутки спрашивает GitHub, вышла ли новая версия. Ничего не скачивает и не устанавливает.	Asks GitHub once a day whether a new version is out. Nothing is downloaded or installed.
+Проверять GitHub раз в сутки. Установка только по вашей команде.	Check GitHub once a day. You choose when to install an update.
 Доступна версия {}	Version {} is available
-У вас версия {}. Новая версия скачивается со страницы релиза.	You have version {}. Download the new one from the release page.
+Проверка новых версий на GitHub.	Check GitHub for new versions.
+Проверяем обновления…	Checking for updates…
+Установлена последняя версия.	You’re up to date.
+Загружаем и проверяем обновление. Приложение перезапустится.	Downloading and verifying the update. Juniper Music will restart.
+Проверить сейчас	Check now
+После проверки архива Juniper Music закроется и запустится снова.	Juniper Music will close and restart after verifying the download.
+Для этой версии доступна ручная установка со страницы релиза.	Install this version manually from the release page.
+Обновить и перезапустить	Update and restart
+Не удалось проверить обновления на GitHub.	Couldn’t check GitHub for updates.
+Не удалось скачать обновление. Проверьте подключение и повторите попытку.	Couldn’t download the update. Check your connection and try again.
+Архив обновления не прошёл проверку.	The update failed verification.
+Не удалось подготовить обновление. Проверьте доступ к папке приложения и свободное место.	Couldn’t prepare the update. Check your permissions for the app folder and the available disk space.
+Не удалось установить обновление. Восстановлена предыдущая версия Juniper Music.	The update failed. The previous version of Juniper Music has been restored.
+Нормализация громкости	Loudness normalization
+Тихо · −19 LUFS	Quiet · −19 LUFS
+Обычно · −14 LUFS	Normal · −14 LUFS
+Громко · −11 LUFS	Loud · −11 LUFS
+Для нормализации обновите Native Core из полного архива Juniper Music.	To use normalization, update Native Core from the full Juniper Music download.
+Выравнивает громкость песен. При первом прослушивании уровень уточняется по ходу песни. На радио не действует.	Balances loudness across songs. On the first play, the level adjusts as the song plays. Live radio is unaffected.
+# Apple Music playlists
+Одна или несколько песен уже есть в плейлисте.	One or more songs are already in this playlist.
+Этот плейлист нельзя редактировать.	This playlist is read-only.
+Apple Music не подтвердил изменение. Перед повтором проверьте плейлист.	Apple Music didn’t confirm the change. Check the playlist before trying again.
+Плейлист изменился. Обновите его и повторите правку.	The playlist has changed. Refresh it and try again.
+Состав этого плейлиста нельзя безопасно изменить в Juniper. Откройте его в Apple Music.	Juniper can’t safely edit the tracks in this playlist. Open it in Apple Music.
+Плейлист сохранён в Apple Music.	Playlist saved to Apple Music.
+Добавить в плейлист	Add to playlist
+Добавить очередь в плейлист	Add queue to playlist
+Создать плейлист	Create playlist
+Создать	Create
+Сохранить	Save
+Удалить	Remove
+Название и описание	Name and description
+Изменить…	Edit…
+Описание	Description
+Перетащите, чтобы изменить порядок песен	Drag to reorder songs
+Удалить из плейлиста	Remove from playlist
+Удалить из плейлиста?	Remove from playlist?
+Удалить плейлист из медиатеки Apple Music?	Remove this playlist from your Apple Music library?
+Удалить плейлист из медиатеки…	Remove playlist from library…
+Удалить плейлист	Delete playlist
+Плейлист исчезнет из медиатеки на всех устройствах. Вернуть оригинал не получится. Если сохранился список песен, по нему можно будет создать копию.	The playlist will disappear from your library on all devices. The original cannot be restored. If a track list was saved, you can use it to create a copy.
+Добавить повторно?	Add again?
+Добавить повторно	Add again
+Сохраняем в Apple Music…	Saving to Apple Music…
+У вас пока нет плейлистов, которые можно редактировать.	You don’t have any editable playlists yet.
+Поиск по плейлистам	Search playlists
+Загружаем плейлисты…	Loading playlists…
+Убрать «{}» из «{}»? Песня останется в медиатеке.	Remove “{}” from “{}”? The song will remain in your library.
+Обновить список	Refresh list
+Переместить выше	Move up
+Переместить ниже	Move down
+В этом плейлисте пока нет доступных песен.	There are no playable songs in this playlist yet.
+Добавить песни	Add songs
+Восстановить плейлист	Restore playlist
+Восстановить	Restore
+Здесь показаны ранее открытые плейлисты, которых сейчас нет в вашей медиатеке Apple Music.	These previously opened playlists are missing from your Apple Music library.
+Нет сохранённых списков песен для восстановления.	No saved track lists are available to restore.
+В Apple Music будет создан новый приватный плейлист с песнями в сохранённом порядке. Старая ссылка и подписчики не восстановятся.	Apple Music will create a new private playlist with the songs in their saved order. The original link and followers cannot be restored.
+Название песни или исполнитель	Song or artist
+Выбранные песни	Selected songs
+Найдите и отметьте песни, которые хотите добавить.	Search for songs and select the ones you want to add.
+Добавить · {}	Add · {}
+В плейлист «{}»	Add to “{}”
 Страница релиза	Release page
 Плавный переход	Crossfade
 Конец песни затихает, следующая нарастает. Песни не накладываются: ядро играет одну за раз.	The end of a song fades out and the next one fades in. They do not overlap: the core plays one song at a time.

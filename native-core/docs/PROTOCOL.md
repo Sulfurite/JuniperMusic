@@ -8,7 +8,7 @@ Error codes: `invalid`, `unsupported`, `setup`, `signIn`, `busy`, `unavailable`.
 
 | Method | Parameters | Result |
 | --- | --- | --- |
-| `hello` | none | protocol version, core version, formats, `liveRadio` capability, device IDs |
+| `hello` | none | protocol version, core version, formats, `liveRadio` and `normalization` capabilities, device IDs |
 | `doctor` | none | helper/session presence, without account values |
 | `setup` | none | download and verify runtime dependencies |
 | `auth` | none | open local account/password/OTP dialogs and persist native session |
@@ -20,6 +20,7 @@ Error codes: `invalid`, `unsupported`, `setup`, `signIn`, `busy`, `unavailable`.
 | `pause`, `resume` | none | change output state |
 | `seek` | `position` (ms), optional `quality` | seek in the current song and retain pause and volume |
 | `volume` | `percent` (finite 0–100) | change volume, including mute |
+| `normalization` | `mode` of `off` (default), `quiet`, `normal` or `loud` | adjust perceived song loudness independently of output volume |
 | `quality` | `quality`: `hires`, `lossless` or `aac` | quality used for the next play/seek; `aac` requires `hello.formats` to include `aac` |
 | `devices` | none | system default output |
 | `stop` | none | discard queued PCM; keep the SDK helper for reuse |
@@ -37,6 +38,10 @@ State example:
 Statuses: `idle`, `buffering`, `playing`, `paused`, `ended`, `error`. `buffering` is active playback intent and is not an end-of-track signal. `error` includes a safe error category. `format` describes the decoded source; `outputRate` reports the backend's available output-rate measurement, which is not proof of end-to-end device format or bit-perfect output.
 
 Native outputs may add `outputStats` with `underruns`, `queuedFrames`, and `capacityFrames`. Frames use the source sample rate. The underrun counter records an empty output queue while active, excluding intentional pause, cancellation and normal end-of-input. These are local output-health counters, without credentials, URLs or audio samples; they do not prove bit-perfect output or replace a listening check. Output capacity is approximately two seconds at each source sample rate. At most one encrypted HLS segment is prefetched ahead of the current segment, and it is discarded on cancellation.
+
+When `hello.normalization` is true, the client can request a target of −19, −14 or −11 LUFS with `quiet`, `normal` or `loud`. The setting applies to newly decoded mono and stereo song audio. Already queued audio may take about two seconds to play out. The mode survives seeking and changing songs until the client changes it or the core exits. Radio bypasses this processing.
+
+On first play, the decoder measures K-weighted audio in overlapping 400 ms windows with absolute and relative gating. Gain changes as the track estimate settles. A linked limiter holds sample peaks to −1 dBFS and gain increases are capped at 12 dB, so some material can remain below target. Once the whole track has been measured, the private profile caches up to 4096 catalog ID, quality and LUFS entries in `loudness-v1.json` for subsequent playback and seeks. Measurement after a seek or a partial play never replaces a full-track reading.
 
 There is one decoder and one native key context in use at a time. The embedding application owns queue order. Poll state; after `ended`, choose the next track explicitly. No audio is written to disk. Incoming EOF cancels outstanding work and terminates owned helpers and dialogs.
 

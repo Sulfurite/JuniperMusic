@@ -1,9 +1,9 @@
 use super::{
     Modal, Ui,
     controls::{
-        CollectionMenu, ContextMenu, Glyph, IconButton, Loading, TrackMenu,
+        CollectionMenu, ContextMenu, Glyph, IconButton, Loading, Placeholder, TrackMenu,
     },
-    media::Cover,
+    media::{Cover, playlist_art},
     player::{
         CollectionAction, Confirmation, LibraryTab, Player, TrackAction, View,
         supports_collection_play,
@@ -119,11 +119,15 @@ pub(super) fn Content() -> Element {
                     small { {t("Для воспроизведения нужна подписка Apple Music.")} }
                 }
             } else {
-                if let Some(tab) = active_tab {
+                if active_tab == Some(LibraryTab::Playlists) {
+                    if !matches!(page, Some(Ok(_))) {
+                        div { class: "playlist-heading", h1 { {t("Все плейлисты")} } }
+                    }
+                } else if let Some(tab) = active_tab {
                     div { class: "library-heading",
                         h1 { "{tab.label()}" }
                         div { class: "tabs", "aria-label": t("Разделы медиатеки"),
-                            for candidate in LibraryTab::ALL {
+                            for candidate in LibraryTab::SECTIONS {
                                 button { key: "{candidate.label()}", "aria-pressed": (tab == candidate).to_string(),
                                     onclick: move |_| ui.update(|p| p.select_library_tab(candidate)), "{candidate.label()}"
                                 }
@@ -135,6 +139,8 @@ pub(super) fn Content() -> Element {
                 }
                 if split_artist {
                     ArtistBrowser {}
+                } else if let (Some(LibraryTab::Playlists), Some(Ok(page))) = (active_tab, &page) {
+                    PlaylistLibrary { page: VisiblePage(page.clone()) }
                 } else if let (View::Favorites, Some(Ok(page))) = (view, &page) {
                     FavoritesBody { page: VisiblePage(page.clone()) }
                 } else if player.on_radio_page() && let Some(Ok(page)) = page {
@@ -170,7 +176,7 @@ pub(super) fn Content() -> Element {
     };
     rsx! {
         for (route, body) in [(route, body)] {
-            main { key: "{route}", class: content_class, {body} }
+            main { key: "{route}", id: "juniper-content", class: content_class, {body} }
         }
     }
 }
@@ -236,11 +242,6 @@ fn PageBody(page: VisiblePage, view: View, tab: LibraryTab) -> Element {
         .iter()
         .flat_map(|group| &group.tracks)
         .filter(|track| track.playable());
-    let library_group = match (view, tab) {
-        (View::Library, LibraryTab::Albums) => Some(0),
-        (View::Library, LibraryTab::Playlists) => Some(1),
-        _ => None,
-    };
     let top = ArtistSection::TopSongs.title();
     let latest = crate::catalog::LATEST_RELEASE;
     let home_section = match view {
@@ -249,8 +250,7 @@ fn PageBody(page: VisiblePage, view: View, tab: LibraryTab) -> Element {
     };
     let home = view == View::ForYou;
     let groups = page.groups.iter().enumerate().filter(|(index, group)| {
-        library_group.is_none_or(|selected| *index == selected)
-            && home_section.is_none_or(|selected| *index == selected)
+        home_section.is_none_or(|selected| *index == selected)
             && (artist.is_none() || (group.title != top && group.title != latest))
     });
     let content_empty = groups
@@ -281,8 +281,13 @@ fn PageBody(page: VisiblePage, view: View, tab: LibraryTab) -> Element {
                 h1 { {t("Исполнители песни")} }
                 p { class: "subtle", "{item.name}" }
                 if page.empty() { p { class: "empty", {t("В каталоге Apple Music не удалось найти исполнителя этой песни.")} } }
-            } else if let Some(item) = data.cloned() {
-                CollectionHeader { item, tracks: collection_tracks.cloned().collect::<Vec<_>>() }
+            } else if let Some(mut item) = data.cloned() {
+                {
+                    if item.kind == "library-playlists" && item.track_count.is_none() {
+                        item.track_count = u32::try_from(track_count).ok();
+                    }
+                    rsx! { CollectionHeader { item, tracks: collection_tracks.clone().cloned().collect::<Vec<_>>() } }
+                }
             }
         }
         if !picks.is_empty() {
@@ -367,6 +372,7 @@ fn PageBody(page: VisiblePage, view: View, tab: LibraryTab) -> Element {
                                     HomeTracks { label: title.clone(), tracks: group_tracks.iter().take(HOME_ROW).cloned().collect::<Vec<_>>() }
                                 } else {
                                     Tracks { tracks: group_tracks, table: view == View::Library && tab == LibraryTab::Songs,
+                                        playlist: view == View::Collection && data.is_some_and(|item| item.kind.ends_with("playlists")),
                                         album_artist: album_artist.map(str::to_owned),
                                     }
                                 }
@@ -393,6 +399,13 @@ fn PageBody(page: VisiblePage, view: View, tab: LibraryTab) -> Element {
                 p { "{item.release_date}" }
                 p { {tn(track_count as u64, "{n} трек|{n} трека|{n} треков")} }
                 p { "{item.copyright}" }
+            }
+        }
+        if view == View::Collection && data.is_some_and(|item| item.kind.ends_with("playlists")) && track_count > 0 {
+            footer { class: "album-footer playlist-footer",
+                {tn(track_count as u64, "{n} трек|{n} трека|{n} треков")}
+                " · "
+                {tn(collection_tracks.map(|track| track.duration).sum::<u64>().div_ceil(60_000), "{n} мин.")}
             }
         }
     }

@@ -50,6 +50,7 @@ pub(super) enum Confirmation {
     ClearQueue,
     ReplaceQueue { tracks: Vec<Track>, shuffle: bool },
     ReplaceLibraryQueue { tracks: Vec<Track> },
+    RemovePlaylist(Box<Collection>),
     Exit,
 }
 
@@ -89,7 +90,7 @@ impl View {
 }
 
 impl LibraryTab {
-    pub(super) const ALL: [Self; 4] = [Self::Songs, Self::Artists, Self::Albums, Self::Playlists];
+    pub(super) const SECTIONS: [Self; 3] = [Self::Songs, Self::Artists, Self::Albums];
 
     pub(super) fn label(self) -> &'static str {
         match self {
@@ -116,6 +117,7 @@ pub(super) enum CollectionAction {
     Shuffle,
     Next,
     Append,
+    Playlist,
 }
 
 pub(super) fn supports_collection_play(item: &Collection) -> bool {
@@ -137,6 +139,7 @@ pub(super) enum TrackAction {
     Play,
     Next,
     Queue,
+    Playlist,
     Favorite,
     Library,
     Artist,
@@ -244,6 +247,16 @@ impl Recovery {
     }
 }
 
+#[derive(Default, Clone, Copy, PartialEq, Eq)]
+pub(super) enum UpdateState {
+    #[default]
+    Idle,
+    Checking,
+    Current,
+    Installing,
+    Failed(&'static str),
+}
+
 pub(super) struct Player {
     pub(super) engine: Option<Engine>,
     pub(super) connection: Connection,
@@ -275,6 +288,9 @@ pub(super) struct Player {
     pub(super) notice: Option<(&'static str, Instant)>,
     /// A newer release, found this run.
     pub(super) update: Option<crate::update::Release>,
+    pub(super) update_state: UpdateState,
+    pub(super) normalization_supported: Option<bool>,
+    pub(super) playlists: super::playlists::Playlists,
     pub(super) generation: u64,
     pub(super) end_gate: EndGate,
     /// The generation whose ending is fading out for a crossfade.
@@ -369,6 +385,9 @@ impl Player {
             library_pending: HashSet::new(),
             notice: None,
             update: None,
+            update_state: UpdateState::Idle,
+            normalization_supported: None,
+            playlists: Default::default(),
             generation: 0,
             end_gate: EndGate::default(),
             fade_out: None,
@@ -435,6 +454,10 @@ impl Player {
     }
 
     pub(super) fn refresh(&mut self) {
+        self.request_page(false);
+    }
+
+    fn request_page(&mut self, force: bool) {
         self.request += 1;
 
         let query = match self.view {
@@ -445,7 +468,8 @@ impl Player {
             View::Library if self.library_tab == LibraryTab::Artists => {
                 Some(ViewQuery::LibraryArtists)
             }
-            View::Library => Some(ViewQuery::Library),
+            View::Library if self.library_tab == LibraryTab::Playlists => Some(ViewQuery::LibraryPlaylists),
+            View::Library => Some(ViewQuery::LibraryAlbums),
             View::Favorites => Some(ViewQuery::Favorites(
                 self.settings.favorites_playlist.clone(),
             )),
@@ -472,7 +496,12 @@ impl Player {
         });
         self.page_query.clone_from(&query);
         self.refresh_artist_data();
-        self.send(Command::Page(self.request, query));
+        self.send(Command::Page(self.request, query, force));
+    }
+
+    pub(super) fn reload_playlists(&mut self) {
+        if !self.has_catalog() || self.playlists.busy() { return; }
+        self.open_library_tab(LibraryTab::Playlists, true);
     }
 
     pub(super) fn receive(&mut self, event: Event) {
@@ -555,7 +584,10 @@ impl Player {
                     }
                 }
             }
-            Event::Page(id, result) if id == self.request => {
+            Event::Page(id, mut result) if id == self.request => {
+                if matches!(self.page_query, Some(ViewQuery::LibraryPlaylists)) && let Ok(page) = &mut result {
+                    self.playlists.library(page);
+                }
                 if let Err(error) = result
                     && self.page.as_ref().is_some_and(Result::is_ok)
                 {
@@ -599,11 +631,42 @@ impl Player {
                 self.stores_error = None;
             }
             Event::Storefronts(Err(error)) => self.stores_error = Some(error),
-            Event::Update(release) => {
-                if release.is_some() && self.update.is_none() {
-                    self.notice(t("Вышла новая версия Juniper Music: ссылка — в настройках, раздел «Основные»."));
+            Event::NormalizationSupported(supported) => self.normalization_supported = Some(supported),
+            Event::Playlists(id, result) => self.playlists.receive(id, result),
+            Event::PlaylistSaved(id, result) => {
+                if self.playlists.moving() {
+                    self.pages.retain(|(query, _)| !matches!(query, ViewQuery::Collection(item) if item.kind == "library-playlists"));
+                    self.finish_playlist_move(id, result.err());
+                    return;
                 }
-                self.update = release.or(self.update.take());
+                let new_playlist = matches!(result, Ok(Some(_)));
+                if let Some(item) = self.playlists.saved(id, result) {
+                    self.pages.retain(|(query, _)| !matches!(query, ViewQuery::LibraryPlaylists)
+                        && !matches!(query, ViewQuery::Collection(item) if item.kind == "library-playlists"));
+                    if new_playlist { self.send(Command::LibraryIds); }
+                    let active = self.view == View::Collection && self.collection.as_ref()
+                        .is_some_and(|current| current.kind == item.kind && current.id == item.id);
+                    for location in self.navigation.iter_mut().chain(self.forward.iter_mut()) {
+                        if location.collection.as_ref().is_some_and(|old| old.kind == item.kind && old.id == item.id) {
+                            location.collection = Some(item.clone());
+                        }
+                    }
+                    if active { self.collection = Some(item); }
+                    if self.view == View::Library || active {
+                        self.refresh();
+                    }
+                    self.notice(t("Плейлист сохранён в Apple Music."));
+                }
+            }
+            Event::Update(Ok(release)) => {
+                if release.is_some() && self.update.is_none() {
+                    self.notice(t("Доступно обновление Juniper Music. Откройте настройки → Основные."));
+                }
+                self.update_state = if release.is_none() { UpdateState::Current } else { UpdateState::Idle };
+                self.update = release;
+            }
+            Event::Update(Err(error)) | Event::UpdatePrepared(Err(error)) => {
+                self.update_state = UpdateState::Failed(error.message());
             }
             Event::Playback(generation, state) if generation == self.generation => {
                 if state.status == Playback::Playing && self.logged_playback != Some(generation) && self.radio.is_none() {
@@ -672,21 +735,30 @@ impl Player {
                 match result {
                     Ok(changed) => {
                         let now = Instant::now();
+                        let playlist = key.kind == crate::catalog::FavoriteKind::Playlist;
+                        let removed_playlist = !wanted && playlist;
+                        if removed_playlist { self.playlists.forget(&key.id); }
+                        let leave_playlist = removed_playlist && self.view == View::Collection
+                            && self.collection.as_ref().is_some_and(|item| item.id == key.id);
                         self.library_overrides.insert(key, (wanted, now));
                         self.library_overrides.insert(changed, (wanted, now));
-                        self.pages.retain(|(query, _)| {
-                            !matches!(
-                                query,
-                                ViewQuery::Library | ViewQuery::LibrarySongs | ViewQuery::LibraryArtists
-                            )
+                        self.pages.retain(|(query, _)| match query {
+                            ViewQuery::LibraryPlaylists => !playlist,
+                            ViewQuery::LibraryAlbums | ViewQuery::LibrarySongs | ViewQuery::LibraryArtists => playlist,
+                            _ => true,
                         });
-                        self.library_artists = None;
+                        if !playlist { self.library_artists = None; }
                         self.notice(if wanted {
                             t("Добавлено в медиатеку Apple Music.")
                         } else {
                             t("Удалено из медиатеки Apple Music.")
                         });
                         self.send(Command::LibraryIds);
+                        if leave_playlist {
+                            self.view = View::Library;
+                            self.library_tab = LibraryTab::Playlists;
+                            self.collection = None;
+                        }
                         if self.view == View::Library {
                             self.refresh();
                         }
@@ -783,9 +855,26 @@ impl Player {
         if self.engine.is_none() || !self.settings.check_updates || !crate::update::due(self.settings.update_checked_at, now) {
             return;
         }
-        self.settings.update_checked_at = now;
+        self.check_updates();
+    }
+
+    pub(super) fn check_updates(&mut self) {
+        if self.engine.is_none() || matches!(self.update_state, UpdateState::Checking | UpdateState::Installing) {
+            return;
+        }
+        self.update_state = UpdateState::Checking;
+        self.settings.update_checked_at = time::OffsetDateTime::now_utc().unix_timestamp();
         self.changed();
         self.send(Command::CheckUpdate);
+    }
+
+    pub(super) fn install_update(&mut self) {
+        if self.engine.is_some() && !matches!(self.update_state, UpdateState::Checking | UpdateState::Installing)
+            && let Some(release) = self.update.as_ref().filter(|r| r.installable())
+        {
+            self.update_state = UpdateState::Installing;
+            self.send(Command::InstallUpdate(release.clone()));
+        }
     }
 
     pub(super) fn notice(&mut self, text: &'static str) {
@@ -832,7 +921,6 @@ impl Player {
             artist: String::new(),
             store: track.store.clone(),
             art: None,
-            mosaic: Vec::new(),
             genre: String::new(),
             year: String::new(),
             explicit: false,
@@ -854,6 +942,7 @@ impl Player {
             name_logo: None,
             url: None,
             live: false,
+            can_edit: false,
         });
     }
 
@@ -904,13 +993,17 @@ impl Player {
     }
 
     pub(super) fn select_library_tab(&mut self, tab: LibraryTab) {
+        self.open_library_tab(tab, false);
+    }
+
+    fn open_library_tab(&mut self, tab: LibraryTab, force: bool) {
         if self.view != View::Library || self.library_tab != tab {
             self.remember_view();
             self.view = View::Library;
             self.library_tab = tab;
             self.artist_info = false;
-            self.refresh();
-        }
+        } else if !force { return; }
+        self.request_page(force);
     }
 
     pub(super) fn active_library_tab(&self) -> Option<LibraryTab> {
@@ -992,11 +1085,15 @@ impl Player {
         self.stores.clear();
         self.stores_error = None;
         self.connection = Connection::Connecting(t("Проверяем Native Core…"));
+        self.normalization_supported = None;
         self.send(Command::Connect(
             self.settings.core.clone(),
             self.effective_volume(),
             self.settings.prewarm,
         ));
+        if self.settings.normalization != crate::model::Normalization::Off {
+            self.send(Command::Normalization(self.settings.normalization));
+        }
     }
 
     pub(super) fn retry_when_due(&mut self) {
@@ -1031,6 +1128,8 @@ impl Player {
     }
 
     pub(super) fn clear_catalog(&mut self) {
+        self.playlists.disconnect();
+        if matches!(self.confirmation, Some(Confirmation::RemovePlaylist(_))) { self.confirmation = None; }
         self.wave_pending = false;
         self.request += 1;
         self.pages.clear();
@@ -1097,6 +1196,7 @@ impl Player {
             return;
         }
         match action {
+            CollectionAction::Playlist => self.choose_playlist(tracks),
             CollectionAction::Play => self.play_collection(tracks, false),
             CollectionAction::Shuffle => self.play_collection(tracks, true),
             CollectionAction::Next | CollectionAction::Append => {
@@ -1332,6 +1432,7 @@ impl Player {
     pub(super) fn track_action(&mut self, track: &Track, action: TrackAction) {
         match action {
             TrackAction::Play => self.play(track.clone()),
+            TrackAction::Playlist => self.choose_playlist(vec![track.clone()]),
             TrackAction::Next => {
                 self.settings.queue.upcoming.insert(0, track.clone());
                 self.changed();
@@ -1453,8 +1554,13 @@ impl Player {
         FavoriteControl { active, busy, enabled: self.has_catalog() && key.is_some() && !busy, label, tooltip }
     }
 
-    /// Adds a song, album or playlist to the Apple Music library, or removes it when it is in it.
     pub(super) fn toggle_library(&mut self, target: FavoriteTarget) {
+        let wanted = !self.in_library(&target);
+        self.request_library_change(target, wanted);
+    }
+
+    /// Honor the action the user saw, even when the library index has since refreshed.
+    pub(super) fn request_library_change(&mut self, target: FavoriteTarget, wanted: bool) {
         if !self.has_catalog() {
             self.notice(t(LIBRARY_SIGN_IN));
             return;
@@ -1463,10 +1569,37 @@ impl Player {
             self.notice(library_error(ApiError::NotInCatalog));
             return;
         };
-        if self.library_pending.contains(&key) {
+        if self.library_pending.contains(&key) || wanted == self.in_library(&target) {
             return;
         }
-        let wanted = !self.in_library(&target);
+        // A catalog playlist can resolve to the user's own library playlist.
+        if key.kind == crate::catalog::FavoriteKind::Playlist && !wanted {
+            if !self.playlists.busy() && self.confirmation.is_none()
+                && let FavoriteTarget::Collection(item) = target
+            {
+                self.confirmation = Some(Confirmation::RemovePlaylist(item));
+            }
+            return;
+        }
+        self.send_library_change(target, key, wanted);
+    }
+
+    pub(super) fn confirm_playlist_removal(&mut self, expected: &Collection) {
+        if !matches!(&self.confirmation, Some(Confirmation::RemovePlaylist(item)) if item.as_ref() == expected) {
+            return;
+        }
+        let Some(Confirmation::RemovePlaylist(item)) = self.confirmation.take() else { return };
+        let target = FavoriteTarget::Collection(item);
+        let state = self.library_control(&target);
+        if state.active && state.enabled
+            && let Some(key) = target.library_key()
+            && key.kind == crate::catalog::FavoriteKind::Playlist
+        {
+            self.send_library_change(target, key, false);
+        }
+    }
+
+    fn send_library_change(&mut self, target: FavoriteTarget, key: FavoriteKey, wanted: bool) {
         self.library_pending.insert(key.clone());
         self.library_overrides.insert(key, (wanted, Instant::now()));
         self.send(Command::Library(target, wanted));
@@ -1505,8 +1638,12 @@ impl Player {
     pub(super) fn library_control(&self, target: &FavoriteTarget) -> FavoriteControl {
         let key = target.library_key();
         let active = self.has_catalog() && self.in_library(target);
-        let busy = key.as_ref().is_some_and(|key| self.library_pending.contains(key));
-        let label = if active {
+        let removing_playlist = active && key.as_ref().is_some_and(|k| k.kind == crate::catalog::FavoriteKind::Playlist);
+        let busy = key.as_ref().is_some_and(|key| self.library_pending.contains(key))
+            || (self.playlists.busy() && removing_playlist);
+        let label = if removing_playlist {
+            t("Удалить плейлист из медиатеки…")
+        } else if active {
             t("Удалить из медиатеки Apple Music")
         } else {
             t("Добавить в медиатеку Apple Music")
@@ -2359,6 +2496,58 @@ mod tests {
             player.page.as_ref().unwrap().as_ref().unwrap(),
             &artists
         ));
+    }
+
+    #[test]
+    fn both_playlist_kinds_require_confirmation_for_the_exact_playlist() {
+        for kind in ["library-playlists", "playlists"] {
+            let mut player = signed_in();
+            let item = Collection {
+                kind: kind.into(),
+                id: "p.42".into(),
+                name: "Evening Mix".into(),
+                ..Default::default()
+            };
+            let target = FavoriteTarget::Collection(Box::new(item.clone()));
+            let key = target.library_key().unwrap();
+            player.receive(Event::LibraryIds(HashSet::from([key.clone()])));
+            // An Add button rendered before the index arrived may only add.
+            player.request_library_change(target.clone(), true);
+            assert!(player.confirmation.is_none());
+            assert!(player.library_pending.is_empty());
+
+            player.request_library_change(target.clone(), false);
+            assert!(matches!(player.confirmation, Some(Confirmation::RemovePlaylist(_))));
+            assert!(player.library_pending.is_empty());
+            assert!(player.in_library(&target));
+            player.confirm_playlist_removal(&Collection { id: "p.other".into(), ..item.clone() });
+            assert!(player.library_pending.is_empty());
+            player.confirmation = None;
+            player.confirm_playlist_removal(&item);
+            assert!(player.library_pending.is_empty());
+
+            player.request_library_change(target.clone(), false);
+            player.confirm_playlist_removal(&item);
+            assert!(player.confirmation.is_none());
+            assert!(player.library_pending.contains(&key));
+            assert!(!player.in_library(&target));
+            player.receive(Event::Library(key, false, Err(ApiError::Network)));
+            assert!(player.in_library(&target));
+        }
+    }
+
+    #[test]
+    fn playlist_removal_cannot_turn_into_add_if_the_playlist_is_already_gone() {
+        let mut player = signed_in();
+        let item = Collection { kind: "playlists".into(), id: "pl.42".into(), ..Default::default() };
+        let target = FavoriteTarget::Collection(Box::new(item.clone()));
+        player.receive(Event::LibraryIds(HashSet::from([target.library_key().unwrap()])));
+        player.request_library_change(target, false);
+        assert!(matches!(player.confirmation, Some(Confirmation::RemovePlaylist(_))));
+        player.receive(Event::LibraryIds(HashSet::new()));
+        player.confirm_playlist_removal(&item);
+        assert!(player.library_pending.is_empty());
+        assert!(player.confirmation.is_none());
     }
 
     #[test]

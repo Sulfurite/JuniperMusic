@@ -1,12 +1,14 @@
 //! Song lists and their rows.
 
 use super::*;
+use crate::desktop::playlists::drag;
 
 #[component]
 pub(super) fn Tracks(
     tracks: Vec<Track>,
     #[props(default)] queue: bool,
     #[props(default)] table: bool,
+    #[props(default)] playlist: bool,
     #[props(default)] album_artist: Option<String>,
 ) -> Element {
     let album = album_artist.is_some();
@@ -56,7 +58,7 @@ pub(super) fn Tracks(
             if reversed { order.reverse() } else { order }
         });
     }
-    let library_order = table.then(|| {
+    let library_order = (table || playlist).then(|| {
         Arc::new(
             order
                 .iter()
@@ -65,7 +67,17 @@ pub(super) fn Tracks(
         )
     });
     rsx! {
-        div { class: "track-list", class: if table { "song-table" }, class: if album { "album-tracks" },
+        div { class: "track-list", class: if table { "song-table" }, class: if album { "album-tracks" }, class: if playlist { "playlist-tracks" },
+            if playlist {
+                div { class: "track-columns track-grid",
+                    span {}
+                    span { {t("Песня")} }
+                    span { {t("Артист")} }
+                    span { class: "column-3", {t("Альбом")} }
+                    span { class: "column-1", {t("Время")} }
+                    span {}
+                }
+            }
             if table {
                 div { class: "track-columns track-grid",
                     span { class: "track-index", "#" }
@@ -157,7 +169,8 @@ pub(super) fn TrackRow(
     let open_album = track.clone();
     let enabled = track.playable() && player.playable();
     let artist_enabled = !track.artist.trim().is_empty() && player.has_catalog();
-    let favorite = (album || table) && player.remote_favorite(&track);
+    let playlist = !table && library_order.is_some();
+    let favorite = (album || table || playlist) && player.remote_favorite(&track);
     let date = track.date_added.and_then(date_added);
     let plays = track
         .play_count
@@ -169,9 +182,29 @@ pub(super) fn TrackRow(
         t("Прослушивания в Juniper")
     };
     let menu_order = library_order.clone();
+    let editable = playlist && player.view == View::Collection
+        && player.page.as_ref().and_then(|p| p.as_ref().ok()).and_then(|page| page.collection.as_ref()).is_some_and(|item| item.can_edit);
+    let draggable = editable && !player.playlists.busy();
+    let marker = use_memo(move || playlist.then(|| drag::marker(index)).flatten());
+    let mut context = menu.on_context_down(ui);
     rsx! {
-        div { class: "track-row track-grid", "data-active": active.to_string(), onmousedown: menu.on_context_down(ui), oncontextmenu: menu.on_context(ui),
-            span { class: "track-index", "{position + 1}" }
+        div { class: "track-row track-grid", "data-active": active.to_string(), "data-drop": if draggable { marker() } else { None },
+            "data-reorder": draggable.then_some("true"),
+            onmousedown: move |event| {
+                if draggable { drag::start(ui, index, &event); }
+                context(event);
+            },
+            onmousemove: move |event| if draggable { drag::over(ui, index, event); },
+            onmouseup: move |event| if draggable { drag::release(ui, index, event); },
+            oncontextmenu: menu.on_context(ui),
+            span { class: "track-index", title: draggable.then(|| t("Перетащите, чтобы изменить порядок песен")),
+                if playlist {
+                    if favorite { span { title: t("Избранное Apple Music"), Glyph { name: "star-filled" } } }
+                } else {
+                    span { "{position + 1}" }
+                }
+                if draggable { Glyph { name: "grip" } }
+            }
             button { class: "track-name", disabled: !enabled, onclick: move |_| ui.transport(|p| {
                 if queue { p.track_action(&play, TrackAction::Jump(index)); }
                 else if let Some(order) = &library_order { p.play_library_from(order, position); }
@@ -191,7 +224,7 @@ pub(super) fn TrackRow(
                     FavoriteMark {}
                 }
             }
-            time { class: "track-duration", "{time_text(track.duration)}" }
+            if !playlist { time { class: "track-duration", "{time_text(track.duration)}" } }
             if album {
                 if favorite { FavoriteMark {} } else { span { class: "track-badges" } }
             } else {
@@ -201,6 +234,7 @@ pub(super) fn TrackRow(
                 button { class: "track-album", title: "{track.album}", disabled: !player.has_catalog() || !track.playable() || track.album.is_empty(),
                     onclick: move |_| ui.update(|p| p.track_action(&open_album, TrackAction::Album)), "{track.album}"
                 }
+                if playlist { time { class: "track-duration", "{time_text(track.duration)}" } }
                 if table {
                     span { class: "track-added", title: date.as_deref().unwrap_or(t("Apple Music не предоставил дату добавления")), {date.as_deref().unwrap_or("—")} }
                     span { class: "track-genre", title: "{track.genre}", "{track.genre}" }
@@ -209,6 +243,7 @@ pub(super) fn TrackRow(
             }
             ContextMenu { scope: menu, label: t("Действия с треком"), class: "track-menu",
                 TrackMenu { track: track.clone(), queue_index: queue.then_some(index),
+                    playlist_index: editable.then_some(index),
                     library: menu_order.map(|order| (order, position)),
                 }
             }

@@ -65,7 +65,11 @@ pub enum Event {
     AuthStage(AuthStage),
     AuthFinished(Result<(), &'static str>),
     /// A release newer than this build, answering `Command::CheckUpdate`.
-    Update(Option<crate::update::Release>),
+    Update(Result<Option<crate::update::Release>, crate::update::UpdateError>),
+    UpdatePrepared(Result<(), crate::update::UpdateError>),
+    NormalizationSupported(bool),
+    Playlists(u64, Result<Vec<catalog::Collection>, ApiError>),
+    PlaylistSaved(u64, Result<Option<Box<catalog::Collection>>, ApiError>),
 }
 
 pub enum Command {
@@ -80,7 +84,7 @@ pub enum Command {
     },
     AuthCode(Zeroizing<String>),
     AuthCancel,
-    Page(u64, Option<ViewQuery>),
+    Page(u64, Option<ViewQuery>, bool),
     /// The search window's query; a newer one replaces it, `None` cancels it.
     Search(u64, Option<ViewQuery>),
     CollectionTracks(u64, Box<crate::catalog::Collection>),
@@ -109,6 +113,7 @@ pub enum Command {
         quality: Quality,
     },
     Volume(f32),
+    Normalization(crate::model::Normalization),
     /// Moves the volume to `to` over `over`, once the requested song plays; `Volume` cancels it.
     Fade { to: f32, over: Duration },
     /// Adds (`true`) or removes an item from the Apple Music favorites.
@@ -119,11 +124,19 @@ pub enum Command {
     Library(catalog::FavoriteTarget, bool),
     /// Every song, album and playlist in the Apple Music library.
     LibraryIds,
+    Playlists(u64),
+    RecoverablePlaylists(u64),
+    RestorePlaylist(u64, Box<catalog::Collection>),
+    CreatePlaylist(u64, String, String, Vec<Track>),
+    AppendPlaylist(u64, String, Vec<Track>, bool),
+    EditPlaylistInfo(u64, String, String, String),
+    EditPlaylistTracks(u64, String, Vec<Track>, Vec<usize>),
     Lyrics(u64, Option<Track>, lyrics::SpicyMode),
     /// Dominant colour of an artwork template, answered with `Event::CoverTone`.
     CoverTone(String),
     /// Asks GitHub for a newer release, answered with `Event::Update`.
     CheckUpdate,
+    InstallUpdate(crate::update::Release),
 }
 
 #[derive(Clone)]
@@ -395,6 +408,7 @@ impl Actor {
             | Command::Toggle
             | Command::Seek { .. }
             | Command::Volume(_)
+            | Command::Normalization(_)
             | Command::Fade { .. } => self.playback_command(command, resolved).await,
             Command::Lyrics(..)
             | Command::CoverTone(_) => self.lyrics_command(command),
@@ -402,6 +416,14 @@ impl Actor {
             | Command::Search(..)
             | Command::CollectionTracks(..)
             | Command::CheckUpdate
+            | Command::InstallUpdate(_)
+            | Command::Playlists(_)
+            | Command::RecoverablePlaylists(_)
+            | Command::RestorePlaylist(..)
+            | Command::CreatePlaylist(..)
+            | Command::AppendPlaylist(..)
+            | Command::EditPlaylistInfo(..)
+            | Command::EditPlaylistTracks(..)
             | Command::Storefronts
             | Command::Wave(..)
             | Command::StationTracks(..)
@@ -607,6 +629,14 @@ impl Actor {
                     Err(error) => self.events.send(Event::Notice(error.message())),
                 }
             }
+            Command::Normalization(mode) => {
+                if self.hello.as_ref().is_some_and(|hello| hello.normalization)
+                    && let Some(core) = &self.core
+                    && let Err(error) = core.rpc.call::<bool>("normalization", Some(json!({"mode": mode.wire()}))).await
+                {
+                    self.handle_control_error(error).await;
+                }
+            }
             Command::Volume(percent) => {
                 self.fade = None;
                 self.set_volume(percent).await;
@@ -663,7 +693,7 @@ impl Actor {
     /// Apple Music catalogue pages, search, stations, favourites and outside data.
     fn catalog_command(&mut self, command: Command) {
         match command {
-            Command::Page(id, query) => {
+            Command::Page(id, query, force) => {
                 let Some(query) = query else { return };
                 let Some(catalog) = self.catalog.clone() else {
                     self.events.send(Event::Page(id, Err(ApiError::NoSession)));
@@ -672,6 +702,13 @@ impl Actor {
                 let events = self.events.clone();
                 let search = matches!(query, ViewQuery::Search(..));
                 let job = tokio::spawn(async move {
+                    if query == ViewQuery::LibraryPlaylists {
+                        let result = catalog.playlist_listing(force, |page| {
+                            events.send(Event::Page(id, Ok(page)));
+                        }).await;
+                        events.send(Event::Page(id, result));
+                        return;
+                    }
                     if let Some(cached) = catalog.cached_page(&query).await {
                         events.send(Event::Page(id, Ok(cached)));
                     }
@@ -734,6 +771,53 @@ impl Actor {
             Command::CheckUpdate => {
                 let events = self.events.clone();
                 tokio::spawn(async move { events.send(Event::Update(crate::update::check().await)) });
+            }
+            Command::InstallUpdate(release) => {
+                let events = self.events.clone();
+                tokio::spawn(async move { events.send(Event::UpdatePrepared(crate::update::install(release).await)) });
+            }
+            Command::Playlists(id) | Command::RecoverablePlaylists(id) => {
+                self.library_adds.retain(|task| !task.is_finished());
+                let catalog = self.catalog.clone();
+                let events = self.events.clone();
+                self.library_adds.push(tokio::spawn(async move {
+                    let result = match catalog {
+                        Some(catalog) if matches!(command, Command::RecoverablePlaylists(_)) => catalog.recoverable_playlists().await,
+                        Some(catalog) => catalog.editable_playlists(|items| {
+                            events.send(Event::Playlists(id, Ok(items)));
+                        }).await,
+                        None => Err(ApiError::NoSession),
+                    };
+                    events.send(Event::Playlists(id, result));
+                }));
+            }
+            Command::CreatePlaylist(id, ..) | Command::AppendPlaylist(id, ..)
+            | Command::RestorePlaylist(id, ..)
+            | Command::EditPlaylistInfo(id, ..) | Command::EditPlaylistTracks(id, ..) => {
+                self.library_adds.retain(|task| !task.is_finished());
+                let catalog = self.catalog.clone();
+                let events = self.events.clone();
+                self.library_adds.push(tokio::spawn(async move {
+                    let result = match (catalog, command) {
+                        (Some(catalog), Command::RestorePlaylist(_, item)) => {
+                            catalog.restore_playlist(*item).await.map(|item| Some(Box::new(item)))
+                        }
+                        (Some(catalog), Command::CreatePlaylist(_, name, description, tracks)) => {
+                            catalog.create_playlist(&name, &description, tracks).await.map(|item| Some(Box::new(item)))
+                        }
+                        (Some(catalog), Command::AppendPlaylist(_, playlist, tracks, duplicates)) => {
+                            catalog.append_playlist(&playlist, tracks, duplicates).await.map(|_| None)
+                        }
+                        (Some(catalog), Command::EditPlaylistInfo(_, playlist, name, description)) => {
+                            catalog.update_playlist_info(&playlist, &name, &description).await.map(|_| None)
+                        }
+                        (Some(catalog), Command::EditPlaylistTracks(_, playlist, original, order)) => {
+                            catalog.update_playlist_tracks(&playlist, original, order).await.map(|_| None)
+                        }
+                        _ => Err(ApiError::NoSession),
+                    };
+                    events.send(Event::PlaylistSaved(id, result));
+                }));
             }
             Command::Storefronts => {
                 abort(&mut self.stores);
@@ -902,6 +986,7 @@ impl Actor {
                 return Err(Connection::Fault(CoreError::Setup));
             }
         }
+        self.events.send(Event::NormalizationSupported(hello.normalization));
         self.hello = Some(hello);
         let _: Value = core
             .rpc
@@ -968,7 +1053,7 @@ impl Actor {
                     for query in [
                         ViewQuery::LibrarySongs,
                         ViewQuery::LibraryArtists,
-                        ViewQuery::Library,
+                        ViewQuery::LibraryAlbums,
                     ] {
                         let _ = catalog.page(query).await;
                     }

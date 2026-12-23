@@ -48,6 +48,39 @@ impl Track {
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Normalization {
+    #[default]
+    Off,
+    Quiet,
+    Normal,
+    Loud,
+}
+
+impl Normalization {
+    pub const ALL: [Self; 4] = [Self::Off, Self::Quiet, Self::Normal, Self::Loud];
+
+    pub fn wire(self) -> &'static str {
+        match self {
+            Self::Off => "off",
+            Self::Quiet => "quiet",
+            Self::Normal => "normal",
+            Self::Loud => "loud",
+        }
+    }
+
+    pub fn label(self) -> &'static str {
+        use crate::i18n::t;
+        match self {
+            Self::Off => t("Выключена"),
+            Self::Quiet => t("Тихо · −19 LUFS"),
+            Self::Normal => t("Обычно · −14 LUFS"),
+            Self::Loud => t("Громко · −11 LUFS"),
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Quality {
     #[default]
     Lossless,
@@ -905,6 +938,7 @@ pub struct Settings {
     pub volume: f32,
     /// Seconds over which a song fades out and the next fades in; 0 turns it off.
     pub crossfade: u8,
+    pub normalization: Normalization,
     pub quality: Quality,
     pub repeat: Repeat,
     pub shuffle: bool,
@@ -958,6 +992,7 @@ impl Default for Settings {
             region: String::new(),
             volume: 25.0,
             crossfade: 0,
+            normalization: Normalization::Off,
             quality: Quality::default(),
             repeat: Repeat::default(),
             shuffle: false,

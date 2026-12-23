@@ -30,6 +30,8 @@ impl Catalog {
             language: None,
             languages: Vec::new(),
             pages: Mutex::default(),
+            playlist_load: tokio::sync::Mutex::default(),
+            playlist_write: tokio::sync::Mutex::default(),
             library_cache,
             cache_folder,
             favorites: Mutex::default(),
@@ -131,12 +133,7 @@ impl Catalog {
         url: Url,
         query: &[(&str, &str)],
     ) -> Result<Response, ApiError> {
-        let mut request = self
-            .client
-            .request(method.clone(), url.clone())
-            .query(query)
-            .header("Authorization", self.developer.clone())
-            .header("Music-User-Token", self.user.clone());
+        let mut request = self.authorized(method.clone(), url.clone()).query(query);
         if method != Method::GET {
             // A POST without a body (a station's next songs) needs its length, or the CDN in
             // front of the API answers `411 Length Required`.
@@ -147,12 +144,22 @@ impl Catalog {
         if !status.is_success() {
             crate::journal::warn("catalog", format!("{method} {} answered {status}", url.path()));
         }
-        match status {
-            status if status.is_success() => Ok(response),
-            StatusCode::UNAUTHORIZED | StatusCode::FORBIDDEN => Err(ApiError::Authorization),
-            StatusCode::TOO_MANY_REQUESTS => Err(ApiError::RateLimited),
-            _ => Err(ApiError::Unavailable),
-        }
+        checked_response(response)
+    }
+
+    pub(super) fn authorized(&self, method: Method, url: Url) -> reqwest::RequestBuilder {
+        self.client.request(method, url)
+            .header("Authorization", self.developer.clone())
+            .header("Music-User-Token", self.user.clone())
+    }
+}
+
+pub(super) fn checked_response(response: Response) -> Result<Response, ApiError> {
+    match response.status() {
+        status if status.is_success() => Ok(response),
+        StatusCode::UNAUTHORIZED | StatusCode::FORBIDDEN => Err(ApiError::Authorization),
+        StatusCode::TOO_MANY_REQUESTS => Err(ApiError::RateLimited),
+        _ => Err(ApiError::Unavailable),
     }
 }
 

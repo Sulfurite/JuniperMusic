@@ -23,6 +23,10 @@ mod update;
 mod yandex;
 
 fn main() {
+    #[cfg(windows)]
+    if update::handle_startup() {
+        return;
+    }
     // A second launch brings the open window forward instead of opening another.
     if !instance::claim() {
         return;

@@ -156,6 +156,7 @@ func (s *Server) Call(ctx context.Context, r Request) (any, error) {
 		StationID   string   `json:"stationId"`
 		Position    int64    `json:"position"`
 		Percent     *float64 `json:"percent"`
+		Mode        string   `json:"mode"`
 		Quality     string   `json:"quality"`
 	}
 	if len(r.Params) > 0 && json.Unmarshal(r.Params, &p) != nil {
@@ -167,7 +168,7 @@ func (s *Server) Call(ctx context.Context, r Request) (any, error) {
 		if codec.HasAAC {
 			formats = append(formats, "aac")
 		}
-		return map[string]any{"protocol": ProtocolVersion, "version": Version, "formats": formats, "liveRadio": codec.HasAAC, "embeddedAuth": true, "prepareTrack": true, "devices": []string{"default"}}, nil
+		return map[string]any{"protocol": ProtocolVersion, "version": Version, "formats": formats, "liveRadio": codec.HasAAC, "embeddedAuth": true, "prepareTrack": true, "normalization": true, "devices": []string{"default"}}, nil
 	case "doctor":
 		_, he := os.Stat(s.config.Native.Helper)
 		_, te := catalog.LoadTokens(s.config.Native.Profile)
@@ -216,6 +217,8 @@ func (s *Server) Call(ctx context.Context, r Request) (any, error) {
 			return nil, errors.New("invalid")
 		}
 		return true, s.player.Volume(*p.Percent)
+	case "normalization":
+		return true, s.player.Normalization(p.Mode)
 	case "stop":
 		s.player.Stop()
 		return true, nil

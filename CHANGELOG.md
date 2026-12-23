@@ -7,6 +7,34 @@ All notable changes to Juniper Music are listed here. The format follows
 
 ## [Unreleased]
 
+## [0.2.1] - 2026-12-23
+
+### Added
+- A dedicated Playlists button in the sidebar opens a searchable, sortable list of
+  Apple Music playlists. For playlists without artwork, Juniper shows a music
+  note until the first song is added, then a gradient with the playlist name.
+- Right-click Playlists or press Shift+F10 to choose New playlist or Restore playlist.
+  When a saved track list is available for the current account, Restore playlist creates
+  a private Apple Music copy in the saved order. The copy does not inherit the original
+  link or followers.
+- Edit playlist names and descriptions, add selected songs, albums, playlists, or
+  the queue, and confirm duplicate additions.
+- Drag songs directly in an editable playlist to save their order. The song menu can also
+  move a song up or down or remove a single copy without removing it from the library.
+- Settings → Playback → Loudness normalization offers Quiet (−19 LUFS), Normal (−14 LUFS),
+  and Loud (−11 LUFS). It is off by default, uses the bundled Native Core, and skips live radio.
+
+### Changed
+- Playlists and the song picker share a five-minute cache of playlist names and
+  covers. Right-click Playlists and choose Refresh list to sync immediately.
+- Removing a playlist from the Apple Music library now requires an explicit menu
+  action and confirmation showing the playlist name. The checkmark shortcut is gone.
+- Settings → General → Updates now offers a manual check alongside daily checks. Choose
+  Update and restart to download a compatible release and verify its SHA-256 checksum.
+  Juniper attempts to roll back if installation or startup fails.
+- The release workflow packages the player and AAC-enabled Native Core together and
+  attaches the full Windows ZIP and its SHA-256 checksum to the draft release.
+
 ## [0.2.0] - 2026-12-20
 
 ### Added
@@ -75,6 +103,7 @@ Apple Music playback through Native Core, the library, search, artist pages, syn
 full-window lyrics stage, radio, themes, Liquid Glass, the plugin API with its catalogue,
 Listen Together, Discord Rich Presence, and the Russian and English interface.
 
-[Unreleased]: https://github.com/Sulfurite/JuniperMusic/compare/v0.2.0...HEAD
+[Unreleased]: https://github.com/Sulfurite/JuniperMusic/compare/v0.2.1...HEAD
+[0.2.1]: https://github.com/Sulfurite/JuniperMusic/compare/v0.2.0...v0.2.1
 [0.2.0]: https://github.com/Sulfurite/JuniperMusic/compare/7af6a00...v0.2.0
 [0.1.0]: https://github.com/Sulfurite/JuniperMusic/tree/7af6a00

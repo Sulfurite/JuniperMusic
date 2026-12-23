@@ -92,7 +92,6 @@ impl Station {
             artist: self.provider.clone(),
             store: self.store.clone(),
             art: self.art.clone(),
-            mosaic: Vec::new(),
             genre: String::new(),
             year: String::new(),
             explicit: false,
@@ -114,6 +113,7 @@ impl Station {
             name_logo: None,
             url: self.url.clone(),
             live: self.live,
+            can_edit: false,
         }
     }
 

@@ -55,6 +55,28 @@ Launching Juniper again restores the existing window. If Native Core stops, Juni
 | Discord | Optional Rich Presence through the local Discord desktop client. Enter a Discord Application ID under **Settings → Connections** to show the current track and listening progress. |
 | Background loading | Cached catalog pages can open while Juniper refreshes them. Artwork uses a bounded disk cache and GPU texture cache. Native Core can warm the playback SDK and prepare the first or next track in memory. |
 
+### Apple Music playlists
+
+Open **Playlists** in the sidebar to browse, search, and sort your Apple Music playlists. When Apple Music provides no artwork, Juniper shows a music note for an empty playlist and a gradient with the playlist name once it has songs. The cover stays in Juniper and is never uploaded to Apple Music.
+
+The grid and the **Add to playlist** menu reuse the same list for five minutes. Right-click **Playlists** and choose **Refresh list** to see changes made on another device sooner.
+
+- **Create a playlist.** Right-click **Playlists** or focus the button and press `Shift+F10`. Choose **New playlist** to create a private playlist in your Apple Music account.
+- **Add songs.** Click **+** in a playlist to search and select several songs, or choose **Add to playlist** from a song, album, or playlist menu. **Add queue to playlist** adds the songs in **Up Next**. Juniper asks before adding duplicates to an existing playlist.
+- **Reorder or remove songs.** Drag a song in the list and release the mouse to save its position. The song menu also has **Move up**, **Move down**, and **Remove from playlist**. Removing one copy leaves the others in the playlist and keeps the song in your library.
+- **Edit the details.** Click the pencil or choose **Edit…** from the playlist menu to change the name or description.
+- **Delete a playlist.** Choose **Remove playlist from library…** from its **…** menu. Check the name before confirming **Delete playlist**. This removes the playlist from your Apple Music library on all devices.
+
+To look for a missing playlist, right-click **Playlists** or press `Shift+F10` with that button focused, then choose **Restore playlist**. Recovery is available only if Juniper still has a usable track list from a previous visit on this PC with the same account. Select the playlist and choose **Restore** to create a **new private copy** in Apple Music with the songs in their saved order. The original link and followers cannot be restored.
+
+Apple Music decides which playlists you can edit. Renaming, changing descriptions, reordering, and removing songs use undocumented Apple Music web endpoints that may change. Juniper checks the current list before moving or removing a song and stops if the list has changed or contains unsupported items such as videos or unlinked imports. If Apple Music doesn't confirm a change, refresh the playlist before trying again.
+
+### Loudness normalization
+
+Under **Settings → Playback → Loudness normalization**, choose **Quiet** (−19 LUFS), **Normal** (−14 LUFS), or **Loud** (−11 LUFS). The default is **Off**. This feature requires the updated Native Core from the full ZIP and leaves the volume slider and live radio unchanged.
+
+The level adjusts during the first play. Native Core caches up to 4,096 full-track measurements by song ID and audio quality in `loudness-v1.json` in the local profile. Peak limiting and a 12 dB gain cap can leave some songs below the target.
+
 ### Shortcuts
 
 All shortcuts can be customized, disabled, or reset under **Settings → General → Keyboard shortcuts**.
@@ -82,7 +104,7 @@ All shortcuts can be customized, disabled, or reset under **Settings → General
   - **Spicy Lyrics** (optional): API keys are stored in Windows Credential Manager.
   - **LRCLIB** (fallback): Track metadata is queried only when Apple Music TTML lyrics are unavailable.
   - **Artist data enrichment** (optional): Monthly listener counts and upcoming releases via Yandex Music or Spotify are **completely optional** and can be toggled individually under **Settings → Extensions → Artist data**.
-  - **Update checks** (optional): Once a day Juniper checks the GitHub Releases API for a newer version and links to the release page without downloading anything. Can be turned off under **Settings → General → Updates**.
+  - **Updates** (optional): Under **Settings → General → Updates**, manage daily GitHub release checks or choose **Check now**. For a compatible release, **Update and restart** downloads the ZIP, verifies its SHA-256 checksum, replaces program files, and restarts Juniper. The app folder must be writable. Juniper attempts to restore the previous version if file replacement or startup fails. Other releases link to the release page for manual installation.
 - **Storage locations**: Settings, the saved queue, and caches use `%LOCALAPPDATA%\JuniperMusic` by default. Placing an existing `juniper-settings.json` beside the executable enables portable settings. For isolated testing, set `JUNIPER_APP_DATA` to a separate directory.
 
 ## Build from source
@@ -97,13 +119,13 @@ The executable is `target\release\juniper-music.exe`. To use an existing portabl
 
 ### Package with Native Core
 
-Install Go, Python, Git, and MinGW-w64 UCRT with `gcc`, `g++`, and `ar` on `PATH`. Pass the extracted Windows x64 distribution of Apple Music Native Core 0.2.0 to the packager: it supplies the native helper and its runtime.
+Install Go 1.26 or later, Python 3.9 or later, Git, and MinGW-w64 UCRT with `gcc`, `g++`, and `ar` on `PATH`. The packager downloads and verifies the Windows x64 distribution of Apple Music Native Core 0.2.0 for its native helper and runtime. To reuse an extracted copy, pass `-CoreDirectory` with the folder containing `build-info.json`.
 
 ```powershell
-.\scripts\package.ps1 -CoreDirectory 'C:\path\to\apple-music-native-core' -OutputDirectory '.\dist\package'
+.\scripts\package.ps1 -OutputDirectory '.\dist'
 ```
 
-The script builds the player and Juniper's core from `native-core/` (`amcore-juniper.exe`, with AAC). It creates `dist\JuniperMusic-windows-x64.zip` with both executables, runtime libraries, the core's source, and third-party notices.
+The script builds the player, tests and builds Juniper's core from `native-core/` (`amcore-juniper.exe`, with AAC), and writes `dist\JuniperMusic-windows-x64.zip` and its `.sha256` file. The ZIP includes both executables, runtime libraries, the core's source, and third-party notices. The release workflow attaches both files to a draft GitHub release.
 
 To build only the core, run in `native-core`:
 
@@ -123,4 +145,4 @@ Juniper Music is licensed under the **GNU Affero General Public License v3.0 or 
 - [`native-core/`](native-core) is derived from Apple Music Native Core 0.2.0 by InkCitrus under the MIT license (see [`native-core/LICENSE`](native-core/LICENSE) and [`native-core/THIRD_PARTY.md`](native-core/THIRD_PARTY.md)).
 - Third-party themes, extensions, patches, and font licenses are listed in [`assets/third-party/SOURCES.md`](assets/third-party/SOURCES.md) and [`assets/Inter-OFL.txt`](assets/Inter-OFL.txt).
 
-[Latest release](https://github.com/Sulfurite/JuniperMusic/releases/latest) · [Changelog](CHANGELOG.md) · [Plugin developer guide](docs/plugins.md) · [Native Core release](https://github.com/InkCitrus/apple-music-native-core/releases/tag/v0.2.0) · [Native Core protocol](https://github.com/InkCitrus/apple-music-native-core/blob/v0.2.0/docs/PROTOCOL.md) · [Third-party sources and licenses](assets/third-party/SOURCES.md) · [Inter license](assets/Inter-OFL.txt)
+[Latest release](https://github.com/Sulfurite/JuniperMusic/releases/latest) · [Changelog](CHANGELOG.md) · [Plugin developer guide](docs/plugins.md) · [Native Core release](https://github.com/InkCitrus/apple-music-native-core/releases/tag/v0.2.0) · [Native Core protocol](native-core/docs/PROTOCOL.md) · [Third-party sources and licenses](assets/third-party/SOURCES.md) · [Inter license](assets/Inter-OFL.txt)

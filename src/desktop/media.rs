@@ -6,6 +6,34 @@ use dioxus::prelude::*;
 /// picture stays empty. The artist portrait asks for 1600 (Apple's largest, 1536, is sent).
 pub(super) const ART_SIZES: [u32; 6] = [96, 128, 400, 720, 1200, 1600];
 
+#[derive(Clone, PartialEq)]
+pub(super) enum PlaylistArt {
+    Title(String),
+    Empty,
+    Favorites,
+}
+
+pub(super) fn playlist_art(item: &catalog::Collection) -> Option<PlaylistArt> {
+    if item.kind != "library-playlists" || item.art.is_some() {
+        return None;
+    }
+    Some(if item.is_favorite_songs() {
+        PlaylistArt::Favorites
+    } else if item.track_count.is_some_and(|count| count > 0) {
+        PlaylistArt::Title(item.name.trim().to_owned())
+    } else {
+        PlaylistArt::Empty
+    })
+}
+
+fn cover_palette(title: &str) -> &'static str {
+    // Keep colours consistent across the library, detail page and picker.
+    let hash = title.chars().fold(0u32, |value, ch| {
+        value.wrapping_mul(31).wrapping_add(ch as u32)
+    });
+    ["ocean", "dawn", "silver", "lime", "mint", "coral"][(hash % 6) as usize]
+}
+
 pub(super) fn source(path: &str, raw: &str, size: u32) -> String {
     let base = if cfg!(windows) {
         "http://juniper-media.localhost"
@@ -23,18 +51,28 @@ pub(super) fn source(path: &str, raw: &str, size: u32) -> String {
 pub(super) fn Cover(
     art: Option<String>,
     pixels: u32,
-    #[props(default)] mosaic: Vec<String>,
+    #[props(default)] playlist: Option<PlaylistArt>,
     #[props(default = "")] class: &'static str,
     #[props(default)] motion: Option<String>,
     #[props(default)] eager: bool,
 ) -> Element {
     let art = art.filter(|url| catalog::artwork_url(url, pixels).is_some());
-    let images = mosaic
-        .iter()
-        .filter(|url| catalog::artwork_url(url, pixels).is_some())
-        .take(4)
-        .collect::<Vec<_>>();
     let motion = motion.filter(|url| crate::motion::manifest_url(url).is_some());
+    if let Some(fallback) = playlist.filter(|_| art.is_none() && motion.is_none()) {
+        return match fallback {
+            PlaylistArt::Title(title) => rsx! {
+                span { class: "cover playlist-art {class}", "aria-hidden": "true", "data-palette-art": cover_palette(&title),
+                    span { "{title}" }
+                }
+            },
+            PlaylistArt::Empty => rsx! {
+                span { class: "cover playlist-empty {class}", "aria-hidden": "true", Glyph { name: "playlist" } }
+            },
+            PlaylistArt::Favorites => rsx! {
+                span { class: "cover playlist-favorites {class}", "aria-hidden": "true", Glyph { name: "favorite-cover" } }
+            },
+        };
+    }
     rsx! {
         span { class: "cover {class}", "aria-hidden": "true",
             Glyph { name: "note" }
@@ -42,14 +80,6 @@ pub(super) fn Cover(
                 img { key: "{art}-{pixels}", src: source("art", &art, pixels), alt: "", loading: if eager { "eager" } else { "lazy" },
                     crossorigin: "anonymous", decoding: "async", draggable: "false",
                 }
-            } else if images.len() == 4 {
-                span { class: "cover-mosaic",
-                    for url in images {
-                        img { key: "{url}", src: source("art", url, 400), alt: "", loading: "lazy", decoding: "async", draggable: "false" }
-                    }
-                }
-            } else if let Some(url) = images.first() {
-                img { src: source("art", url, pixels), alt: "", loading: "lazy", decoding: "async", draggable: "false" }
             }
             if let Some(motion) = motion {
                 MotionCover { key: "{motion}", url: motion }

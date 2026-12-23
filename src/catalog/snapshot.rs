@@ -12,23 +12,36 @@ impl Catalog {
             .as_ref()
             .map(|folder| folder.join(query.cache_name()));
         let old_songs = (query == &ViewQuery::LibrarySongs).then(|| self.library_cache.clone());
-        let page = tokio::task::spawn_blocking(move || {
+        let playlists = *query == ViewQuery::LibraryPlaylists;
+        let (page, age) = tokio::task::spawn_blocking(move || {
             if let Some(file) = file
                 && let Some(page) = read_snapshot::<Page>(&file)
             {
-                return Some(Arc::new(page));
+                // Reading an old disk snapshot must not renew its freshness.
+                let age = if playlists {
+                    file.metadata().ok().and_then(|m| m.modified().ok())
+                        .and_then(|modified| modified.elapsed().ok())
+                        .unwrap_or(PLAYLIST_TTL).min(PLAYLIST_TTL)
+                } else { Duration::ZERO };
+                return Some((Arc::new(page), age));
             }
             let tracks = read_snapshot(&old_songs?)?;
-            Some(library_song_page(tracks))
+            Some((library_song_page(tracks), Duration::ZERO))
         })
         .await
         .ok()
         .flatten()?;
-        self.remember(query.clone(), page.clone());
+        if let Some(created) = Instant::now().checked_sub(age) {
+            self.remember_at(query.clone(), page.clone(), created);
+        }
         Some(page)
     }
 
     pub(super) fn remember(&self, query: ViewQuery, page: Arc<Page>) {
+        self.remember_at(query, page, Instant::now());
+    }
+
+    fn remember_at(&self, query: ViewQuery, page: Arc<Page>, created: Instant) {
         let mut pages = self.pages.lock().unwrap();
         if pages.len() >= 32
             && !pages.contains_key(&query)
@@ -39,7 +52,7 @@ impl Catalog {
         {
             pages.remove(&oldest);
         }
-        pages.insert(query, (Instant::now(), page));
+        pages.insert(query, (created, page));
     }
 
     pub(super) fn publish_page(&self, query: ViewQuery, page: Arc<Page>) -> Arc<Page> {

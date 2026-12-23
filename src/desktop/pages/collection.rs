@@ -37,6 +37,7 @@ pub(super) fn track_count_text(count: u32) -> String {
 #[component]
 pub(super) fn CollectionHeader(item: Collection, tracks: Vec<Track>) -> Element {
     let ui = use_context::<Ui>();
+    let _ = ui.structure.read();
     let player = ui.player.peek();
     let playable = player.playable() && !tracks.is_empty();
     let shuffle_tracks = tracks.clone();
@@ -52,39 +53,53 @@ pub(super) fn CollectionHeader(item: Collection, tracks: Vec<Track>) -> Element 
         .then(|| item.motion_square.clone())
         .flatten();
     let album = item.kind.ends_with("albums");
+    let playlist = item.kind.ends_with("playlists");
+    let editable = item.kind == "library-playlists" && item.can_edit;
+    let saving = player.playlists.moving();
     let share = item.url.as_deref().and_then(public_music_url);
     let favorite_target = FavoriteTarget::Collection(Box::new(item.clone()));
+    let add_to = item.clone();
+    let edit = item.clone();
     rsx! {
-        header { class: "collection-hero album-hero",
-            Cover { art: item.art.clone(), mosaic: item.mosaic.clone(), motion, pixels: 720, class: "album-art", eager: true }
+        header { class: "collection-hero album-hero", class: if playlist { "playlist-hero" },
+            Cover { art: item.art.clone(), playlist: playlist_art(&item), motion, pixels: 720, class: "album-art", eager: true }
             div { class: "collection-copy",
+                if playlist { div { class: "playlist-spacer" } }
                 h1 { class: "collection-name",
                     span { "{item.name}" }
                     if item.explicit { ExplicitBadge {} }
                 }
                 AlbumCredits { item: item.clone() }
                 if !description.is_empty() { p { class: "subtle", "{description}" } }
-                div { class: "action-row", class: if album { "album-actions" },
-                    if album {
-                        IconButton { class: "album-shuffle", icon: "shuffle", label: t("Перемешать альбом"), disabled: !playable,
+                if playlist { div { class: "playlist-spacer" } }
+                div { class: "action-row", class: if album || playlist { "album-actions" },
+                    if album || playlist {
+                        IconButton { class: "album-shuffle", icon: "shuffle", label: if album { t("Перемешать альбом") } else { t("Перемешать") }, disabled: !playable,
                             action: shuffle,
                         }
                     }
-                    button { class: "button collection-play", disabled: !playable,
+                    button { class: "button collection-play", disabled: !playable, "aria-label": t("Воспроизвести"),
                         onclick: move |_| ui.update(|p| p.play_collection(tracks.clone(), false)),
-                        Glyph { name: "play" } {t("Воспроизвести")}
+                        Glyph { name: "play" } span { {t("Воспроизвести")} }
                     }
-                    if !album {
+                    if !album && !playlist {
                         button { class: "button", disabled: !playable,
                             onclick: move |event| shuffle.call(event),
                             Glyph { name: "shuffle" } {t("Случайно")}
                         }
                     }
                     div { class: "collection-links",
-                        if favorite_target.library_key().is_some() {
+                        if editable {
+                            IconButton { class: "playlist-add", icon: "plus", busy: saving, disabled: saving,
+                                label: if saving { t("Сохраняем в Apple Music…") } else { t("Добавить песни") },
+                                action: move |_| super::super::search::add_songs(ui, add_to.clone()) }
+                            IconButton { class: "playlist-info", icon: "pencil", label: t("Название и описание"), disabled: saving,
+                                action: move |_| ui.update(|p| p.edit_playlist_info(&edit)) }
+                        }
+                        if !editable && favorite_target.library_key().is_some() && !(playlist && player.in_library(&favorite_target)) {
                             super::super::controls::LibraryButton { class: "collection-library", target: favorite_target.clone() }
                         }
-                        if favorite_target.key().is_some() {
+                        if !editable && favorite_target.key().is_some() {
                             super::super::controls::FavoriteButton { class: "collection-favorite", target: favorite_target.clone() }
                         }
                         if let Some(url) = share {
@@ -96,6 +111,14 @@ pub(super) fn CollectionHeader(item: Collection, tracks: Vec<Track>) -> Element 
                         }
                     }
                 }
+            }
+        }
+        if item.kind == "library-playlists" {
+            if let Some(description) = item.editorial_summary.as_deref().filter(|s| !s.is_empty()) {
+                p { class: "playlist-summary subtle", "{description}" }
+            }
+            if editable && !playable {
+                p { class: "subtle", {t("В этом плейлисте пока нет доступных песен.")} }
             }
         }
     }
@@ -154,7 +177,6 @@ pub(super) fn credited_artist(album: &Collection, id: &str, name: &str) -> Colle
         name: name.to_owned(),
         art: None,
         portrait_art: None,
-        mosaic: Vec::new(),
         motion_square: None,
         motion_tall: None,
         motion_wide: None,

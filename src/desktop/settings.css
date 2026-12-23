@@ -66,6 +66,7 @@
 .setting-hint { font-size: var(--type-secondary); line-height: var(--line-secondary); color: var(--muted); }
 .setting-control { flex: 0 1 auto; display: flex; align-items: center; justify-content: flex-end; gap: 10px; min-width: 0; }
 .setting-control[data-dropdown="true"] { flex-shrink: 0; }
+.update-actions { display: flex; flex-direction: column; align-items: flex-end; gap: 8px; }
 .setting-row :is(input:not(.switch), select) { min-width: 0; max-width: 48%; }
 .setting-row .setting-control :is(select, input) { max-width: none; }
 .setting-control :is(select, input[type="text"], input[type="password"]) { width: clamp(150px, calc(24 * var(--cq, 1cqw)), 230px); }

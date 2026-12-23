@@ -2,14 +2,14 @@ pub(super) use super::controls::{Dropdown, DropdownOption};
 use super::{
     Modal, Ui,
     controls::{Glyph, IconButton, Placeholder, Slider, activation_key},
-    player::Player,
+    player::{Player, UpdateState},
 };
 use crate::{
     i18n::{LanguageChoice, n_, t, tf},
     core::AuthStage,
     discord::{self, Status},
     engine::{Command, Connection},
-    model::{LyricsStyle, Palette, Playback, Quality, StartPage, Theme},
+    model::{LyricsStyle, Normalization, Palette, Playback, Quality, StartPage, Theme},
 };
 use dioxus::prelude::*;
 use zeroize::Zeroizing;
@@ -72,7 +72,7 @@ impl Category {
     fn keywords(self) -> &'static str {
         match self {
             Self::General => n_("язык language запуск экран очередь выход мини-плеер поверх окон клавиши сочетания горячие обновления версия github экспорт импорт история"),
-            Self::Playback => n_("звук громкость качество aac lossless поток подготовка фон кроссфейд переход затухание"),
+            Self::Playback => n_("звук громкость нормализация lufs качество aac lossless поток подготовка фон кроссфейд переход затухание"),
             Self::Appearance => n_("цвет акцент светлая тёмная меню компакт анимации обложки видео"),
             Self::Lyrics => n_("текст синхронизация сдвиг размер spicy beautiful перевод транслитерация ключ"),
             Self::Extensions => n_("расширения темы тема палитра каталог маркетплейс wave queue cosmic glass звёзды дата релиза артист smart"),
@@ -209,6 +209,14 @@ fn GeneralSettings() -> Element {
     let ui = use_context::<Ui>();
     let _ = ui.structure.read();
     let player = ui.player.peek();
+    let update_busy = matches!(player.update_state, UpdateState::Checking | UpdateState::Installing);
+    let update_status = match player.update_state {
+        UpdateState::Idle => t("Проверка новых версий на GitHub."),
+        UpdateState::Checking => t("Проверяем обновления…"),
+        UpdateState::Current => t("Установлена последняя версия."),
+        UpdateState::Installing => t("Загружаем и проверяем обновление. Приложение перезапустится."),
+        UpdateState::Failed(message) => message,
+    };
     rsx! {
         Group { title: t("Язык"),
             SettingRow { label: t("Язык интерфейса"), hint: t("Названия песен, альбомов и артистов не переводятся."), dropdown: true,
@@ -253,12 +261,23 @@ fn GeneralSettings() -> Element {
         }
         Group { title: t("Обновления"),
             Switch { label: t("Проверять обновления"),
-                hint: t("Раз в сутки спрашивает GitHub, вышла ли новая версия. Ничего не скачивает и не устанавливает."),
+                hint: t("Проверять GitHub раз в сутки. Установка только по вашей команде."),
                 checked: player.settings.check_updates, change: move |checked| ui.settings(|s| s.check_updates = checked) }
+            SettingRow { label: format!("Juniper Music {}", env!("CARGO_PKG_VERSION")), hint: update_status,
+                button { class: "button", disabled: update_busy, onclick: move |_| ui.update(Player::check_updates),
+                    {t("Проверить сейчас")} }
+            }
             if let Some(release) = player.update.clone() {
                 SettingRow { label: tf("Доступна версия {}", &[&release.version]),
-                    hint: tf("У вас версия {}. Новая версия скачивается со страницы релиза.", &[&env!("CARGO_PKG_VERSION")]),
-                    button { class: "button", onclick: move |_| { let _ = webbrowser::open(&release.url); }, {t("Страница релиза")} }
+                    hint: if release.installable() { t("После проверки архива Juniper Music закроется и запустится снова.") }
+                        else { t("Для этой версии доступна ручная установка со страницы релиза.") },
+                    div { class: "update-actions",
+                        if release.installable() {
+                            button { class: "button primary", disabled: update_busy, onclick: move |_| ui.update(Player::install_update),
+                                {t("Обновить и перезапустить")} }
+                        }
+                        button { class: "button", onclick: move |_| { let _ = webbrowser::open(&release.url); }, {t("Страница релиза")} }
+                    }
                 }
             }
         }
@@ -1087,6 +1106,24 @@ fn AudioSettings() -> Element {
                         state.write().set_volume(volume as f32);
                         ui.changed(false);
                     },
+                }
+            }
+            SettingRow { label: t("Нормализация громкости"), dropdown: true,
+                hint: if player.normalization_supported == Some(false) {
+                    t("Для нормализации обновите Native Core из полного архива Juniper Music.")
+                } else {
+                    t("Выравнивает громкость песен. При первом прослушивании уровень уточняется по ходу песни. На радио не действует.")
+                },
+                Dropdown { label: t("Нормализация громкости"), value: player.settings.normalization.wire(),
+                    disabled: player.normalization_supported == Some(false),
+                    change: move |value: String| if let Some(mode) = Normalization::ALL.into_iter().find(|mode| mode.wire() == value) {
+                        ui.update(|p| {
+                            p.settings.normalization = mode;
+                            p.send(Command::Normalization(mode));
+                            p.changed();
+                        });
+                    },
+                    options: Normalization::ALL.into_iter().map(|mode| DropdownOption::new(mode.wire(), mode.label())).collect(),
                 }
             }
             SettingRow { label: t("Плавный переход"), hint: t("Конец песни затихает, следующая нарастает. Песни не накладываются: ядро играет одну за раз."), dropdown: true,

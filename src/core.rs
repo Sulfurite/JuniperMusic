@@ -99,6 +99,8 @@ pub struct Hello {
     /// `playRadio` works: the core has an AAC decoder for Apple Music live radio streams.
     #[serde(default, rename = "liveRadio")]
     pub live_radio: bool,
+    #[serde(default)]
+    pub normalization: bool,
 }
 
 #[derive(Serialize)]
@@ -329,12 +331,15 @@ pub struct ResolvedPaths {
 
 impl ResolvedPaths {
     pub fn discover(settings: &CorePaths) -> Self {
-        let base = exe_dir();
-        let bundled = base.join("native-core").join("amcore.exe");
+        Self::discover_in(settings, &exe_dir(), &app_data())
+    }
+
+    fn discover_in(settings: &CorePaths, base: &Path, profile: &Path) -> Self {
+        let bundled = base.join("native-core");
         let adjacent = base.join("amcore.exe");
-        let installed = app_data().join("native-core/amcore.exe");
+        let installed = profile.join("native-core/amcore.exe");
         let exe = if settings.exe.trim().is_empty() {
-            [bundled, adjacent, installed.clone()]
+            [bundled.join("amcore.exe"), adjacent.clone(), installed.clone()]
                 .into_iter()
                 .flat_map(|path| [path.with_file_name("amcore-juniper.exe"), path])
                 .find(|path| path.is_file())
@@ -342,12 +347,24 @@ impl ResolvedPaths {
         } else {
             base.join(settings.exe.trim())
         };
-        let installed_data = exe.parent().unwrap_or(&base).join("check-data");
+        let installed_data = exe.parent().unwrap_or(base).join("check-data");
         let data = if settings.data.trim().is_empty() {
+            let default_data = profile.join("core");
+            let portable = base.join("check-data");
             if installed_data.join("session").is_dir() {
                 installed_data
+            } else if settings.exe.trim().is_empty()
+                && settings.session.trim().is_empty()
+                && exe.parent() == Some(bundled.as_path())
+                && !default_data.join("session").is_dir()
+                && adjacent.is_file()
+                && portable.join("session").is_dir()
+            {
+                // A full update adds native-core/ beside a legacy portable installation.
+                // Keep using its session and runtime in place without moving user data.
+                portable
             } else {
-                app_data().join("core")
+                default_data
             }
         } else {
             base.join(settings.data.trim())
@@ -503,6 +520,37 @@ impl Core {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn full_update_reuses_a_legacy_portable_session_only_as_a_fallback() {
+        let temp = tempfile::tempdir().unwrap();
+        let base = temp.path();
+        let profile = base.join("profile");
+        let discover = |settings: &CorePaths| ResolvedPaths::discover_in(settings, base, &profile);
+        let settings = CorePaths::default();
+        let legacy = base.join("check-data");
+        let bundled = base.join("native-core");
+        std::fs::create_dir_all(legacy.join("session")).unwrap();
+        std::fs::create_dir_all(&bundled).unwrap();
+        std::fs::write(bundled.join("amcore-juniper.exe"), b"new").unwrap();
+        assert_eq!(discover(&settings).data, profile.join("core"));
+        std::fs::write(base.join("amcore.exe"), b"old").unwrap();
+        let paths = discover(&settings);
+        assert_eq!(paths.exe, bundled.join("amcore-juniper.exe"));
+        assert_eq!(paths.session, legacy.join("session"));
+        assert_eq!(paths.runtime, legacy.join("runtime"));
+        let explicit = CorePaths {
+            data: "custom".into(),
+            session: "my-session".into(),
+            ..Default::default()
+        };
+        assert_eq!(discover(&explicit).data, base.join("custom"));
+        assert_eq!(discover(&explicit).session, base.join("my-session"));
+        std::fs::create_dir_all(profile.join("core/session")).unwrap();
+        assert_eq!(discover(&settings).data, profile.join("core"));
+        std::fs::create_dir_all(bundled.join("check-data/session")).unwrap();
+        assert_eq!(discover(&settings).data, bundled.join("check-data"));
+    }
 
     #[test]
     fn hello_reports_live_radio_support() {

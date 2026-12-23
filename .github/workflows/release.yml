@@ -14,7 +14,13 @@ jobs:
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
       - uses: dtolnay/rust-toolchain@stable
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: native-core/go.mod
+          cache-dependency-path: native-core/go.sum
       - uses: actions/setup-python@v5
         with:
           python-version: "3.12"
@@ -29,36 +35,24 @@ jobs:
           if ("v$version" -ne $env:GITHUB_REF_NAME) { throw "Tag $env:GITHUB_REF_NAME does not match Cargo.toml version $version." }
       - name: Tests
         run: cargo test --locked
-      - name: Build
-        run: cargo build --release --locked
-      - name: Package
-        # The player only. Native Core needs the Apple Music Native Core 0.2.0 distribution and
-        # its own toolchain; scripts/package.ps1 builds the full package on a prepared machine.
+      - name: Build and package the player and Native Core
         shell: pwsh
         run: |
-          $name = "JuniperMusic-$env:GITHUB_REF_NAME-windows-x64"
-          $stage = Join-Path $env:RUNNER_TEMP $name
-          New-Item -ItemType Directory -Path $stage | Out-Null
-          Copy-Item target\release\juniper-music.exe (Join-Path $stage 'Juniper Music.exe')
-          Copy-Item README.md, CHANGELOG.md, assets\Inter-OFL.txt -Destination $stage
-          Copy-Item assets\third-party -Destination $stage -Recurse
-          Copy-Item patches\anyrender_vello -Destination (Join-Path $stage 'third-party') -Recurse
-          if (Test-Path LICENSE) { Copy-Item LICENSE -Destination $stage }
-          Compress-Archive -Path $stage -DestinationPath "$name.zip"
-          $hash = (Get-FileHash "$name.zip" -Algorithm SHA256).Hash.ToLowerInvariant()
-          "$hash  $name.zip" | Out-File -Encoding ascii "$name.zip.sha256"
-          echo "ASSET=$name" >> $env:GITHUB_ENV
+          # The hosted x64 Windows image includes MinGW and GNU Binutils.
+          Get-Command gcc, g++, ar -ErrorAction Stop
+          if ((gcc -dumpmachine) -ne 'x86_64-w64-mingw32') { throw 'Expected 64-bit MinGW.' }
+          .\scripts\package.ps1 -OutputDirectory .\dist
       - name: Draft the release
         shell: pwsh
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
+          $asset = 'dist\JuniperMusic-windows-x64.zip'
           $notes = @"
           Juniper Music $env:GITHUB_REF_NAME for Windows 11 x64. See CHANGELOG.md for what changed.
 
-          This archive holds the player. Keep the native-core folder of an existing installation
-          beside Juniper Music.exe, or build the full package with scripts/package.ps1.
+          This archive includes the player and Native Core. Extract both together.
 
-          SHA-256: $(Get-Content "$env:ASSET.zip.sha256")
+          SHA-256: $(Get-Content "$asset.sha256")
           "@
-          gh release create $env:GITHUB_REF_NAME "$env:ASSET.zip" "$env:ASSET.zip.sha256" --draft --title "Juniper Music $env:GITHUB_REF_NAME" --notes $notes
+          gh release create $env:GITHUB_REF_NAME "$asset" "$asset.sha256" --verify-tag --draft --title "Juniper Music $env:GITHUB_REF_NAME" --notes $notes

@@ -18,6 +18,7 @@ pub(super) use native::{
 #[derive(Clone, Debug, PartialEq)]
 pub(super) enum WindowEvent {
     Resized,
+    PointerCancelled,
     CloseRequested,
     Shortcut {
         key: dioxus::prelude::Key,

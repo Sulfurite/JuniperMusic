@@ -50,3 +50,28 @@ func TestLogoutRefusesRoot(t *testing.T) {
 		t.Fatal("root profile accepted")
 	}
 }
+
+func TestSongNormalizationProtocol(t *testing.T) {
+	s := New(Config{})
+	defer s.player.Close()
+	ctx := context.Background()
+	hello, err := s.Call(ctx, Request{Method: "hello"})
+	if err != nil || hello.(map[string]any)["normalization"] != true {
+		t.Fatal("normalization capability not advertised")
+	}
+	if err := s.player.Volume(37); err != nil {
+		t.Fatal(err)
+	}
+	for _, mode := range []string{"normal", "loud", "quiet", "off"} {
+		req := Request{Method: "normalization", Params: json.RawMessage(`{"mode":"` + mode + `"}`)}
+		if ok, err := s.Call(ctx, req); err != nil || ok != true || s.player.State().Volume != 37 {
+			t.Fatalf("mode=%q ok=%v err=%v state=%+v", mode, ok, err, s.player.State())
+		}
+	}
+	for _, params := range []string{`{}`, `{"mode":"max"}`, `{"mode":-14}`} {
+		_, err := s.Call(ctx, Request{Method: "normalization", Params: json.RawMessage(params)})
+		if err == nil || err.Error() != "invalid" {
+			t.Fatalf("params=%s err=%v", params, err)
+		}
+	}
+}

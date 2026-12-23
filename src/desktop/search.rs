@@ -40,6 +40,33 @@ pub(super) struct Search {
     answered: u64,
     selected: usize,
     expanded: Vec<Kind>,
+    picker: Option<Box<SongPicker>>,
+}
+
+struct SongPicker {
+    playlist: Collection,
+    /// Clearing the account's catalog invalidates the page even if the new
+    /// account uses the same storefront and the window received no frame in between.
+    page: u64,
+    tracks: Vec<Track>,
+}
+
+impl SongPicker {
+    fn current(&self, player: &Player) -> bool {
+        player.request == self.page && player.has_catalog()
+    }
+
+    fn index(&self, track: &Track) -> Option<usize> {
+        self.tracks.iter().position(|song| song.same_song(track))
+    }
+
+    fn toggle(&mut self, track: &Track) {
+        if let Some(index) = self.index(track) {
+            self.tracks.remove(index);
+        } else if track.playable() {
+            self.tracks.push(track.clone());
+        }
+    }
 }
 
 impl Search {
@@ -47,7 +74,7 @@ impl Search {
         *self = Self {
             open: true,
             query: query.to_owned(),
-            request: self.request,
+            request: self.request + 1,
             ..Self::default()
         };
     }
@@ -115,19 +142,46 @@ pub(super) fn is_open(ui: Ui) -> bool {
     ui.search.peek().open
 }
 
+fn modal_open(player: &Player) -> bool {
+    player.confirmation.is_some() || player.login.visible || player.playlists.open()
+}
+
 pub(super) fn open(ui: Ui, query: &str) {
-    let player = ui.player.peek();
-    if player.confirmation.is_some() || player.login.visible {
+    if modal_open(&ui.player.peek()) {
         return;
     }
     let mut search = ui.search;
     search.write().show(query);
 }
 
+pub(super) fn add_songs(ui: Ui, playlist: Collection) {
+    let player = ui.player.peek();
+    if modal_open(&player) || player.playlists.moving() || !player.has_catalog() || !playlist.can_edit || playlist.kind != "library-playlists" {
+        return;
+    }
+    let mut search = ui.search;
+    let mut search = search.write();
+    search.show("");
+    search.picker = Some(Box::new(SongPicker { playlist, page: player.request, tracks: Vec::new() }));
+}
+
+fn submit_songs(ui: Ui) {
+    let mut search = ui.search;
+    let Some(picker) = search.write().picker.take() else { return };
+    close(ui);
+    ui.update(|player| {
+        if picker.current(player) && !modal_open(player) && !picker.tracks.is_empty() {
+            player.add_to_playlist(picker.playlist, picker.tracks);
+        }
+    });
+}
+
 pub(super) fn close(ui: Ui) {
     let mut search = ui.search;
     if search.peek().open {
-        search.write().open = false;
+        let mut search = search.write();
+        search.open = false;
+        search.picker = None;
     }
 }
 
@@ -293,6 +347,29 @@ impl Section {
 fn sections(search: &Search, player: &Player) -> Vec<Section> {
     let term = search.term().to_lowercase();
     let mut sections = Vec::new();
+    if let Some(picker) = &search.picker {
+        // Clearing the field shows the whole selection in insertion order, including
+        // songs picked from earlier queries or the other search source.
+        let mut entries = Vec::new();
+        let title = if term.is_empty() {
+            entries.extend(picker.tracks.iter().cloned().map(|track| Entry::Track(Box::new(track))));
+            t("Выбранные песни")
+        } else {
+            if let Some(Ok(page)) = &search.results {
+                let mut seen = std::collections::HashSet::new();
+                for track in page.groups.iter().flat_map(|group| &group.tracks) {
+                    if track.playable() && seen.insert((&track.store, &track.id)) {
+                        entries.push(Entry::Track(Box::new(track.clone())));
+                    }
+                }
+            }
+            Kind::Song.title()
+        };
+        if !entries.is_empty() {
+            sections.push(Section::new(title, entries));
+        }
+        return sections;
+    }
     if term.is_empty() {
         let recents = &player.settings.recent_searches;
         sections.push(Section::new(
@@ -386,11 +463,26 @@ fn selected(ui: Ui) -> Option<Entry> {
 
 /// Opens or plays an entry; `next` queues it and keeps the window open.
 fn activate(ui: Ui, entry: &Entry, next: bool) {
+    let mut search = ui.search;
+    if !is_open(ui) || modal_open(&ui.player.peek()) {
+        return;
+    }
+    if search.peek().picker.is_some() {
+        let mut search = search.write();
+        let reviewing = search.term().is_empty();
+        if let Entry::Track(track) = entry && let Some(picker) = &mut search.picker {
+            picker.toggle(track);
+            if reviewing {
+                let last = picker.tracks.len().saturating_sub(1);
+                search.selected = search.selected.min(last);
+            }
+        }
+        return;
+    }
     if next && !matches!(entry, Entry::Track(_)) && !matches!(entry, Entry::Collection(item) if supports_collection_play(item)) {
         ui.update(|player| player.notice(t("В очередь можно добавить песни, альбомы и плейлисты.")));
         return;
     }
-    let mut search = ui.search;
     if entry.kind().is_some() {
         let term = search.peek().term().to_owned();
         ui.settings(|settings| remember(&mut settings.recent_searches, &term));
@@ -431,6 +523,9 @@ fn activate(ui: Ui, entry: &Entry, next: bool) {
 }
 
 fn on_key(event: &KeyboardEvent, ui: Ui) {
+    if modal_open(&ui.player.peek()) {
+        return;
+    }
     let mut search = ui.search;
     let modifiers = event.modifiers();
     let key = event.key();
@@ -499,7 +594,7 @@ pub(super) fn SearchWindow() -> Element {
         match (open, *was_open.peek()) {
             (true, false) => shell::take_focus(INPUT),
             // A closed row menu took the focus with it.
-            (true, true) if !menu => shell::focus(INPUT),
+            (true, true) if !menu && !modal_open(&ui.player.peek()) => shell::focus(INPUT),
             (false, true) => shell::return_focus(),
             _ => {}
         }
@@ -512,6 +607,11 @@ pub(super) fn SearchWindow() -> Element {
             .then(|| ViewQuery::Search(search.term().to_owned(), search.library))
     });
     use_effect(move || request(ui, query()));
+    use_effect(move || {
+        let _ = ui.structure.read();
+        let stale = search.read().picker.as_ref().is_some_and(|picker| !picker.current(&ui.player.peek()));
+        if stale { close(ui); }
+    });
     let location = use_memo(move || {
         let _ = ui.structure.read();
         let player = ui.player.peek();
@@ -543,9 +643,12 @@ pub(super) fn SearchWindow() -> Element {
     }
     let empty = search.read().query.is_empty();
     let library = search.read().library;
+    let picker = search.read().picker.as_ref().map(|p| (p.playlist.name.clone(), p.tracks.len()));
+    let placeholder = if picker.is_some() { t("Название песни или исполнитель") } else { t("Песни, артисты, альбомы") };
     rsx! {
         div { class: "search-shade", onclick: move |_| close(ui) }
-        section { class: "search-window", role: "dialog", "aria-modal": "true", "aria-label": t("Поиск"),
+        section { class: "search-window", role: "dialog", "aria-modal": "true",
+            "aria-label": if picker.is_some() { t("Добавить песни") } else { t("Поиск") },
             onkeydown: move |event| {
                 if event.key() == Key::Escape || (event.key() == Key::Tab && event.modifiers().contains(Modifiers::CONTROL)) {
                     on_key(&event, ui);
@@ -559,10 +662,10 @@ pub(super) fn SearchWindow() -> Element {
             div { class: "search-head",
                 Glyph { name: "search" }
                 div { class: "search-box",
-                    Placeholder { text: t("Песни, артисты, альбомы"), shown: empty }
+                    Placeholder { text: placeholder, shown: empty }
                     input { id: INPUT, r#type: "search", value: "{search.read().query}",
                         onkeydown: move |event| on_key(&event, ui),
-                        placeholder: t("Песни, артисты, альбомы"), "aria-label": t("Поиск музыки"),
+                        placeholder, "aria-label": t("Поиск музыки"),
                         autocomplete: "off", spellcheck: "false",
                         role: "combobox", "aria-expanded": "true", "aria-controls": LIST,
                         "aria-activedescendant": "search-entry-{search.read().selected}",
@@ -586,12 +689,21 @@ pub(super) fn SearchWindow() -> Element {
                 }
             }
             Results {}
-            div { class: "search-hints", "aria-hidden": "true",
+            if let Some((ref name, count)) = picker {
+                div { class: "search-add-songs",
+                    span { class: "search-title", title: "{name}", {tf("В плейлист «{}»", &[&name])} }
+                    button { class: "button", onclick: move |_| close(ui), {t("Отмена")} }
+                    button { class: "button primary", disabled: count == 0,
+                        onclick: move |_| submit_songs(ui), {tf("Добавить · {}", &[&count])} }
+                }
+            } else {
+              div { class: "search-hints", "aria-hidden": "true",
                 span { kbd { "↑" } kbd { "↓" } {t("Выбрать")} }
                 span { kbd { "Enter" } {t("Открыть")} }
                 span { kbd { "Ctrl" } kbd { "Enter" } {t("Следующим")} }
                 span { kbd { "Ctrl" } kbd { "Tab" } {t("Раздел")} }
                 span { kbd { "Esc" } {t("Закрыть")} }
+              }
             }
         }
     }
@@ -612,7 +724,9 @@ fn Results() -> Element {
     let mut index = 0;
     rsx! {
         div { id: LIST, class: "search-list", role: "listbox", "aria-label": t("Результаты поиска"),
-            if searching && !player.has_catalog() {
+            if !searching && search.picker.is_some() && !found {
+                div { class: "search-message", {t("Найдите и отметьте песни, которые хотите добавить.")} }
+            } else if searching && !player.has_catalog() {
                 Disconnected {}
             } else if searching {
                 match &search.results {
@@ -715,7 +829,8 @@ fn Row(
 ) -> Element {
     let ui = use_context::<Ui>();
     let menu = use_menu_scope();
-    let has_menu = entry.kind().is_some();
+    let picking = ui.search.read().picker.is_some();
+    let has_menu = entry.kind().is_some() && !picking;
     let (mut context_down, mut context) = (menu.on_context_down(ui), menu.on_context(ui));
     let mut pointer = pointer;
     let click = entry.clone();
@@ -758,6 +873,20 @@ fn Row(
         Entry::More(_, total) => row(simple("down", tf("Показать все · {}", &[&total])), rsx! {}),
         Entry::Track(track) => {
             let track = track.as_ref().clone();
+            if picking {
+                let picked = ui.search.read().picker.as_ref().is_some_and(|p| p.index(&track).is_some());
+                let toggle = entry.clone();
+                let icon = if picked { "check" } else { "plus" };
+                return row(
+                    rsx! { Hit { entry: entry.clone(), top } },
+                    rsx! {
+                        button { class: "icon-button song-check", "aria-pressed": picked.to_string(),
+                            "aria-label": "{track.title}", onclick: move |_| activate(ui, &toggle, false),
+                            Glyph { name: icon }
+                        }
+                    },
+                );
+            }
             row(
                 rsx! { Hit { entry: entry.clone(), top } },
                 rsx! {
@@ -800,10 +929,10 @@ fn Row(
 
 #[component]
 fn Hit(entry: Entry, top: bool) -> Element {
-    let (art, mosaic, explicit) = match &entry {
-        Entry::Track(track) => (track.art.clone(), Vec::new(), track.explicit),
-        Entry::Collection(item) => (item.art.clone(), item.mosaic.clone(), item.explicit),
-        _ => (None, Vec::new(), false),
+    let (art, playlist, explicit) = match &entry {
+        Entry::Track(track) => (track.art.clone(), None, track.explicit),
+        Entry::Collection(item) => (item.art.clone(), super::media::playlist_art(item), item.explicit),
+        _ => (None, None, false),
     };
     let kind = entry.kind();
     let class = match kind {
@@ -813,7 +942,7 @@ fn Hit(entry: Entry, top: bool) -> Element {
     let label = kind.map_or("", Kind::single);
     let subtitle = entry.subtitle();
     rsx! {
-        Cover { art, mosaic, pixels: if top { 400 } else { 96 }, class, eager: true }
+        Cover { art, playlist, pixels: if top { 400 } else { 96 }, class, eager: true }
         span { class: "search-copy",
             span { class: "search-name",
                 span { class: "search-title", title: "{entry.title()}", "{entry.title()}" }
@@ -1062,6 +1191,37 @@ pub(super) mod tests {
                 let id = search.peek().request;
                 search.write().receive(id, Ok(page()));
             });
+        }
+
+        #[test]
+        fn picker_collects_songs_without_starting_playback_and_drops_a_stale_target() {
+            let (mut doc, ui) = opened();
+            let target = Collection {
+                id: "p.example".into(), name: "Mix".into(), kind: "library-playlists".into(),
+                can_edit: true, ..Default::default()
+            };
+            doc.update(|| add_songs(ui, target.clone()));
+            search_songs(&mut doc, ui);
+            assert!(doc.rect(".song-check").is_some());
+            none(&mut doc, Key::Enter);
+            none(&mut doc, Key::ArrowDown);
+            none(&mut doc, Key::Enter);
+            assert_eq!(ui.search.peek().picker.as_ref().unwrap().tracks.len(), 2);
+            assert!(doc.text(".search-add-songs").unwrap().contains("Mix"));
+            assert!(ui.player.peek().settings.queue.current.is_none());
+            doc.update(|| ui.update(Player::clear_catalog));
+            assert!(!is_open(ui));
+            assert!(ui.search.peek().picker.is_none());
+            doc.update(|| add_songs(ui, target));
+            search_songs(&mut doc, ui);
+            none(&mut doc, Key::Enter);
+            let button = doc.rect(".search-add-songs .primary").unwrap();
+            doc.click(button.x + button.width / 2., button.y + button.height / 2.);
+            assert!(ui.player.peek().playlists.open());
+            assert!(!is_open(ui));
+            doc.update(|| ui.update(Player::clear_catalog));
+            assert!(!is_open(ui));
+            assert!(ui.search.peek().picker.is_none());
         }
 
         #[test]

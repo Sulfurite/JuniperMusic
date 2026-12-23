@@ -2,6 +2,19 @@
 
 use super::*;
 
+pub(super) fn favorite_songs_name(name: &str) -> bool {
+    matches!(
+        name.trim().to_lowercase().as_str(),
+        "favorite songs" | "favourite songs" | "избранные песни" | "favori parçalar" | "favori şarkılar"
+    )
+}
+
+impl Collection {
+    pub(crate) fn is_favorite_songs(&self) -> bool {
+        self.kind == "library-playlists" && !self.can_edit && favorite_songs_name(&self.name)
+    }
+}
+
 impl Catalog {
     pub(super) async fn favorite_songs(&self, playlist: &str) -> Result<Vec<Resource>, ApiError> {
         let id = if playlist.is_empty() {
@@ -9,15 +22,7 @@ impl Catalog {
                 .await?
                 .into_iter()
                 .find(|entry| {
-                    entry.attributes.can_edit != Some(true)
-                        && matches!(
-                            entry.attributes.name.to_lowercase().as_str(),
-                            "favorite songs"
-                                | "favourite songs"
-                                | "избранные песни"
-                                | "favori parçalar"
-                                | "favori şarkılar"
-                        )
+                    entry.attributes.can_edit != Some(true) && favorite_songs_name(&entry.attributes.name)
                 })
                 .map(|entry| entry.id)
                 .ok_or(ApiError::FavoritesPlaylist)?
@@ -81,12 +86,7 @@ impl Catalog {
         query: &[(&str, &str)],
         body: Option<serde_json::Value>,
     ) -> Result<(), ApiError> {
-        let mut request = self
-            .client
-            .request(method.clone(), url.clone())
-            .query(query)
-            .header("Authorization", self.developer.clone())
-            .header("Music-User-Token", self.user.clone());
+        let mut request = self.authorized(method.clone(), url.clone()).query(query);
         request = match body {
             Some(body) => request.json(&body),
             // Without a length the CDN in front of the API answers `411 Length Required`.

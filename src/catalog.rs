@@ -14,6 +14,8 @@ mod favorites;
 mod library;
 mod lyrics;
 mod pages;
+mod playlists;
+mod recovery;
 mod search;
 mod snapshot;
 mod stations;
@@ -41,6 +43,11 @@ pub enum ApiError {
     Region,
     FavoritesPlaylist,
     NotInCatalog,
+    PlaylistDuplicate,
+    PlaylistReadOnly,
+    PlaylistUnconfirmed,
+    PlaylistChanged,
+    PlaylistUnsupported,
 }
 
 impl ApiError {
@@ -67,6 +74,15 @@ impl ApiError {
             Self::NotInCatalog => {
                 t("Этого нет в каталоге Apple Music, поэтому его нельзя добавить в избранное.")
             }
+            Self::PlaylistDuplicate => t("Одна или несколько песен уже есть в плейлисте."),
+            Self::PlaylistReadOnly => t("Этот плейлист нельзя редактировать."),
+            Self::PlaylistUnconfirmed => {
+                t("Apple Music не подтвердил изменение. Перед повтором проверьте плейлист.")
+            }
+            Self::PlaylistChanged => t("Плейлист изменился. Обновите его и повторите правку."),
+            Self::PlaylistUnsupported => {
+                t("Состав этого плейлиста нельзя безопасно изменить в Juniper. Откройте его в Apple Music.")
+            }
         }
     }
 }
@@ -83,7 +99,7 @@ pub struct ArtistCredit {
     pub name: String,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq, Hash, Deserialize, Serialize)]
+#[derive(Clone, Debug, Default, PartialEq, Eq, Hash, Deserialize, Serialize)]
 pub struct Collection {
     pub id: String,
     pub kind: String,
@@ -91,8 +107,6 @@ pub struct Collection {
     pub artist: String,
     pub store: String,
     pub art: Option<String>,
-    #[serde(default)]
-    pub mosaic: Vec<String>,
     pub genre: String,
     pub year: String,
     pub explicit: bool,
@@ -125,6 +139,9 @@ pub struct Collection {
     /// A live radio broadcast (only on `stations`).
     #[serde(default)]
     pub live: bool,
+    /// Apple explicitly grants editing rights for this library playlist.
+    #[serde(default)]
+    pub can_edit: bool,
 }
 
 /// What an Apple Music favorite refers to: the `ids[…]` type of `/v1/me/favorites`.
@@ -289,7 +306,8 @@ impl ArtistSection {
 pub enum ViewQuery {
     Search(String, bool),
     Browse(String),
-    Library,
+    LibraryAlbums,
+    LibraryPlaylists,
     LibrarySongs,
     LibraryArtists,
     ForYou,
@@ -305,7 +323,8 @@ impl ViewQuery {
         let key = match self {
             Self::Search(term, library) => serde_json::json!(["search", 3, term, library]),
             Self::Browse(store) => serde_json::json!(["browse", 2, store]),
-            Self::Library => serde_json::json!(["library"]),
+            Self::LibraryAlbums => serde_json::json!(["library-albums"]),
+            Self::LibraryPlaylists => serde_json::json!(["library-playlists"]),
             Self::LibrarySongs => serde_json::json!(["songs"]),
             Self::LibraryArtists => serde_json::json!(["library-artists", 2]),
             Self::ForYou => serde_json::json!(["home", 2]),
@@ -318,13 +337,16 @@ impl ViewQuery {
             Self::Collection(item) if matches!(item.kind.as_str(), "albums" | "album-of-song") => {
                 serde_json::json!(["album", 2, item.store, item.kind, item.id])
             }
-            Self::Collection(item) => {
-                serde_json::json!(["collection", item.store, item.kind, item.id])
-            }
+            Self::Collection(item) => return Self::collection_cache_name(&item.store, &item.kind, &item.id),
             Self::ArtistSection(item, section) => {
                 serde_json::json!(["artist", item.store, item.id, section.api_view()])
             }
         };
+        format!("{:x}.json", Sha256::digest(key.to_string()))
+    }
+
+    fn collection_cache_name(store: &str, kind: &str, id: &str) -> String {
+        let key = serde_json::json!(["collection", store, kind, id]);
         format!("{:x}.json", Sha256::digest(key.to_string()))
     }
 }
@@ -334,6 +356,12 @@ impl ViewQuery {
 struct Envelope {
     data: Vec<Resource>,
     next: Option<String>,
+    meta: Option<PageMeta>,
+}
+
+#[derive(Deserialize)]
+struct PageMeta {
+    total: Option<u32>,
 }
 
 #[derive(Default, Deserialize)]
@@ -510,22 +538,28 @@ struct Chart {
 }
 
 impl Resource {
+    // Keep an unmapped library import visible but unplayable (an empty catalog ID).
+    fn song_id(&self) -> Option<&str> {
+        match self.kind.as_str() {
+            "songs" => Some(&self.id),
+            "library-songs" => Some(self.attributes
+                .play_params
+                .as_ref()
+                .and_then(|params| params.catalog_id.as_deref())
+                .filter(|id| !id.is_empty())
+                .or_else(|| self.relationships.get("catalog")?.data.first().map(|song| song.id.as_str()))
+                .unwrap_or_default()),
+            _ => None,
+        }
+    }
+
     fn track(&self, store: &str) -> Option<Track> {
+        let id = self.song_id()?;
         let attributes = &self.attributes;
         let catalog = self
             .relationships
             .get("catalog")
             .and_then(|catalog| catalog.data.first());
-        let id = match self.kind.as_str() {
-            "songs" => self.id.as_str(),
-            "library-songs" => attributes
-                .play_params
-                .as_ref()
-                .and_then(|params| params.catalog_id.as_deref())
-                .or_else(|| catalog.map(|entry| entry.id.as_str()))
-                .unwrap_or_default(),
-            _ => return None,
-        };
         let art = attributes
             .artwork
             .as_ref()
@@ -618,10 +652,16 @@ impl Resource {
             release_date: attributes.release_date.clone(),
             copyright: attributes.copyright.clone(),
             track_count: attributes.track_count,
-            editorial_summary: (!is_artist).then(|| {
+            // The edit dialog uses this text when renaming a playlist. A shortened
+            // or reformatted editorial summary would overwrite the user's description.
+            editorial_summary: if playlists::editable(self) {
+                attributes.description.as_ref().and_then(|notes| notes.standard.clone())
+            } else if !is_artist {
                 attributes.description.as_ref().and_then(EditorialNotes::summary)
                     .or_else(|| notes.and_then(EditorialNotes::summary))
-            }).flatten(),
+            } else {
+                None
+            },
             biography: is_artist.then(|| {
                 attributes.artist_bio.as_deref().and_then(clean_editorial_text)
                     .or_else(|| notes.and_then(EditorialNotes::biography))
@@ -647,6 +687,7 @@ impl Resource {
                 .and_then(|video| video.motion_artist_fullscreen.as_ref())
                 .and_then(MotionAsset::manifest),
             live: false,
+            can_edit: playlists::editable(self),
             wide_art: artwork.and_then(Artwork::aspect_ratio)
                 .is_some_and(|ratio| ratio >= 1.25),
             small_art: artwork.and_then(|artwork| artwork.width)
@@ -655,7 +696,6 @@ impl Resource {
                 artwork.and_then(Artwork::landscape_portrait)
             }).flatten(),
             art: artwork.and_then(|artwork| artwork_template(&artwork.url)),
-            mosaic: Vec::new(),
         })
     }
 }
@@ -693,6 +733,9 @@ pub struct Catalog {
     language: Option<String>,
     languages: Vec<String>,
     pages: Mutex<HashMap<ViewQuery, (Instant, Arc<Page>)>>,
+    playlist_load: tokio::sync::Mutex<()>,
+    // Keep an append or another edit from racing a read/modify/write of a playlist.
+    playlist_write: tokio::sync::Mutex<()>,
     library_cache: std::path::PathBuf,
     cache_folder: Option<std::path::PathBuf>,
     favorites: Mutex<Option<(Instant, String, Arc<Favorites>)>>,
@@ -910,6 +953,7 @@ mod tests {
         )
         .unwrap();
         assert!(!page.groups[0].collections[0].live);
+        assert!(!page.groups[0].collections[0].can_edit);
     }
 
     #[tokio::test]
@@ -933,7 +977,7 @@ mod tests {
         core.session_guard = Some(guard);
         let result = async {
             let tokens = core.rpc.call("session", None).await.expect("saved session");
-            let catalog = Catalog::open(http_client()?, tokens).await?;
+            let catalog = Arc::new(Catalog::open(http_client()?, tokens).await?);
             let artists = catalog.page(ViewQuery::LibraryArtists).await?;
             let artists = artists.groups.iter().flat_map(|group| &group.collections).collect::<Vec<_>>();
             if let Some(artist) = artists.first() {
@@ -1002,7 +1046,7 @@ mod tests {
             let jp = catalog.page(ViewQuery::Browse("jp".into())).await?;
             let us = catalog.page(ViewQuery::Browse("us".into())).await?;
             assert!(!jp.empty() && !us.empty(), "regional charts");
-            let library = catalog.page(ViewQuery::Library).await?;
+            let library = catalog.page(ViewQuery::LibraryAlbums).await?;
             assert!(!library.empty(), "library");
             let songs = catalog.library_songs().await?;
             let track = songs.groups.iter().flat_map(|group| &group.tracks)
@@ -1010,11 +1054,11 @@ mod tests {
             assert!(Arc::ptr_eq(&songs, &catalog.cached_page(&ViewQuery::LibrarySongs).await.expect("cached songs")));
             let from_song = Collection {
                 id: track.id.clone(), kind: "artist-of-song".into(), store: track.store.clone(),
-                name: track.artist.clone(), artist: String::new(), art: None, mosaic: Vec::new(), genre: String::new(),
+                name: track.artist.clone(), artist: String::new(), art: None, genre: String::new(),
                 year: String::new(), explicit: false, artist_id: None, artist_credits: Vec::new(), release_date: String::new(),
                 copyright: String::new(), track_count: None, editorial_summary: None, wide_art: false, small_art: false,
                 portrait_art: None, biography: None, origin: None, born_or_formed: None, url: None,
-                motion_square: None, motion_tall: None, motion_wide: None, name_logo: None, live: false,
+                motion_square: None, motion_tall: None, motion_wide: None, name_logo: None, live: false, can_edit: false,
             };
             let artist_from_song = catalog.page(ViewQuery::Collection(Box::new(from_song))).await?;
             assert!(artist_from_song.collection.as_ref().is_some_and(|entry|

@@ -484,6 +484,13 @@ impl Headless {
                             let _ = sender.send(rect_by_id(&self.doc, id));
                         }
                     }
+                    Action::ScrollMetrics(id, sender) => {
+                        let metrics = self.doc.get_element_by_id(id).and_then(|node| self.doc.get_node(node))
+                            .map(|node| [node.scroll_offset.y, f64::from(node.final_layout.scroll_height())]);
+                        if let Some(sender) = sender.lock().unwrap().take() {
+                            let _ = sender.send(metrics);
+                        }
+                    }
                     Action::ScrollBy(id, x, y) => {
                         if let Some(node) = self.doc.get_element_by_id(id) {
                             scroll_node(&mut self.doc, node, *x, *y);
@@ -544,6 +551,25 @@ impl Headless {
         self.mouse_click(x, y, MouseEventButton::Secondary);
     }
 
+    fn held_mouse((x, y): (f64, f64)) -> BlitzMouseButtonEvent {
+        BlitzMouseButtonEvent {
+            x: x as f32, y: y as f32, button: MouseEventButton::Main,
+            buttons: MouseEventButton::Main.into(), mods: Modifiers::empty(),
+        }
+    }
+
+    pub(in crate::desktop) fn drag(&mut self, from: (f64, f64), to: (f64, f64)) {
+        self.hover(from.0, from.1);
+        self.doc.handle_ui_event(UiEvent::MouseDown(Self::held_mouse(from)));
+        self.doc.handle_ui_event(UiEvent::MouseMove(Self::held_mouse(to)));
+        self.settle();
+    }
+
+    pub(in crate::desktop) fn release(&mut self, to: (f64, f64)) {
+        self.doc.handle_ui_event(UiEvent::MouseUp(Self::held_mouse(to)));
+        self.settle();
+    }
+
     fn mouse_click(&mut self, x: f64, y: f64, button: MouseEventButton) {
         let event = BlitzMouseButtonEvent {
             x: x as f32,
@@ -580,7 +606,11 @@ impl Headless {
     }
 
     pub(in crate::desktop) fn wheel_at(&mut self, x: f64, y: f64) {
-        self.doc.vdom.in_scope(ScopeId::ROOT, || self.window.notifications.emit(WindowEvent::Wheel { x, y }));
+        self.window_event(WindowEvent::Wheel { x, y });
+    }
+
+    pub(in crate::desktop) fn window_event(&mut self, event: WindowEvent) {
+        self.doc.vdom.in_scope(ScopeId::ROOT, || self.window.notifications.emit(event));
         self.settle();
     }
 

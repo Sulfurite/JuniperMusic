@@ -37,6 +37,8 @@ pub(super) fn Queue(#[props(default)] panel: bool) -> Element {
                 }
             }
             if !history && !tracks.is_empty() {
+                IconButton { icon: "playlist", label: t("Добавить очередь в плейлист"), disabled: !player.has_catalog() || player.playlists.busy(),
+                    action: move |_| ui.update(|p| p.choose_playlist(p.settings.queue.upcoming.clone())) }
                 button { class: "queue-clear", onclick: move |_| ui.update(|p| {
                     if p.settings.confirm_queue { p.confirmation = Some(Confirmation::ClearQueue); }
                     else { p.clear_queue(); }

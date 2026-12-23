@@ -12,6 +12,7 @@ import (
 	"math"
 	"regexp"
 	"sync"
+	"sync/atomic"
 	"time"
 )
 
@@ -90,6 +91,8 @@ type Player struct {
 	keyStartup  *keyStartup
 	closed      bool
 	plans       map[string]cachedPlan
+	targetLUFS  atomic.Int32
+	loudness    loudnessCache // accessed only by the single active song decoder
 }
 
 // A resolved track: Resolve costs four round trips (storefront, song, master and media
@@ -407,6 +410,7 @@ func (p *Player) run(j *job, resolver Resolver, id, quality string, ahead *prepa
 		p.mu.Unlock()
 		startedAhead, checkedEnd := false, false
 		var callbackErr error
+		var level *normalizer
 		err = input.Decode(j.ctx, keys, func(f codec.Format) error {
 			if (quality == "aac") != (f.Codec == "aac") {
 				callbackErr = errors.New("selected quality does not match the audio codec")
@@ -416,6 +420,19 @@ func (p *Player) run(j *job, resolver Resolver, id, quality string, ahead *prepa
 			callbackErr = p.openOutput(j, f)
 			return callbackErr
 		}, func(pcm []byte) error {
+			target := p.targetLUFS.Load()
+			if level == nil && target != 0 {
+				level = p.loudness.start(p.config.Native.Profile, id, quality, format, j.offset == 0 && j.frames == 0)
+				if level != nil && j.frames != 0 {
+					level.gain = 1 // fade from the unprocessed samples already queued
+				}
+			}
+			if level != nil {
+				pcm = level.process(pcm, target, false)
+				if len(pcm) == 0 {
+					return nil
+				}
+			}
 			if callbackErr = p.writeOutput(j, format, pcm); callbackErr != nil {
 				return callbackErr
 			}
@@ -430,6 +447,15 @@ func (p *Player) run(j *job, resolver Resolver, id, quality string, ahead *prepa
 			}
 			return nil
 		})
+		if level != nil && err == nil && j.ctx.Err() == nil {
+			if tail := level.process(nil, p.targetLUFS.Load(), true); len(tail) != 0 {
+				callbackErr = p.writeOutput(j, format, tail)
+				err = callbackErr
+			}
+			if err == nil && j.ctx.Err() == nil {
+				p.loudness.remember(p.config.Native.Profile, level)
+			}
+		}
 		if err != nil && j.ctx.Err() == nil && (callbackErr == nil || !errors.Is(err, callbackErr)) {
 			// The download or the decryption failed: the plan may be stale, and the helper
 			// may be what failed.
@@ -659,6 +685,7 @@ func (p *Player) release(closed bool) {
 	p.clearAheadLocked()
 	p.radio = nil
 	p.closed = closed
+	p.loudness = loudnessCache{}
 	p.state = State{Status: "idle", Volume: p.state.Volume}
 	keys := p.keys
 	startup := p.keyStartup

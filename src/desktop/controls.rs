@@ -1,6 +1,6 @@
 use super::{
     hotkeys,
-    Ui,
+    LibraryTab, Ui,
     media::Cover,
     player::{CollectionAction, Player, SleepTimer, TrackAction, View, supports_collection_play},
     release_date::{Placement, ReleaseDate},
@@ -113,10 +113,11 @@ pub(super) fn Glyph(name: &'static str) -> Element {
         "artist" => {
             "M15.5 8a3.5 3.5 0 1 1-7 0 3.5 3.5 0 0 1 7 0ZM5 20v-2a5 5 0 0 1 5-5h4a5 5 0 0 1 5 5v2"
         }
-        "playlist" => {
-            "M4 6h13M4 10h13M4 14h6m5 4v-6l5-1v5.5M15 18a1.8 1.8 0 1 1-3.6 0 1.8 1.8 0 0 1 3.6 0Zm5-1.5a1.8 1.8 0 1 1-3.6 0 1.8 1.8 0 0 1 3.6 0Z"
-        }
+        "playlist" => "M3 7h8M3 10.4h8M3 13.8h8",
         "down" => "m6 9 6 6 6-6",
+        "grip" => "M6 8h12M6 12h12M6 16h12",
+        "sort" => "M3 7h18M6 12h12M9 17h6",
+        "pencil" => "m4 16 12-12 4 4L8 20l-5 1 1-5Zm10-10 4 4",
         "check" => "m5 12.5 4.5 4.5L19 7.5",
         "plus" => "M12 5v14M5 12h14",
         "star" => "m12 3 2.7 5.5 6.1.9-4.4 4.3 1 6.1-5.4-2.9-5.4 2.9 1-6.1-4.4-4.3 6.1-.9z",
@@ -157,6 +158,8 @@ pub(super) fn Glyph(name: &'static str) -> Element {
         "previous" => "M4 5h2v14H4zm14 0v14L7 12z",
         "next" => "M18 5h2v14h-2zM6 5l11 7-11 7z",
         "note" => "M10 5v11.2a3.5 3 0 1 1-2-3.1V6l11-3v10.2a3.5 3 0 1 1-2-3.1V6.3l-7 1.9z",
+        "playlist" => "M15 5.2q0-.65.65-.8l4.8-1.1q.8-.2.8.65v3.2q0 .6-.65.75l-4.1.95v9.1c0 3.6-6 4.3-6 1 0-2 2-2.7 4.5-3.2z",
+        "favorite-cover" => "M11 3a1.05 1.05 0 0 1 2 0l1.77 5.6h5.88a1.05 1.05 0 0 1 .61 1.9l-4.77 3.44 1.84 5.6a1.05 1.05 0 0 1-1.61 1.17L12 17.22l-4.72 3.49a1.05 1.05 0 0 1-1.61-1.17l1.84-5.6-4.77-3.44a1.05 1.05 0 0 1 .61-1.9h5.88z",
         _ => "",
     };
     rsx! {
@@ -292,6 +295,71 @@ fn next_control_id() -> u64 {
 /// [`MenuScope::on_context`] on the row.
 pub(super) fn use_menu_scope() -> MenuScope {
     use_hook(MenuScope::new)
+}
+
+#[component]
+pub(super) fn PlaylistNav(selected: bool) -> Element {
+    let ui = use_context::<Ui>();
+    let tab = LibraryTab::Playlists;
+    let label = tab.label();
+    let scope = use_menu_scope();
+    let open = (ui.menu)() == Some(scope.id);
+    let panel = open.then(|| rsx! {
+        MenuLayer { label, origin: scope.origin, anchored: false,
+            PlaylistActions {}
+        }
+    });
+    use_native_overlay(scope.id, panel);
+    rsx! {
+        button { id: scope.anchor_id(), class: "nav-item playlist-nav", title: label, "aria-label": label,
+            "aria-current": if selected { "page" } else { "false" },
+            "aria-haspopup": "menu", "aria-expanded": open.to_string(), "aria-keyshortcuts": "Shift+F10",
+            onmousedown: scope.on_context_down(ui),
+            oncontextmenu: scope.on_context(ui),
+            onkeydown: move |event| {
+                if event.key() == Key::ContextMenu || event.key() == Key::F10 && event.modifiers().contains(Modifiers::SHIFT) {
+                    event.prevent_default();
+                    event.stop_propagation();
+                    scope.open_measured(ui, shell::window(), (8., 8., false), true);
+                }
+            },
+            onclick: move |_| ui.update(|p| p.select_library_tab(tab)),
+            Glyph { name: tab.icon() }
+            span { "{label}" }
+        }
+    }
+}
+
+#[component]
+fn PlaylistActions() -> Element {
+    let ui = use_context::<Ui>();
+    let _ = ui.structure.read();
+    let player = ui.player.peek();
+    let disabled = !player.has_catalog() || player.playlists.busy();
+    use_effect(|| shell::take_focus("playlist-menu-new"));
+    use_drop(shell::return_focus);
+    let switch = |previous, next| move |event: KeyboardEvent| {
+        if matches!(event.key(), Key::ArrowDown | Key::ArrowUp) {
+            event.prevent_default();
+            event.stop_propagation();
+            shell::focus(if event.key() == Key::ArrowUp { previous } else { next });
+        }
+    };
+    rsx! {
+        button { id: "playlist-menu-new", class: "playlist-new", role: "menuitem", disabled,
+            onkeydown: switch("playlist-menu-refresh", "playlist-menu-recover"),
+            onclick: move |_| ui.update(Player::new_playlist), {t("Новый плейлист")}
+        }
+        button { id: "playlist-menu-recover", class: "playlist-recover", role: "menuitem", disabled,
+            onkeydown: switch("playlist-menu-new", "playlist-menu-refresh"),
+            onclick: move |_| ui.update(Player::recover_playlists), {t("Восстановить плейлист")}
+        }
+        hr {}
+        button { id: "playlist-menu-refresh", class: "playlist-refresh", role: "menuitem", disabled,
+            onkeydown: switch("playlist-menu-recover", "playlist-menu-new"),
+            onclick: move |_| ui.update(Player::reload_playlists), {t("Обновить список")}
+        }
+    }
 }
 
 /// A button that opens a menu; also opened by right-clicking its row (`scope`).
@@ -741,6 +809,7 @@ pub(super) fn CollectionMenu(item: Collection) -> Element {
     if let Some(station) = crate::radio::Station::from_collection(&item) {
         return rsx! { super::radio::StationMenu { station } };
     }
+    let _ = ui.structure.read();
     let player = ui.player.peek();
     let opens = if item.kind.ends_with("artists") {
         t("Открыть артиста")
@@ -752,26 +821,45 @@ pub(super) fn CollectionMenu(item: Collection) -> Element {
         t("Открыть подборку")
     };
     let playback = supports_collection_play(&item) && player.playable();
+    let editable = item.kind == "library-playlists" && item.can_edit;
+    let playlist = item.kind.ends_with("playlists");
+    let current_playlist = playlist && player.view == View::Collection
+        && player.collection.as_ref().is_some_and(|c| c.kind == item.kind && c.id == item.id);
+    let edit = item.clone();
+    let add_to = item.clone();
     let open = item.clone();
     let search = item.name.clone();
     let target = FavoriteTarget::Collection(Box::new(item.clone()));
     let favorite = target.key().is_some().then(|| player.favorite_control(&target));
     let library = target.library_key().is_some().then(|| player.library_control(&target));
-    let library_target = target.clone();
+    let removing_playlist = playlist && library.is_some_and(|control| control.active);
+    let library_action = library.map(|control| {
+        let target = target.clone();
+        rsx! {
+            button { class: if removing_playlist { "playlist-delete" }, disabled: !control.enabled,
+                title: control.tooltip,
+                onclick: move |_| ui.update(|p| p.request_library_change(target.clone(), !control.active)),
+                "{control.label}"
+            }
+        }
+    });
     rsx! {
-        button { onclick: move |_| ui.update(|p| p.open_collection(open.clone())), "{opens}" }
+        if !current_playlist {
+            button { onclick: move |_| ui.update(|p| p.open_collection(open.clone())), "{opens}" }
+        }
+        if editable {
+            button { class: "playlist-edit", disabled: player.playlists.busy(),
+                onclick: move |_| ui.update(|p| p.edit_playlist_info(&edit)), {t("Изменить…")} }
+            button { disabled: player.playlists.busy(),
+                onclick: move |_| super::search::add_songs(ui, add_to.clone()), {t("Добавить песни")} }
+        }
         if playback {
-            hr {}
+            if !current_playlist || editable { hr {} }
             CollectionPlaybackMenu { item }
         }
-        if favorite.is_some() || library.is_some() {
+        if favorite.is_some() || (library.is_some() && !removing_playlist) {
             hr {}
-            if let Some(library) = library {
-                button { disabled: !library.enabled, title: library.tooltip,
-                    onclick: move |_| ui.update(|p| p.toggle_library(library_target.clone())),
-                    "{library.label}"
-                }
-            }
+            if !removing_playlist { {library_action.clone()} }
             if let Some(favorite) = favorite {
                 button { disabled: !favorite.enabled, title: favorite.tooltip,
                     onclick: move |_| ui.update(|p| p.toggle_favorite(target.clone())),
@@ -782,6 +870,10 @@ pub(super) fn CollectionMenu(item: Collection) -> Element {
         if player.has_catalog() {
             hr {}
             button { onclick: move |_| super::search::open(ui, &search), {t("Найти в Apple Music")} }
+        }
+        if removing_playlist {
+            hr {}
+            {library_action}
         }
     }
 }
@@ -808,11 +900,15 @@ pub(super) fn LibraryButton(target: FavoriteTarget, #[props(default = "")] class
     let ui = use_context::<Ui>();
     let _ = ui.structure.read();
     let library = ui.player.peek().library_control(&target);
+    // A checkmark must never be a shortcut for deleting an entire playlist.
+    if library.active && matches!(&target, FavoriteTarget::Collection(item) if item.kind.ends_with("playlists")) {
+        return rsx! {};
+    }
     let icon = if library.active { "check" } else { "plus" };
     rsx! {
         IconButton { class, icon, label: library.tooltip,
             active: library.active, disabled: !library.enabled, busy: library.busy,
-            action: move |_| ui.update(|p| p.toggle_library(target.clone())),
+            action: move |_| ui.update(|p| p.request_library_change(target.clone(), !library.active)),
         }
     }
 }
@@ -820,17 +916,20 @@ pub(super) fn LibraryButton(target: FavoriteTarget, #[props(default = "")] class
 #[component]
 pub(super) fn CollectionPlaybackMenu(item: Collection) -> Element {
     let ui = use_context::<Ui>();
+    let busy = ui.player.peek().playlists.busy();
     rsx! {
         for (action, label) in [
             (CollectionAction::Play, t("Воспроизвести")),
             (CollectionAction::Shuffle, t("Перемешать")),
             (CollectionAction::Next, t("Воспроизвести следующим")),
             (CollectionAction::Append, t("Добавить в очередь")),
+            (CollectionAction::Playlist, t("Добавить в плейлист")),
         ] {
             {
                 let item = item.clone();
                 rsx! {
-                    button { key: "{label}", onclick: move |_| ui.update(|p| p.collection_action(item.clone(), action)), "{label}" }
+                    button { key: "{label}", disabled: busy && matches!(action, CollectionAction::Playlist),
+                        onclick: move |_| ui.update(|p| p.collection_action(item.clone(), action)), "{label}" }
                 }
             }
         }
@@ -1469,6 +1568,7 @@ pub(super) fn TrackMenu(
     track: crate::model::Track,
     queue_index: Option<usize>,
     library: Option<(std::sync::Arc<Vec<crate::model::Track>>, usize)>,
+    playlist_index: Option<usize>,
 ) -> Element {
     let ui = use_context::<Ui>();
     let _ = ui.structure.read();
@@ -1484,6 +1584,7 @@ pub(super) fn TrackMenu(
         (play, t("Воспроизвести"), available),
         (TrackAction::Next, t("Воспроизвести следующим"), available),
         (TrackAction::Queue, t("Добавить в очередь"), available),
+        (TrackAction::Playlist, t("Добавить в плейлист"), playable && catalog && !player.playlists.moving()),
         (TrackAction::Library, in_library.label, in_library.enabled),
         (TrackAction::Favorite, favorite.label, favorite.enabled),
     ];
@@ -1505,7 +1606,7 @@ pub(super) fn TrackMenu(
                 let library = library.clone();
                 rsx! {
                     div { key: "{label}", class: "menu-row",
-                        if matches!(action, TrackAction::Library | TrackAction::Remove(_)) { hr {} }
+                        if matches!(action, TrackAction::Playlist | TrackAction::Remove(_)) { hr {} }
                         button { disabled: !enabled,
                             title: match action {
                                 TrackAction::Favorite => Some(favorite.tooltip),
@@ -1519,7 +1620,7 @@ pub(super) fn TrackMenu(
                                         ui.transport(|p| p.play_library_from(tracks, *index));
                                         return;
                                     }
-                                    if matches!(action, TrackAction::Artist | TrackAction::Album) && ui.player.peek().settings.mini {
+                                    if matches!(action, TrackAction::Artist | TrackAction::Album | TrackAction::Playlist) && ui.player.peek().settings.mini {
                                         shell::later(window.clone(), move |window| toggle_mini(ui, window));
                                     }
                                     if matches!(action, TrackAction::Play | TrackAction::Jump(_)) {
@@ -1531,9 +1632,21 @@ pub(super) fn TrackMenu(
                             },
                             "{label}"
                         }
+                        if matches!(action, TrackAction::Playlist) && let Some(index) = playlist_index {
+                            button { class: "playlist-remove", disabled: player.playlists.moving(), onclick: move |_| ui.update(|p| p.remove_playlist_song(index)),
+                                {t("Удалить из плейлиста")} }
+                            hr {}
+                        }
                     }
                 }
             }
+        }
+        if let Some(index) = playlist_index {
+            hr {}
+            button { disabled: index == 0 || player.playlists.moving(),
+                onclick: move |_| ui.update(|p| p.move_playlist_song(index, index.saturating_sub(1))), {t("Переместить выше")} }
+            button { disabled: library.as_ref().is_none_or(|(tracks, _)| index + 1 >= tracks.len()) || player.playlists.moving(),
+                onclick: move |_| ui.update(|p| p.move_playlist_song(index, index + 1)), {t("Переместить ниже")} }
         }
         super::plugins::ui::TrackMenuItems { track: track.clone() }
     }
@@ -1588,11 +1701,16 @@ fn run_shortcut(ui: Ui, key: Key, modifiers: Modifiers) -> bool {
             ui.update(|p| p.confirmation = None);
             return true;
         }
+        if ui.player.peek().playlists.open() {
+            ui.update(|p| p.playlists.dismiss());
+            return true;
+        }
         if ui.player.peek().lyrics_options {
             ui.update(|p| p.lyrics_options = false);
             return true;
         }
     }
+    if ui.player.peek().playlists.open() { return true; }
     if key == Key::Escape && search::is_open(ui) {
         search::close(ui);
         return true;

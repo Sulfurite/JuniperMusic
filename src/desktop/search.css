@@ -118,6 +118,10 @@
     color: var(--muted); font-size: var(--type-caption); letter-spacing: var(--track-caption);
 }
 .search-hints span { display: flex; align-items: center; gap: 4px; height: 37px; white-space: nowrap; }
+.search-add-songs { display: flex; flex: none; align-items: center; gap: 10px; padding: 12px 18px; border-top: 1px solid var(--border); }
+.search-add-songs .search-title { flex: 1 1 auto; }
+.search-add-songs .button { flex: none; }
+.song-check[aria-pressed="true"] { color: var(--on-accent); background: var(--accent); border-radius: 50%; }
 .search-hints kbd {
     padding: 0 5px; border-radius: 5px; font: inherit; font-size: var(--type-caption); line-height: 16px; font-weight: var(--weight-medium);
     background: color-mix(in srgb, var(--text) 9%, transparent);

@@ -8,6 +8,7 @@ mod marketplace;
 mod media;
 mod pages;
 mod player;
+mod playlists;
 mod plugins;
 mod preferences;
 pub(crate) mod release_date;
@@ -215,6 +216,8 @@ fn App() -> Element {
         let mut player = Player::from_settings(settings, file, engine);
         if let Some(issue) = issue {
             player.notice(issue.message());
+        } else if crate::update::rolled_back() {
+            player.notice(t("Не удалось установить обновление. Восстановлена предыдущая версия Juniper Music."));
         }
         // A package's thread wakes the loop below when it has answered.
         player.plugins.set_waker(Arc::new(move || plugin_wake.notify_one()));
@@ -235,8 +238,11 @@ fn App() -> Element {
         search: Signal::new(search::Search::default()),
     });
     controls::use_overlay();
+    let drag = playlists::drag::provide();
     system_media::use_system_media(ui);
+    let update_window = shell::use_window();
     use_future(move || {
+        let update_window = update_window.clone();
         let wake = wake.clone();
         async move {
             loop {
@@ -257,6 +263,11 @@ fn App() -> Element {
                     .and_then(|engine| engine.events.try_recv().ok())
                 {
                     let event = match event {
+                        CoreEvent::UpdatePrepared(Ok(())) => {
+                            drop(player);
+                            finish_close(ui, &update_window);
+                            return;
+                        }
                         CoreEvent::Search(request, result) => {
                             let mut search = ui.search;
                             search.write().receive(request, result);
@@ -337,6 +348,7 @@ fn App() -> Element {
     shell::use_window_events(move |event| {
         match event {
             shell::WindowEvent::Shortcut { key, modifiers } => {
+                if key == Key::Escape && drag.cancel() { return; }
                 if key == Key::F9 {
                     dump_layout();
                     return;
@@ -344,6 +356,7 @@ fn App() -> Element {
                 controls::native_shortcut(ui, key, modifiers);
                 return;
             }
+            shell::WindowEvent::PointerCancelled => { drag.cancel(); }
             shell::WindowEvent::Resized => viewport.set(window.viewport()),
             _ => {}
         }
@@ -452,9 +465,18 @@ fn App() -> Element {
                     _ => {}
                 }
             },
-            onkeydown: move |event| root_key(event, ui),
-            onmousemove: controls::native_slider_move,
-            onmouseup: controls::native_slider_end,
+            onkeydown: move |event| {
+                if event.key() == Key::Escape && drag.cancel() { event.prevent_default(); }
+                else { root_key(event, ui); }
+            },
+            onmousemove: move |event| {
+                playlists::drag::outside(&event, false);
+                controls::native_slider_move(event);
+            },
+            onmouseup: move |event| {
+                playlists::drag::outside(&event, true);
+                controls::native_slider_end(event);
+            },
             if lyric_stage {
                 pages::LyricsStage {}
             } else {
@@ -468,12 +490,14 @@ fn App() -> Element {
                 }
             }
             if rail.is_some() { RailResize {} }
+            playlists::drag::DragLabel {}
             if !mini { search::SearchWindow {} }
             PlaybackFeedback {}
             if player.artist_info { pages::ArtistInfo {} }
             release_date::Dialog {}
             marketplace::Detail {}
             if player.login.visible { preferences::SignIn {} }
+            if player.playlists.open() && player.confirmation.is_none() { playlists::Dialog {} }
             controls::Overlay {}
         }
         }
@@ -535,6 +559,9 @@ fn Sidebar() -> Element {
     let collapsed = player.settings.collapsed;
     let mut library_open = use_signal(|| true);
     let active_tab = player.active_library_tab();
+    let playlists_selected = active_tab == Some(LibraryTab::Playlists)
+        || (player.view == View::Collection
+            && player.collection.as_ref().is_some_and(|item| item.kind == "library-playlists"));
     let fade = themes::use_sidebar_fade(player.settings.palette);
     rsx! {
         aside { class: "sidebar", "aria-label": t("Навигация"), "data-fade": fade,
@@ -550,7 +577,7 @@ fn Sidebar() -> Element {
                     radio::RadioNav {}
                 }
                 div { class: "nav-group",
-                    div { class: "rail-library", "data-current": active_tab.is_some().to_string(),
+                    div { class: "rail-library", "data-current": (active_tab.is_some() && !playlists_selected).to_string(),
                             ContextMenu { icon: "library", label: t("Разделы медиатеки"), class: "library-flyout",
                                 div { class: "flyout-heading", {t("Медиатека")} }
                                 LibraryLinks { active_tab }
@@ -565,6 +592,7 @@ fn Sidebar() -> Element {
                             div { class: "library-links", LibraryLinks { active_tab } }
                         }
                     }
+                    controls::PlaylistNav { selected: playlists_selected }
                     NavButton { view: View::Favorites, icon: "star", selected: player.view == View::Favorites }
                 }
                 div { class: "nav-group",
@@ -663,7 +691,7 @@ fn RailResize() -> Element {
 fn LibraryLinks(active_tab: Option<LibraryTab>) -> Element {
     let ui = use_context::<Ui>();
     rsx! {
-        for tab in LibraryTab::ALL {
+        for tab in LibraryTab::SECTIONS {
             button { key: "{tab.label()}", class: "nav-item",
                 "aria-current": if active_tab == Some(tab) { "page" } else { "false" },
                 onclick: move |_| ui.update(|p| p.select_library_tab(tab)),
@@ -730,38 +758,59 @@ fn Confirm() -> Element {
             (t("Заменить очередь?"), t("Заменить"))
         }
         Some(Confirmation::Exit) => (t("Закрыть Juniper Music?"), t("Закрыть")),
+        Some(Confirmation::RemovePlaylist(_)) => (t("Удалить плейлист из медиатеки Apple Music?"), t("Удалить плейлист")),
         None => return rsx! {},
     };
+    let removal = match item {
+        Some(Confirmation::RemovePlaylist(item)) => Some(item),
+        _ => None,
+    };
+    let removing_playlist = removal.is_some();
+    let class = if removing_playlist { "playlist-modal" } else { "" };
+    let name = removal.as_ref().map(|item| item.name.clone());
     rsx! {
-        Modal { title,
+        Modal { title, class,
             dismiss: move |_| ui.update(|p| p.confirmation = None),
+            if let Some(name) = name {
+                p { class: "playlist-summary", strong { "«{name}»" } }
+                p { class: "playlist-summary",
+                    {t("Плейлист исчезнет из медиатеки на всех устройствах. Вернуть оригинал не получится. Если сохранился список песен, по нему можно будет создать копию.")}
+                }
+            }
             div { class: "modal-actions",
                 button { class: "button", onclick: move |_| ui.update(|p| p.confirmation = None), {t("Отмена")} }
-                button { class: "button primary", onclick: move |_| {
-                    let mut state = ui.player;
-                    let item = state.write().confirmation.take();
-                    match item {
-                        Some(Confirmation::ClearQueue) => ui.update(Player::clear_queue),
-                        Some(Confirmation::ReplaceQueue { tracks, shuffle }) => ui.update(|p| p.replace_queue(tracks, shuffle)),
-                        Some(Confirmation::ReplaceLibraryQueue { tracks }) => ui.update(|p| p.replace_library_queue(tracks)),
-                        Some(Confirmation::Exit) => finish_close(ui, &window),
-                        None => {}
-                    }
-                }, "{label}" }
+                button { class: "button", class: if removing_playlist { "playlist-delete-confirm" } else { "primary" },
+                    onclick: move |_| {
+                        if let Some(item) = &removal {
+                            ui.update(|p| p.confirm_playlist_removal(item));
+                            return;
+                        }
+                        let mut state = ui.player;
+                        let item = state.write().confirmation.take();
+                        match item {
+                            Some(Confirmation::ClearQueue) => ui.update(Player::clear_queue),
+                            Some(Confirmation::ReplaceQueue { tracks, shuffle }) => ui.update(|p| p.replace_queue(tracks, shuffle)),
+                            Some(Confirmation::ReplaceLibraryQueue { tracks }) => ui.update(|p| p.replace_library_queue(tracks)),
+                            Some(Confirmation::Exit) => finish_close(ui, &window),
+                            Some(Confirmation::RemovePlaylist(_)) | None => {}
+                        }
+                    }, "{label}"
+                }
             }
         }
     }
 }
 
 #[component]
-fn Modal(title: String, dismiss: EventHandler<MouseEvent>, children: Element) -> Element {
+fn Modal(title: String, dismiss: EventHandler<MouseEvent>, children: Element,
+    #[props(default = "")] class: &'static str) -> Element {
     let ui = use_context::<Ui>();
     use_effect(|| shell::take_focus("juniper-dialog"));
     use_drop(shell::return_focus);
     rsx! {
         div { class: "modal-shade", onclick: move |event| dismiss.call(event),
             section {
-                id: "juniper-dialog", tabindex: "-1", class: "modal", role: "dialog", "aria-modal": "true", "aria-label": "{title}",
+                id: "juniper-dialog", tabindex: "-1", class: "modal {class}", role: "dialog", "aria-modal": "true", "aria-label": "{title}",
                 onclick: move |event| event.stop_propagation(),
                 onkeydown: move |event| {
                     event.stop_propagation();

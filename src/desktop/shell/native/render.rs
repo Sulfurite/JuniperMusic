@@ -202,6 +202,11 @@ impl Launcher {
                     scroll_node(doc, node, *x, *y);
                 }
                 view.request_redraw();
+                // While dragging, keep the insertion marker on the row that scrolled
+                // under the stationary pointer.
+                if view.buttons == blitz_traits::events::MouseEventButtons::Primary {
+                    self.refresh_hover();
+                }
             }
             Action::Center {
                 container,
@@ -313,6 +318,7 @@ impl ApplicationHandler<BlitzShellEvent> for Launcher {
             self.hover_stale = None;
         }
         let notice = match &event {
+            NativeEvent::CursorLeft { .. } | NativeEvent::Focused(false) => Some(WindowEvent::PointerCancelled),
             NativeEvent::ScaleFactorChanged { .. } | NativeEvent::Resized(_) => {
                 Some(WindowEvent::Resized)
             }

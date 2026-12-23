@@ -2,11 +2,52 @@
 
 use super::*;
 
+pub(super) const PLAYLIST_TTL: Duration = Duration::from_secs(5 * 60);
+
 impl Catalog {
-    pub async fn fill_library_artwork(
-        self: &Arc<Self>, query: ViewQuery, page: &Arc<Page>,
-    ) -> Option<Arc<Page>> {
-        if !matches!(query, ViewQuery::Library | ViewQuery::LibraryArtists) { return None; }
+    /// The grid and song picker share one per-account list. Recheck under the
+    /// lock so rapid back/forward navigation only starts one network refresh.
+    pub(crate) async fn playlist_listing(
+        self: &Arc<Self>, force: bool, preview: impl Fn(Arc<Page>),
+    ) -> Result<Arc<Page>, ApiError> {
+        let started = Instant::now();
+        let _load = self.playlist_load.lock().await;
+        let query = ViewQuery::LibraryPlaylists;
+        let cached = self.cached_page(&query).await;
+        if let Some(page) = &cached {
+            let fresh = self.pages.lock().unwrap().get(&query).is_some_and(|(saved, _)| {
+                if force { *saved > started } else { saved.elapsed() < PLAYLIST_TTL }
+            });
+            if fresh { return Ok(page.clone()); }
+            preview(page.clone());
+        }
+        let resources = self.paged(&["me", "library", "playlists"], &[("limit", "100")]).await?;
+        let mut group = Group::resources(n_("Плейлисты").into(), resources, &self.store);
+        // Keep the gradients visible while checking for changes on other devices.
+        if let Some(old) = cached.as_ref().and_then(|page| page.groups.first()) {
+            let counts: HashMap<_, _> = old.collections.iter()
+                .filter_map(|item| Some((item.id.as_str(), item.track_count?))).collect();
+            for item in &mut group.collections {
+                item.track_count = item.track_count.or_else(|| counts.get(item.id.as_str()).copied());
+            }
+        }
+        let page = Arc::new(Page { groups: vec![group], collection: None });
+        if page.groups[0].collections.iter().any(|item| item.art.is_none()) {
+            preview(page.clone());
+        }
+        let page = self.load_covers(&page).await.unwrap_or(page);
+        self.remember(query.clone(), page.clone());
+        if let Some(folder) = &self.cache_folder {
+            let path = folder.join(query.cache_name());
+            let snapshot = page.clone();
+            // Finish before releasing the lock so an edit cannot be followed
+            // by a late save that resurrects the old list.
+            let _ = tokio::task::spawn_blocking(move || save_snapshot(&path, &snapshot)).await;
+        }
+        Ok(page)
+    }
+
+    async fn load_covers(self: &Arc<Self>, page: &Arc<Page>) -> Option<Arc<Page>> {
         let mut updated = page.as_ref().clone();
         let pending: Vec<_> = page.groups.iter().enumerate()
             .flat_map(|(group, data)| data.collections.iter().enumerate().map(move |(index, item)| (group, index, item)))
@@ -19,29 +60,34 @@ impl Catalog {
         let mut changed = false;
         loop {
             while jobs.len() < 6 {
-                let Some((group, index, item)) = pending.next() else { break };
+                let Some((group, index, mut item)) = pending.next() else { break };
                 let catalog = Arc::clone(self);
                 jobs.spawn(async move {
-                    let result = if item.kind == "library-artists" {
-                        catalog.library_portrait(&item).await.map(|art| (Some(art), Vec::new()))
-                    } else {
-                        catalog.playlist_mosaic(&item.id).await.map(|images| (None, images))
-                    };
-                    (group, index, result)
+                    if item.kind == "library-artists" {
+                        item.art = catalog.library_portrait(&item).await;
+                    } else if let Ok(count) = catalog.playlist_track_count(&item).await {
+                        item.track_count = Some(count);
+                    }
+                    (group, index, item)
                 });
             }
             let Ok(Some(result)) = tokio::time::timeout_at(deadline, jobs.join_next()).await else { break };
-            if let Ok((group, index, Some((art, mosaic)))) = result {
+            if let Ok((group, index, item)) = result {
                 let entry = &mut updated.groups[group].collections[index];
-                if entry.art != art || entry.mosaic != mosaic {
-                    entry.art = art;
-                    entry.mosaic = mosaic;
+                if *entry != item {
+                    *entry = item;
                     changed = true;
                 }
             }
         }
-        if !changed { return None; }
-        let updated = Arc::new(updated);
+        changed.then(|| Arc::new(updated))
+    }
+
+    pub async fn fill_library_artwork(
+        self: &Arc<Self>, query: ViewQuery, page: &Arc<Page>,
+    ) -> Option<Arc<Page>> {
+        if query != ViewQuery::LibraryArtists { return None; }
+        let updated = self.load_covers(page).await?;
         {
             let mut pages = self.pages.lock().unwrap();
             let (_, current) = pages.get_mut(&query)?;
@@ -70,19 +116,6 @@ impl Catalog {
         artist.attributes.artwork.as_ref().and_then(|art| artwork_template(&art.url))
     }
 
-    pub(super) async fn playlist_mosaic(&self, id: &str) -> Option<Vec<String>> {
-        let tracks: Envelope = self.get(&["me", "library", "playlists", id, "tracks"], &[("limit", "12")]).await.ok()?;
-        let mut images = Vec::new();
-        for art in tracks.data.iter().filter_map(|item| item.track(&self.store)?.art) {
-            if !images.contains(&art) {
-                images.push(art);
-                if images.len() == 4 { break; }
-            }
-        }
-        if images.len() < 4 { images.truncate(1); }
-        Some(images)
-    }
-
     pub async fn library_songs(&self) -> Result<Arc<Page>, ApiError> {
         let data = self
             .paged(&["me", "library", "songs"], &[("limit", "100")])
@@ -93,17 +126,6 @@ impl Catalog {
                 .collect(),
         );
         Ok(self.publish_page(ViewQuery::LibrarySongs, page))
-    }
-
-    pub(super) async fn library(&self) -> Result<Vec<Group>, ApiError> {
-        let (albums, playlists) = tokio::try_join!(
-            self.paged(&["me", "library", "albums"], &[("limit", "100")]),
-            self.paged(&["me", "library", "playlists"], &[("limit", "100")]),
-        )?;
-        Ok(vec![
-            Group::resources(n_("Альбомы").into(), albums, &self.store),
-            Group::resources(n_("Плейлисты").into(), playlists, &self.store),
-        ])
     }
 
     pub(super) async fn library_tracks(&self, kind: &str, id: &str) -> Result<Vec<Resource>, ApiError> {
@@ -140,7 +162,7 @@ impl Catalog {
                 result = self.favorite_request(Method::POST, library, &query, None).await;
             }
             if result.is_ok() {
-                self.forget_library();
+                self.forget_library(key.kind, None).await;
             } else if let Err(error) = &result {
                 crate::journal::warn("library", format!(
                     "could not add {} {} to library: {error:?}",
@@ -176,8 +198,15 @@ impl Catalog {
             }
         };
         let Some(library_id) = library_id else {
-            self.forget_library();
+            self.forget_library(key.kind, None).await;
             return Ok(key);
+        };
+        let _playlist_guard = if key.kind == FavoriteKind::Playlist {
+            let guard = self.playlist_write.lock().await;
+            self.preserve_playlist(&library_id).await;
+            Some(guard)
+        } else {
+            None
         };
         let library = endpoint(&["me", "library", key.kind.api(), &library_id])?;
         let mut amp = library.clone();
@@ -187,7 +216,8 @@ impl Catalog {
             result = self.favorite_request(Method::DELETE, library, &[], None).await;
         }
         if result.is_ok() {
-            self.forget_library();
+            let playlist = (key.kind == FavoriteKind::Playlist).then_some(library_id.as_str());
+            self.forget_library(key.kind, playlist).await;
         } else if let Err(error) = &result {
             crate::journal::warn("library", format!(
                 "could not remove {} {} ({library_id}) from library: {error:?}",
@@ -276,29 +306,35 @@ impl Catalog {
         Ok(keys)
     }
 
-    pub(super) fn forget_library(&self) {
+    pub(super) async fn forget_library(&self, kind: FavoriteKind, playlist: Option<&str>) {
+        let _load = if kind == FavoriteKind::Playlist {
+            Some(self.playlist_load.lock().await)
+        } else { None };
+        let queries = if kind == FavoriteKind::Playlist {
+            &[ViewQuery::LibraryPlaylists][..]
+        } else {
+            &[ViewQuery::LibraryAlbums, ViewQuery::LibrarySongs, ViewQuery::LibraryArtists][..]
+        };
         self.pages.lock().unwrap().retain(|query, _| {
-            !matches!(
-                query,
-                ViewQuery::Library | ViewQuery::LibrarySongs | ViewQuery::LibraryArtists
-            )
+            !queries.contains(query) && !matches!(query, ViewQuery::Collection(item)
+                if item.kind == "library-playlists" && Some(item.id.as_str()) == playlist)
         });
-        let old_songs = self.library_cache.clone();
-        let files: Vec<_> = self
-            .cache_folder
-            .iter()
-            .flat_map(|folder| {
-                [ViewQuery::Library, ViewQuery::LibrarySongs, ViewQuery::LibraryArtists]
-                    .into_iter()
-                    .map(|query| folder.join(query.cache_name()))
-            })
-            .chain(std::iter::once(old_songs))
-            .collect();
-        tokio::task::spawn_blocking(move || {
+        let mut files = Vec::new();
+        if kind != FavoriteKind::Playlist { files.push(self.library_cache.clone()); }
+        if let Some(folder) = &self.cache_folder {
+            for query in queries {
+                files.push(folder.join(query.cache_name()));
+            }
+            if let Some(id) = playlist {
+                files.push(folder.join(ViewQuery::collection_cache_name(&self.store, "library-playlists", id)));
+            }
+        }
+        // A refresh immediately after a write must not reopen the obsolete snapshot.
+        let _ = tokio::task::spawn_blocking(move || {
             for path in files {
                 let _ = std::fs::remove_file(path);
             }
-        });
+        }).await;
     }
 }
 

@@ -2,6 +2,102 @@
 
 use super::*;
 
+#[derive(Clone, Copy, PartialEq)]
+enum PlaylistSort {
+    Title,
+    Reverse,
+    Library,
+}
+
+#[component]
+pub(super) fn PlaylistLibrary(page: VisiblePage) -> Element {
+    use super::super::shell;
+    let ui = use_context::<Ui>();
+    let _ = ui.structure.read();
+    let player = ui.player.peek();
+    let mut searching = use_signal(|| false);
+    let mut filter = use_signal(String::new);
+    let mut sort = use_signal(|| PlaylistSort::Title);
+    use_effect(move || {
+        if searching() {
+            shell::focus("playlist-filter");
+        }
+    });
+    let query = filter.read().trim().to_lowercase();
+    let mut items: Vec<_> = page.0.groups.first().into_iter()
+        .flat_map(|group| &group.collections)
+        .filter(|item| !player.removed_from_library(FavoriteKey::collection(item)))
+        .filter(|item| query.is_empty() || item.name.to_lowercase().contains(&query))
+        .collect();
+    let order = sort();
+    if order != PlaylistSort::Library {
+        let russian = crate::i18n::current() == crate::i18n::Language::Russian;
+        items.sort_by_cached_key(|item| {
+            let name = item.name.trim().to_lowercase();
+            let group = match name.chars().next() {
+                Some(c) if c.is_numeric() => 0,
+                Some('а'..='я' | 'ё') if russian => 1,
+                _ => 2,
+            };
+            (group, name)
+        });
+        if order == PlaylistSort::Reverse { items.reverse(); }
+        items.sort_by_key(|item| !item.is_favorite_songs());
+    }
+    let search_icon = if searching() { "close" } else { "search" };
+    rsx! {
+        div { class: "playlist-heading",
+            if searching() {
+                div { class: "native-field",
+                    Placeholder { shown: filter.read().is_empty(), text: t("Поиск по плейлистам") }
+                    input { id: "playlist-filter", r#type: "text", value: filter(), "aria-label": t("Поиск по плейлистам"),
+                        oninput: move |event| filter.set(event.value()),
+                        onkeydown: move |event| if event.key() == Key::Escape {
+                            event.stop_propagation();
+                            filter.set(String::new());
+                            searching.set(false);
+                        }
+                    }
+                }
+            } else {
+                h1 { {t("Все плейлисты")} }
+            }
+            div { class: "playlist-tools",
+                IconButton { class: "playlist-search", icon: search_icon,
+                    label: if searching() { t("Закрыть") } else { t("Поиск по плейлистам") },
+                    action: move |_| { filter.set(String::new()); searching.toggle(); }
+                }
+                ContextMenu { label: t("Сортировка"), icon: "sort", class: "playlist-sort",
+                    for (mode, label) in [
+                        (PlaylistSort::Title, t("По названию")),
+                        (PlaylistSort::Reverse, t("По названию в обратном порядке")),
+                        (PlaylistSort::Library, t("В порядке Apple Music"))
+                    ] {
+                        button { role: "menuitemradio", "aria-checked": (order == mode).to_string(),
+                            onclick: move |_| sort.set(mode),
+                            if order == mode { Glyph { name: "check" } } else { span { class: "glyph" } }
+                            "{label}"
+                        }
+                    }
+                }
+            }
+        }
+        section { class: "shelf playlist-grid",
+            h2 { {t("Мои плейлисты")} }
+            if items.is_empty() {
+                p { class: "subtle", role: "status",
+                    if query.is_empty() { {t("Чтобы создать плейлист, нажмите правой кнопкой на «Плейлисты» в боковой панели.")} }
+                    else { {t("Ничего не найдено")} }
+                }
+            } else {
+                div { class: "cards",
+                    for item in items { Card { key: "{item.kind}-{item.id}", item: item.clone() } }
+                }
+            }
+        }
+    }
+}
+
 #[component]
 pub(super) fn Card(
     item: Collection,
@@ -53,7 +149,7 @@ pub(super) fn Card(
         article { class: "card-tile", class: if featured { "featured" }, class: if artist { "artist-card" }, onmousedown: menu.on_context_down(ui), oncontextmenu: menu.on_context(ui),
             button { class: "music-card",
                 onclick: move |_| ui.update(|p| p.open_collection(open.clone())),
-                Cover { art, motion, mosaic: item.mosaic.clone(), pixels: if featured { 720 } else { 400 }, eager: featured }
+                Cover { art, motion, playlist: playlist_art(&item), pixels: if featured { 720 } else { 400 }, eager: featured }
                 span { class: "card-copy",
                     if featured && view == View::ForYou {
                         PosterTitle { title }

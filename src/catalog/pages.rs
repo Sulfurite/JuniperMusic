@@ -3,7 +3,7 @@
 use super::*;
 
 impl Catalog {
-    pub async fn page(&self, query: ViewQuery) -> Result<Arc<Page>, ApiError> {
+    pub async fn page(self: &Arc<Self>, query: ViewQuery) -> Result<Arc<Page>, ApiError> {
         let mut collection = None;
         let mut groups = match query.clone() {
             ViewQuery::Search(term, library) => self.search(&term, library).await?,
@@ -15,7 +15,12 @@ impl Catalog {
                     .await?,
                 &self.store,
             )],
-            ViewQuery::Library => self.library().await?,
+            ViewQuery::LibraryAlbums => vec![Group::resources(
+                n_("Альбомы").into(),
+                self.paged(&["me", "library", "albums"], &[("limit", "100")]).await?,
+                &self.store,
+            )],
+            ViewQuery::LibraryPlaylists => return self.playlist_listing(false, |_| {}).await,
             ViewQuery::Radio => self.radio().await?,
             ViewQuery::LibrarySongs => return self.library_songs().await,
             ViewQuery::LibraryArtists => {
@@ -59,7 +64,7 @@ impl Catalog {
                 )]
             }
         };
-        if matches!(query, ViewQuery::Library | ViewQuery::LibraryArtists)
+        if query == ViewQuery::LibraryArtists
             && let Some(previous) = self.cached_page(&query).await
         {
             let previous: HashMap<_, _> = previous.groups.iter().flat_map(|group| &group.collections)
@@ -67,7 +72,6 @@ impl Catalog {
             for item in groups.iter_mut().flat_map(|group| &mut group.collections) {
                 if item.art.is_none() && let Some(saved) = previous.get(&(item.kind.as_str(), item.id.as_str())) {
                     item.art = saved.art.clone();
-                    item.mosaic.clone_from(&saved.mosaic);
                     item.artist_id = item.artist_id.take().or_else(|| saved.artist_id.clone());
                 }
             }
@@ -258,7 +262,24 @@ impl Catalog {
         let id = item.id.as_str();
         let store = item.store.as_str();
         match item.kind.as_str() {
-            "library-albums" | "library-playlists" => {
+            "library-playlists" => {
+                // Older library cards and search hits may lack canEdit. Fetch the
+                // current title, cover and permission whenever the playlist opens.
+                let path = ["me", "library", "playlists", id];
+                let (first, detail) = tokio::join!(
+                    self.playlist_track_page(id, 100),
+                    self.get::<Envelope>(&path, &[]),
+                );
+                let current = detail.ok().and_then(|page| page.data.into_iter()
+                    .find(|entry| entry.id == id && entry.kind == item.kind));
+                let first = playlists::verified_tracks(id, first?, current.as_ref())?;
+                let tracks = self.collect_pages(first, None).await?;
+                let mut info = current.and_then(|entry| entry.collection(store))
+                    .unwrap_or_else(|| item.clone());
+                info.track_count = u32::try_from(tracks.len()).ok();
+                Ok((info, vec![Group::resources(n_("Треки").into(), tracks, store)]))
+            }
+            "library-albums" => {
                 let tracks = self.library_tracks(&item.kind, id).await?;
                 Ok((
                     item.clone(),

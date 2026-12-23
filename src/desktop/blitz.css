@@ -62,3 +62,17 @@ html, body { width: 100%; height: 100%; overflow: hidden; background: #141619; }
     gap: 5px;
 }
 .app[data-content-width~="515"] .track-grid :is(.column-3, .track-album) { display: none; }
+.app[data-content-width~="690"] .playlist-hero :is(.action-row, .collection-links) { gap: 6px; }
+.app[data-content-width~="690"] .playlist-hero .collection-play { width: 36px; padding: 0; justify-content: center; }
+.app[data-content-width~="690"] .playlist-hero .collection-play span { display: none; }
+.app[data-content-width~="515"] .playlist-hero { flex-direction: column; align-items: center; gap: 12px; margin-bottom: 18px; }
+.app[data-content-width~="515"] .playlist-heading { justify-content: flex-start; margin-bottom: 22px; }
+.app[data-content-width~="515"] .playlist-tools { gap: 2px; }
+.app[data-content-width~="515"] .playlist-heading .native-field { width: calc(100% - 76px); }
+.app[data-content-width~="515"] .playlist-hero .album-art { align-self: center; }
+.app[data-content-width~="515"] .playlist-hero .collection-copy { width: 100%; }
+.app[data-content-width~="515"] .playlist-hero .collection-name { justify-content: center; text-align: center; }
+.app[data-content-width~="515"] .track-list.playlist-tracks { margin-left: -12px; }
+.app[data-content-width~="515"] .track-list.playlist-tracks .track-grid {
+    grid-template-columns: 18px minmax(0, 1.5fr) minmax(0, 1fr) 38px 28px;
+}

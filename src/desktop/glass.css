@@ -78,6 +78,8 @@
     backdrop-filter: blur(30px) saturate(170%);
     box-shadow: var(--glass-shadow);
 }
+.app[data-glass="true"] .modal.playlist-modal,
+.app[data-glass="true"] .context-menu { background: color-mix(in srgb, var(--surface) 92%, var(--glass-strong)); }
 .app[data-glass="true"] .toast {
     border: 1px solid transparent;
     border-radius: 17px;
