@@ -353,6 +353,18 @@ fn App() -> Element {
                     dump_layout();
                     return;
                 }
+                let restart_key = modifiers == Modifiers::CONTROL
+                    && matches!(&key, Key::Character(c) if c == "r");
+                if restart_key
+                    && ui.player.peek().hotkey_capture.is_none()
+                    && !ui.player.peek().playlists.open()
+                    && hotkeys::of(&key, modifiers)
+                        .and_then(|hotkey| hotkeys::action_for(&ui.player.peek().settings, &hotkey))
+                        .is_none()
+                {
+                    finish_restart(ui, &window);
+                    return;
+                }
                 controls::native_shortcut(ui, key, modifiers);
                 return;
             }
@@ -733,10 +745,17 @@ fn save_window(ui: Ui, window: &shell::Window) {
 }
 
 fn finish_close(ui: Ui, window: &shell::Window) {
+    crate::watchdog::disarm();
     save_window(ui, window);
     let mut state = ui.player;
     state.write().flush_settings();
     window.close();
+}
+
+fn finish_restart(ui: Ui, window: &shell::Window) {
+    crate::journal::info("app", "graceful restart requested via Ctrl+R");
+    crate::watchdog::request_graceful_restart();
+    finish_close(ui, window);
 }
 
 fn request_close(ui: Ui, window: &shell::Window) {

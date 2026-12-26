@@ -4,13 +4,17 @@ package player
 import (
 	"context"
 	"errors"
+	"fmt"
 	"github.com/InkCitrus/apple-music-native-core/audio"
 	"github.com/InkCitrus/apple-music-native-core/catalog"
 	"github.com/InkCitrus/apple-music-native-core/codec"
 	"github.com/InkCitrus/apple-music-native-core/native"
 	"github.com/InkCitrus/apple-music-native-core/stream"
 	"math"
+	"net/url"
+	"os"
 	"regexp"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -571,6 +575,8 @@ func (p *Player) finishJob(j *job, err error) {
 			p.clearAheadLocked()
 			p.state.Status = "error"
 			p.state.Error = classify(err)
+			// The RPC status carries a classified code; stderr reaches the host log with secrets scrubbed.
+			fmt.Fprintf(os.Stderr, "playback failed: %s\n", sanitizeError(err))
 			if !p.state.Live && j.keysSuspect && p.keys != nil {
 				discard = p.keys
 				p.keys = nil
@@ -598,12 +604,141 @@ func (p *Player) paused() bool {
 	return p.state.Status == "paused"
 }
 
+var (
+	urlPattern        = regexp.MustCompile(`(?i)\b(?:https?|skd)://[^\s"'<>]+`)
+	authHeaderPattern = regexp.MustCompile(`(?i)\b(Bearer|Authorization|Music-User-Token)\s*[:= ]\s*([^\s"',;]+)`)
+	secretParamRe     = regexp.MustCompile(`(?i)\b(media-user-token|access_token|token|api_key|api_secret|signature|sig|key)=([^\s&"',;]+)`)
+	jwtPattern        = regexp.MustCompile(`\beyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}(?:\.[A-Za-z0-9_-]*)?`)
+	longTokenPattern  = regexp.MustCompile(`\b[A-Za-z0-9+/_=-]{40,}\b`)
+)
+
+// sanitizeError removes URL credentials/query/fragments, auth tokens, and newlines
+// before writing playback error details to stderr.
+func sanitizeError(err error) string {
+	if err == nil {
+		return ""
+	}
+	msg := strings.NewReplacer("\r", " ", "\n", " ").Replace(err.Error())
+	msg = urlPattern.ReplaceAllStringFunc(msg, func(raw string) string {
+		trimmed := strings.TrimRight(raw, ".,;:)]}")
+		suffix := raw[len(trimmed):]
+		parsed, parseErr := url.Parse(trimmed)
+		if parseErr != nil || parsed.Host == "" {
+			if idx := strings.IndexAny(trimmed, "?#"); idx >= 0 {
+				return trimmed[:idx] + suffix
+			}
+			return raw
+		}
+		parsed.User = nil
+		parsed.RawQuery = ""
+		parsed.ForceQuery = false
+		parsed.Fragment = ""
+		return parsed.String() + suffix
+	})
+	msg = jwtPattern.ReplaceAllString(msg, "[redacted]")
+	msg = authHeaderPattern.ReplaceAllString(msg, "$1 [redacted]")
+	msg = secretParamRe.ReplaceAllString(msg, "$1=[redacted]")
+	msg = longTokenPattern.ReplaceAllStringFunc(msg, func(word string) string {
+		var hasUpper, hasLower, hasDigit bool
+		for i := 0; i < len(word); i++ {
+			c := word[i]
+			switch {
+			case c >= 'A' && c <= 'Z':
+				hasUpper = true
+			case c >= 'a' && c <= 'z':
+				hasLower = true
+			case c >= '0' && c <= '9':
+				hasDigit = true
+			}
+		}
+		if hasUpper && hasLower && hasDigit {
+			return "[redacted]"
+		}
+		return word
+	})
+	return strings.TrimSpace(msg)
+}
+
 func classify(err error) string {
-	switch err.Error() {
+	if err == nil {
+		return ""
+	}
+	msg := err.Error()
+	switch msg {
 	case "signIn":
 		return "signIn"
 	case "sessionRefresh":
 		return "sessionRefresh"
+	case "media range status 429":
+		return "rateLimited"
+	case "catalog unavailable":
+		return "serverUnavailable"
+	case "network unavailable",
+		"media network unavailable",
+		"media read failed",
+		"media range length mismatch",
+		"media range offset mismatch",
+		"invalid media redirect",
+		"invalid redirect",
+		"redirect limit",
+		"broadcast network unavailable",
+		"media range status 408",
+		"response too large",
+		"invalid catalog response":
+		return "network"
+	case "audio output unavailable",
+		"audio output stalled",
+		"audio start failed",
+		"native PCM device unavailable",
+		"CoreAudio PCM queue unavailable":
+		return "audioOutput"
+	case "unsupported",
+		"unsupported quality",
+		"requested ALAC quality unavailable",
+		"256 kbps AAC unavailable for this track",
+		"requested audio unavailable for this track",
+		"selected quality does not match the audio codec",
+		"AAC decoder was not included in this build":
+		return "unsupported"
+	case "native FairPlay key unavailable",
+		"unsupported native key format":
+		return "drm"
+	case "invalid master playlist",
+		"empty media playlist",
+		"empty broadcast segment",
+		"changing audio format unsupported",
+		"decoded frames differ from sample duration",
+		"audio track metadata missing",
+		"one audio track required",
+		"audio configuration missing",
+		"audio data without metadata",
+		"fragment track metadata missing",
+		"invalid media byte range",
+		"explicit media byte range required",
+		"invalid media duration",
+		"invalid sample description index",
+		"invalid subsample bounds",
+		"incomplete subsample table":
+		return "decode"
+	}
+	switch {
+	case strings.HasPrefix(msg, "media range status 5"):
+		return "serverUnavailable"
+	case strings.HasPrefix(msg, "media range status "):
+		return "network"
+	case strings.HasPrefix(msg, "PCM "):
+		return "audioOutput"
+	case strings.HasPrefix(msg, "unsupported track"):
+		return "unsupported"
+	case strings.HasPrefix(msg, "native ") || strings.Contains(msg, "encryption"):
+		return "drm"
+	case strings.HasPrefix(msg, "ALAC ") ||
+		strings.HasPrefix(msg, "AAC ") ||
+		strings.HasPrefix(msg, "unsupported AAC") ||
+		strings.HasPrefix(msg, "broadcast "):
+		return "decode"
+	case errors.Is(err, context.DeadlineExceeded):
+		return "network"
 	default:
 		return "unavailable"
 	}

@@ -3,8 +3,8 @@
 //! The user brings their own API key and shared secret (the package's settings) and signs in in
 //! the browser: `auth.getToken`, the auth page opened with `open_url`, «Я вошёл», then
 //! `auth.getSession`, whose session key is kept in storage. Each new song is sent as «now
-//! playing»; a song longer than 30 seconds that played for half its length or four minutes is
-//! scrobbled. Scrobbles that could not be sent wait in storage and go out with the next ones.
+//! playing», which is withdrawn on pause or stop and sent again on resume; a song longer than 30 seconds that played for half its length or four minutes is
+//! scrobbled once it ends, stops or is skipped. Scrobbles that could not be sent wait in storage and go out with the next ones.
 //!
 //! Playing time is counted from the host's `track` and `playback` events and its clock (`now`):
 //! the time between «playing» and anything else, whatever the position did.
@@ -15,7 +15,7 @@ pub mod md5;
 pub mod protocol;
 
 use json::Value;
-use protocol::{Outcome, Scrobble, Track};
+use protocol::{Normalize, Outcome, Scrobble, Track};
 use std::cell::RefCell;
 
 /// Scrobbles kept while Last.fm cannot be reached (storage holds 64 KB).
@@ -56,6 +56,8 @@ struct Play {
     played: i64,
     /// When the current stretch of playing began; `None` while paused.
     since: Option<i64>,
+    /// Played long enough: it will be scrobbled when it finishes or is skipped.
+    reached: bool,
     /// Queued already: a song is scrobbled once per play.
     queued: bool,
 }
@@ -72,6 +74,7 @@ struct App {
     api_secret: String,
     scrobble: bool,
     now_playing: bool,
+    normalize: Normalize,
     /// The signed-in user and their session key.
     session: Option<(String, String)>,
     /// The token of a sign-in the user has not confirmed yet.
@@ -80,7 +83,13 @@ struct App {
     last: Option<String>,
     error: Option<String>,
     playing: bool,
+    /// Last reported playback position in milliseconds, when provided by the host.
+    position: Option<u64>,
     play: Option<Play>,
+    /// The song Last.fm was told is playing now, until withdrawn.
+    shown: Option<Track>,
+    /// Set to true if Last.fm rejects the undocumented `track.removeNowPlaying` method (code 3).
+    remove_unsupported: bool,
     retry_at: i64,
 }
 
@@ -120,21 +129,49 @@ impl App {
         match event.get("type").as_str().unwrap_or_default() {
             "start" => {
                 let state = event.get("state");
+                self.settings(state.get("settings"), now);
                 self.load();
-                self.settings(state.get("settings"));
-                self.playing = state.get("playback").get("state").as_str() == Some("playing");
+                let playback = state.get("playback");
+                self.playing = playback.get("state").as_str() == Some("playing");
+                self.position = playback.get("position").as_f64().map(|position| position.max(0.0) as u64);
                 self.begin(state.get("track"), now);
                 self.flush(now);
             }
-            "settings" => self.settings(event.get("settings")),
+            "settings" => self.settings(event.get("settings"), now),
             "track" => {
                 self.finish(now);
+                self.position = None;
                 self.begin(event.get("track"), now);
+                // Nothing new replaces the previous «now playing»: withdraw it.
+                if self.play.is_none() || !self.playing {
+                    self.remove_now_playing();
+                }
                 self.flush(now);
             }
             "playback" => {
-                let playing = event.get("playback").get("state").as_str() == Some("playing");
+                let playback = event.get("playback");
+                let state = playback.get("state").as_str().unwrap_or_default().to_owned();
+                let playing = state == "playing";
+                let position = playback.get("position").as_f64().map(|position| position.max(0.0) as u64);
+                if position.is_some() {
+                    self.position = position;
+                }
                 self.check(now);
+                // Back at the start after enough was heard (repeat one or «previous»): treat as a new play.
+                let restarted = position.is_some_and(|position| position < 3_000);
+                if restarted && self.play.as_ref().is_some_and(|play| play.reached) {
+                    let track = self.play.as_ref().map(|play| play.track.clone());
+                    self.finish(now);
+                    self.play = track.map(|track| Play {
+                        track,
+                        started: now / 1000,
+                        played: 0,
+                        since: self.playing.then_some(now),
+                        reached: false,
+                        queued: false,
+                    });
+                    self.shown = None;
+                }
                 if let Some(play) = &mut self.play {
                     match (play.since, playing) {
                         (Some(since), false) => {
@@ -146,6 +183,16 @@ impl App {
                     }
                 }
                 self.playing = playing;
+                // End of queue or stop: finalize the current track even without a track change event.
+                if matches!(state.as_str(), "ended" | "idle") {
+                    self.count(now);
+                }
+                // «buffering» is transient, so keep «now playing» intact.
+                match state.as_str() {
+                    "playing" if self.shown.is_none() => self.send_now_playing(now),
+                    "paused" | "idle" | "ended" | "error" => self.remove_now_playing(),
+                    _ => {}
+                }
                 self.flush(now);
             }
             "action" => match event.get("id").as_str().unwrap_or_default() {
@@ -173,11 +220,24 @@ impl App {
         }
     }
 
-    fn settings(&mut self, settings: &Value) {
+    fn settings(&mut self, settings: &Value, now: i64) {
+        let was_now_playing = self.now_playing;
         self.api_key = text(settings.get("api_key"));
         self.api_secret = text(settings.get("api_secret"));
         self.scrobble = settings.get("scrobble").as_bool().unwrap_or(true);
         self.now_playing = settings.get("now_playing").as_bool().unwrap_or(true);
+        self.normalize = Normalize {
+            first_artist: settings.get("first_artist").as_bool().unwrap_or(false),
+            strip_album_suffix: settings.get("strip_album_suffix").as_bool().unwrap_or(false),
+        };
+        if !self.scrobble {
+            self.set("pending", &Value::Null);
+        }
+        if was_now_playing && !self.now_playing {
+            self.remove_now_playing();
+        } else if !was_now_playing && self.now_playing && self.playing && self.shown.is_none() {
+            self.send_now_playing(now);
+        }
     }
 
     fn configured(&self) -> bool {
@@ -196,6 +256,17 @@ impl App {
         self.token = get("token").as_str().map(str::to_owned);
         self.queue = get("queue").as_array().iter().filter_map(Scrobble::from_value).collect();
         self.last = get("last").as_str().map(str::to_owned);
+        // Recover a track that had passed the scrobble threshold when Juniper closed.
+        if let Some(scrobble) = Scrobble::from_value(&get("pending")) {
+            if self.scrobble && self.session.is_some() {
+                self.queue.push(scrobble);
+                if self.queue.len() > MAX_QUEUE {
+                    self.queue.remove(0);
+                }
+                self.save_queue();
+            }
+            self.set("pending", &Value::Null);
+        }
     }
 
     fn set(&self, key: &str, value: &Value) {
@@ -285,9 +356,7 @@ impl App {
                 self.save_session();
                 self.save_token();
                 host::notify(&format!("Last.fm: подключено как {name}"));
-                if let Some(play) = self.play.clone() {
-                    self.send_now_playing(&play.track);
-                }
+                self.send_now_playing(host::now());
             }
             Outcome::Api(14, _) => {
                 self.error = Some("Last.fm ещё не получил разрешение: подтвердите доступ в браузере и нажмите «Я вошёл» снова".into());
@@ -303,22 +372,52 @@ impl App {
     }
 
     fn sign_out(&mut self) {
+        self.remove_now_playing();
         self.session = None;
         self.token = None;
         self.queue.clear();
+        self.set("pending", &Value::Null);
         self.error = None;
         self.save_session();
         self.save_token();
         self.save_queue();
     }
 
-    fn send_now_playing(&mut self, track: &Track) {
-        if self.session.is_none() || !self.now_playing || !self.configured() {
+    fn send_now_playing(&mut self, now: i64) {
+        if !self.playing || self.session.is_none() || !self.now_playing || !self.configured() {
             return;
         }
-        match self.call("track.updateNowPlaying", track.now_playing_params(), true) {
+        let Some(play) = &self.play else { return };
+        let track = play.track.clone();
+        let mut params = track.now_playing_params();
+        // Send remaining duration so «now playing» expires when the track actually ends.
+        let elapsed = self.position.unwrap_or_else(|| play.played(now).max(0) as u64);
+        let left = track.duration.saturating_sub(elapsed) / 1000;
+        if let Some(duration) = params.iter_mut().find(|(name, _)| name == "duration") {
+            duration.1 = left.max(1).to_string();
+        }
+        self.shown = Some(track);
+        match self.call("track.updateNowPlaying", params, true) {
             Outcome::Ok(_) => {}
             outcome => self.failed("«Сейчас слушаю»", &outcome),
+        }
+    }
+
+    /// Clears «now playing» from the profile via `track.removeNowPlaying`.
+    fn remove_now_playing(&mut self) {
+        let Some(track) = self.shown.take() else { return };
+        if self.remove_unsupported || self.session.is_none() || !self.configured() {
+            return;
+        }
+        let params = vec![("artist".into(), track.artist), ("track".into(), track.title)];
+        match self.call("track.removeNowPlaying", params, true) {
+            Outcome::Ok(_) => {}
+            outcome if outcome.session_lost() => self.failed("«Сейчас слушаю»", &outcome),
+            Outcome::Api(3, _) => {
+                self.remove_unsupported = true;
+                host::log("Last.fm не поддерживает track.removeNowPlaying; снятие «сейчас слушаю» отключено");
+            }
+            outcome => host::log(&format!("«сейчас слушаю» не снято: {outcome:?}")),
         }
     }
 
@@ -326,29 +425,46 @@ impl App {
 
     /// A new song starts (or none).
     fn begin(&mut self, track: &Value, now: i64) {
-        self.play = Track::from_event(track).map(|track| Play {
+        self.play = Track::from_event(track, self.normalize).map(|track| Play {
             track,
             started: now / 1000,
             played: 0,
             since: self.playing.then_some(now),
+            reached: false,
             queued: false,
         });
-        if let Some(play) = self.play.clone() {
-            self.send_now_playing(&play.track);
-        }
+        self.send_now_playing(now);
     }
 
-    /// Queues the current song once it has played long enough.
+    /// Marks the current song as eligible once it has played long enough, persisting it
+    /// in storage in case Juniper exits before the song ends.
     fn check(&mut self, now: i64) {
         let scrobble = {
             let Some(play) = &mut self.play else { return };
             let Some(needed) = play.track.needed() else { return };
-            if play.queued || play.played(now) < needed as i64 {
+            if play.reached || play.played(now) < needed as i64 {
+                return;
+            }
+            play.reached = true;
+            Scrobble { track: play.track.clone(), timestamp: play.started }
+        };
+        if self.scrobble && self.session.is_some() {
+            self.set("pending", &scrobble.to_value());
+        }
+    }
+
+    /// Moves a finished eligible song into the scrobble queue.
+    fn count(&mut self, now: i64) {
+        self.check(now);
+        let scrobble = {
+            let Some(play) = &mut self.play else { return };
+            if !play.reached || play.queued {
                 return;
             }
             play.queued = true;
             Scrobble { track: play.track.clone(), timestamp: play.started }
         };
+        self.set("pending", &Value::Null);
         if !self.scrobble || self.session.is_none() {
             return;
         }
@@ -361,7 +477,7 @@ impl App {
 
     /// The song is over: changed, or the app moved on.
     fn finish(&mut self, now: i64) {
-        self.check(now);
+        self.count(now);
         self.play = None;
     }
 

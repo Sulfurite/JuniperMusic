@@ -86,6 +86,20 @@ pub fn error(area: &str, message: impl AsRef<str>) {
     write(Level::Error, area, message.as_ref());
 }
 
+/// Flushes and syncs the active log file to disk so recent entries survive a forced exit.
+pub fn flush() {
+    if let Ok(mut guard) = FILE.try_lock()
+        && let Some(file) = guard.as_mut()
+    {
+        let _ = file.flush();
+        let _ = file.sync_all();
+        return;
+    }
+    if let Some(file) = FAULT_FILE.get() {
+        let _ = file.sync_all();
+    }
+}
+
 /// Dropped when the event loop returns: the run ended normally.
 pub struct Run;
 
@@ -135,6 +149,7 @@ impl Drop for Run {
             info("app", format!("exited normally after {minutes} min"));
         }
         let _ = std::fs::remove_file(marker());
+        flush();
     }
 }
 

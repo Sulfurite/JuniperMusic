@@ -20,6 +20,7 @@ mod release;
 mod session;
 mod spotify;
 mod update;
+mod watchdog;
 mod yandex;
 
 fn main() {
@@ -27,11 +28,18 @@ fn main() {
     if update::handle_startup() {
         return;
     }
+    #[cfg(windows)]
+    watchdog::wait_for_previous();
     // A second launch brings the open window forward instead of opening another.
     if !instance::claim() {
         return;
     }
-    let _run = journal::start();
+    let run = journal::start();
+    #[cfg(windows)]
+    watchdog::start();
     desktop::launch();
+    drop(run);
+    #[cfg(windows)]
+    watchdog::spawn_if_requested();
 }
 

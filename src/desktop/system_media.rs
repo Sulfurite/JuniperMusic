@@ -446,6 +446,7 @@ mod platform {
     }
 
     fn attach(hwnd: HWND) {
+        crate::watchdog::register_window(hwnd.0 as isize);
         // SAFETY: COM is used on this thread from here on; an existing apartment is kept.
         let _ = unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED) };
         // SAFETY: a static NUL-terminated string.
@@ -536,7 +537,21 @@ mod platform {
                 }
             });
         }
+        const WM_POWERBROADCAST: u32 = 0x0218;
+        const PBT_APMSUSPEND: usize = 0x0004;
+        const PBT_APMRESUMESUSPEND: usize = 0x0007;
+        const PBT_APMRESUMEAUTOMATIC: usize = 0x0012;
+        if message == WM_POWERBROADCAST {
+            match wparam.0 {
+                PBT_APMSUSPEND => crate::watchdog::notify_power_suspended(true),
+                PBT_APMRESUMESUSPEND | PBT_APMRESUMEAUTOMATIC => {
+                    crate::watchdog::notify_power_suspended(false);
+                }
+                _ => {}
+            }
+        }
         if message == WM_NCDESTROY {
+            crate::watchdog::unregister_window();
             // SAFETY: removes this procedure from the window it was installed on.
             let _ = unsafe { RemoveWindowSubclass(hwnd, Some(procedure), SUBCLASS_ID) };
             BACKEND.with(|backend| {

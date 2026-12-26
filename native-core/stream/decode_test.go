@@ -247,7 +247,7 @@ func (b observedBody) Close() error {
 	return nil
 }
 
-func TestPrefetchOverlapsOutputAndKeepsOnlyOneSegmentAhead(t *testing.T) {
+func TestPrefetchReadsAheadWhileOutputIsBlocked(t *testing.T) {
 	data, n, want := syntheticMedia(t)
 	duration := float64(len(want)) / 6 / 96000
 	firstOutput, nextDownloaded, thirdRequested := make(chan struct{}), make(chan struct{}), make(chan struct{})
@@ -309,8 +309,8 @@ func TestPrefetchOverlapsOutputAndKeepsOnlyOneSegmentAhead(t *testing.T) {
 	}
 	select {
 	case <-thirdRequested:
-		t.Fatal("prefetch exceeded one segment ahead")
-	case <-time.After(50 * time.Millisecond):
+	case <-time.After(2 * time.Second):
+		t.Fatal("later segments were not read ahead")
 	}
 	unblock()
 	select {
@@ -323,6 +323,96 @@ func TestPrefetchOverlapsOutputAndKeepsOnlyOneSegmentAhead(t *testing.T) {
 	}
 	if !bytes.Equal(got, bytes.Repeat(want, 3)) {
 		t.Fatal("prefetch changed PCM ordering or contents")
+	}
+}
+
+func TestPrefetchRespectsByteBudgetWithoutDeadlocking(t *testing.T) {
+	data, n, want := syntheticMedia(t)
+	segLen := len(data) - n
+	duration := float64(len(want)) / 6 / 96000
+	firstOutput, secondDownloaded, thirdRequested := make(chan struct{}), make(chan struct{}), make(chan struct{})
+	release := make(chan struct{})
+	unblock := func() {
+		select {
+		case <-release:
+		default:
+			close(release)
+		}
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	oldClient := mediaClient
+	oldBytes := readAheadBytes
+	// Allow only one segment's worth of bytes ahead (even slightly less than 2*segLen).
+	readAheadBytes = segLen
+	mediaClient = &http.Client{Transport: roundTrip(func(r *http.Request) (*http.Response, error) {
+		if r.URL.Path == "/third" {
+			close(thirdRequested)
+		}
+		bounds := strings.Split(strings.TrimPrefix(r.Header.Get("Range"), "bytes="), "-")
+		start, _ := strconv.Atoi(bounds[0])
+		end, _ := strconv.Atoi(bounds[1])
+		var closed func()
+		if r.URL.Path == "/next" {
+			closed = func() { close(secondDownloaded) }
+		}
+		return &http.Response{StatusCode: 206, Header: http.Header{"Content-Range": []string{fmt.Sprintf("bytes %d-%d/%d", start, end, len(data))}}, Body: observedBody{bytes.NewReader(data[start : end+1]), closed}}, nil
+	})}
+	defer func() {
+		cancel()
+		unblock()
+		mediaClient = oldClient
+		readAheadBytes = oldBytes
+	}()
+	p := catalog.Plan{TrackID: "123", MediaURL: "https://fixture.invalid/playlist", Playlist: fmt.Sprintf("#EXTM3U\n#EXT-X-MAP:URI=\"audio\",BYTERANGE=\"%d@0\"\n#EXT-X-KEY:METHOD=SAMPLE-AES,URI=\"skd://license.invalid/test\"\n", n)}
+	for _, name := range []string{"first", "next", "third"} {
+		p.Playlist += fmt.Sprintf("#EXTINF:%.8f,\n#EXT-X-BYTERANGE:%d@%d\n%s\n", duration, segLen, n, name)
+	}
+	var got []byte
+	var result error
+	var first sync.Once
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		result = Decode(ctx, p, 0, &syntheticKeys{}, func(codec.Format) error { return nil }, func(pcm []byte) error {
+			first.Do(func() {
+				close(firstOutput)
+				select {
+				case <-release:
+				case <-ctx.Done():
+				}
+			})
+			got = append(got, pcm...)
+			return ctx.Err()
+		})
+	}()
+	defer func() { cancel(); unblock(); <-done }()
+	select {
+	case <-firstOutput:
+	case <-time.After(2 * time.Second):
+		t.Fatal("first output did not start")
+	}
+	select {
+	case <-secondDownloaded:
+	case <-time.After(2 * time.Second):
+		t.Fatal("second segment was not fetched")
+	}
+	// Budget is full after one buffered segment: third must wait until consumption resumes.
+	select {
+	case <-thirdRequested:
+		t.Fatal("prefetch exceeded byte budget")
+	case <-time.After(80 * time.Millisecond):
+	}
+	unblock()
+	select {
+	case <-done:
+	case <-time.After(3 * time.Second):
+		t.Fatal("decode did not finish after unblocking")
+	}
+	if result != nil {
+		t.Fatal(result)
+	}
+	if !bytes.Equal(got, bytes.Repeat(want, 3)) {
+		t.Fatal("byte-budgeted prefetch changed PCM")
 	}
 }
 

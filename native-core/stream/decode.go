@@ -17,6 +17,7 @@ import (
 	"regexp"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"time"
 )
 
@@ -200,20 +201,59 @@ type prefetchedSegment struct {
 	err   error
 }
 
-// The unbuffered handoff permits only the current segment and one encrypted
-// segment ahead. Network I/O overlaps decoding/output instead of starting only
-// when the output queue is almost empty. Cancellation stops an in-flight fetch.
-func prefetch(ctx context.Context, segments []mediaRange) (<-chan prefetchedSegment, <-chan struct{}) {
-	ready := make(chan prefetchedSegment)
+// readAheadSegments and readAheadBytes bound how far ahead prefetch buffers
+// encrypted segments: enough to smooth over slow links without holding tens of
+// megabytes of Hi-Res ALAC segments or wasting bandwidth on fast track skips.
+const (
+	defaultReadAheadSegments = 8
+	defaultReadAheadBytes    = 16 << 20
+)
+
+var (
+	readAheadSegments = defaultReadAheadSegments
+	readAheadBytes    = defaultReadAheadBytes
+)
+
+func prefetch(ctx context.Context, segments []mediaRange) (<-chan prefetchedSegment, <-chan struct{}, func(int64)) {
+	limitSegments := max(1, readAheadSegments)
+	limitBytes := int64(readAheadBytes)
+	ready := make(chan prefetchedSegment, limitSegments)
 	done := make(chan struct{})
+	wake := make(chan struct{}, 1)
+	var queuedBytes atomic.Int64
+	release := func(n int64) {
+		if n <= 0 {
+			return
+		}
+		queuedBytes.Add(-n)
+		select {
+		case wake <- struct{}{}:
+		default:
+		}
+	}
 	go func() {
 		defer close(done)
 		defer close(ready)
 		for _, segment := range segments {
+			for limitBytes > 0 {
+				used := queuedBytes.Load()
+				// Always allow at least one segment through even if it exceeds the budget.
+				if used == 0 || used+segment.Length <= limitBytes {
+					break
+				}
+				select {
+				case <-wake:
+				case <-ctx.Done():
+					return
+				}
+			}
 			if ctx.Err() != nil {
 				return
 			}
 			data, err := fetch(ctx, segment)
+			if err == nil {
+				queuedBytes.Add(int64(len(data)))
+			}
 			select {
 			case ready <- prefetchedSegment{segment, data, err}:
 			case <-ctx.Done():
@@ -224,7 +264,7 @@ func prefetch(ctx context.Context, segments []mediaRange) (<-chan prefetchedSegm
 			}
 		}
 	}()
-	return ready, done
+	return ready, done, release
 }
 func decodeInit(data []byte) ([]track, *mp4.TrexBox, error) {
 	reader := bytes.NewReader(data)
@@ -530,7 +570,7 @@ func (p *Prepared) Decode(ctx context.Context, keys Keys, onFormat func(codec.Fo
 		}
 		return samples(ctx, emit, format, data, uint64(segment.Offset), entries, trex, keys, decoder, &trim)
 	}
-	ready, done := prefetch(ctx, p.segments[1:])
+	ready, done, release := prefetch(ctx, p.segments[1:])
 	defer func() { cancel(); <-done }()
 	data := p.first
 	p.initial, p.first = nil, nil
@@ -542,7 +582,9 @@ func (p *Prepared) Decode(ctx context.Context, keys Keys, onFormat func(codec.Fo
 		if fetched.err != nil {
 			return fetched.err
 		}
-		if err = consume(fetched.media, fetched.data); err != nil {
+		err = consume(fetched.media, fetched.data)
+		release(int64(len(fetched.data)))
+		if err != nil {
 			return err
 		}
 	}

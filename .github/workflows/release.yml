@@ -55,4 +55,10 @@ jobs:
 
           SHA-256: $(Get-Content "$asset.sha256")
           "@
+          # If a release for this tag already exists on GitHub, attach the files to it.
+          gh release view $env:GITHUB_REF_NAME *> $null
+          if ($LASTEXITCODE -eq 0) {
+            gh release upload $env:GITHUB_REF_NAME "$asset" "$asset.sha256" --clobber
+            exit $LASTEXITCODE
+          }
           gh release create $env:GITHUB_REF_NAME "$asset" "$asset.sha256" --verify-tag --draft --title "Juniper Music $env:GITHUB_REF_NAME" --notes $notes

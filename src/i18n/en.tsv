@@ -57,6 +57,12 @@ SDK не обновил сессию Apple Music. Войдите заново в
 Ядро занято. Дождитесь завершения операции.	The core is busy. Wait for the operation to finish.
 Плеер не ответил вовремя.	The player didn't respond in time.
 Ядро не смогло воспроизвести трек. Проверьте соединение, подписку и доступность выбранного качества.	The core couldn't play the track. Check your connection, subscription and whether the selected quality is available.
+Не удалось загрузить трек. Проверьте подключение к интернету.	Couldn't download the track. Check your internet connection.
+Apple Music временно ограничил запросы. Попробуйте чуть позже.	Apple Music temporarily rate-limited requests. Try again shortly.
+Сервер Apple Music временно недоступен. Попробуйте позже.	Apple Music servers are temporarily unavailable. Try again later.
+Не удалось вывести звук. Проверьте устройство воспроизведения.	Audio output failed. Check your playback device.
+Не удалось расшифровать трек (DRM). Проверьте подписку или перезапустите плеер.	Couldn't decrypt the track (DRM). Check your subscription or restart the player.
+Не удалось декодировать аудиопоток этого трека.	Couldn't decode this track's audio stream.
 # Credentials
 Введите ключ в поле «Пароль».	Enter the key in the “Password” field.
 Введите пароль Apple Account.	Enter your Apple Account password.

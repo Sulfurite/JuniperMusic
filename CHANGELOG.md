@@ -7,6 +7,29 @@ All notable changes to Juniper Music are listed here. The format follows
 
 ## [Unreleased]
 
+### Added
+- Watchdog automatically restarts Juniper if the main window stops responding for 30 seconds
+  (with at least 1 GB of free memory), writing a hang minidump beside `crash.log`, flushing
+  `juniper.log`, and enforcing a 3-restart / 10-minute cooldown to avoid restart loops.
+- `Ctrl+R` performs a graceful restart of Juniper (saving settings and shutting down Native Core)
+  unless rebound to another action.
+- Last.fm adds optional toggles (off by default) to send only the primary artist and strip
+  ` - EP` / ` - Single` suffixes from album names.
+- Native Core is assigned to a Windows Job Object (`JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE`) so
+  child processes exit cleanly even after a crash or forced restart.
+
+### Changed
+- Last.fm clears "now playing" on pause or stop (ignoring unsupported-method errors quietly),
+  sends remaining track duration, and scrobbles when a song finishes, loops, or is skipped
+  (persisting pending scrobbles across restarts).
+- Playback failure notifications now report concise, specific causes (network, rate limit,
+  Apple Music server outage, audio output, DRM, codec/stream decode, or unsupported quality)
+  while Native Core logs the sanitized underlying error to `juniper.log`.
+- Native Core buffers encrypted segments ahead up to 8 segments / 16 MiB for smoother playback
+  on slow connections without excessive Hi-Res memory usage.
+- The release workflow uploads artifacts to an existing GitHub release for the tag if one
+  was already created manually.
+
 ## [0.2.1] - 2026-12-23
 
 ### Added

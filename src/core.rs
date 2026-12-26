@@ -37,6 +37,12 @@ pub enum CoreError {
     Setup,
     Unsupported,
     Busy,
+    Network,
+    RateLimited,
+    ServerUnavailable,
+    AudioOutput,
+    Drm,
+    Decode,
     Unavailable,
 }
 
@@ -48,6 +54,12 @@ impl CoreError {
             "setup" => Self::Setup,
             "unsupported" => Self::Unsupported,
             "busy" => Self::Busy,
+            "network" => Self::Network,
+            "rateLimited" => Self::RateLimited,
+            "serverUnavailable" => Self::ServerUnavailable,
+            "audioOutput" => Self::AudioOutput,
+            "drm" => Self::Drm,
+            "decode" => Self::Decode,
             "invalid" => Self::Protocol,
             _ => Self::Unavailable,
         }
@@ -76,6 +88,12 @@ impl CoreError {
                 t("Выбранное качество или этот трек недоступны. Выберите другой вариант качества в настройках.")
             }
             Self::Busy => t("Ядро занято. Дождитесь завершения операции."),
+            Self::Network => t("Не удалось загрузить трек. Проверьте подключение к интернету."),
+            Self::RateLimited => t("Apple Music временно ограничил запросы. Попробуйте чуть позже."),
+            Self::ServerUnavailable => t("Сервер Apple Music временно недоступен. Попробуйте позже."),
+            Self::AudioOutput => t("Не удалось вывести звук. Проверьте устройство воспроизведения."),
+            Self::Drm => t("Не удалось расшифровать трек (DRM). Проверьте подписку или перезапустите плеер."),
+            Self::Decode => t("Не удалось декодировать аудиопоток этого трека."),
             Self::Unavailable => {
                 t("Ядро не смогло воспроизвести трек. Проверьте соединение, подписку и доступность выбранного качества.")
             }
@@ -439,6 +457,8 @@ impl Core {
             crate::journal::error("core", format!("could not start {}: {error}", paths.exe.display()));
             CoreError::Pipe
         })?;
+        #[cfg(windows)]
+        job::assign(&child);
         crate::journal::info("core", format!("started {} (pid {})", paths.exe.display(), child.id().unwrap_or(0)));
         if let Some(stderr) = child.stderr.take() {
             tokio::spawn(async move {
@@ -517,9 +537,102 @@ impl Core {
     }
 }
 
+#[cfg(windows)]
+mod job {
+    use std::sync::OnceLock;
+    use tokio::process::Child;
+    use windows::Win32::{
+        Foundation::{CloseHandle, HANDLE},
+        System::JobObjects::{
+            AssignProcessToJobObject, CreateJobObjectW, JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE,
+            JOBOBJECT_EXTENDED_LIMIT_INFORMATION, JobObjectExtendedLimitInformation,
+            SetInformationJobObject,
+        },
+    };
+
+    /// Process-lifetime Windows Job Object configured with `JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE`,
+    /// guaranteeing Native Core and its helper processes terminate even if Juniper crashes or
+    /// is terminated via `TerminateProcess`.
+    struct KillOnClose(isize);
+
+    impl KillOnClose {
+        fn create() -> Option<Self> {
+            // SAFETY: creates an anonymous Job Object owned for the lifetime of this process.
+            let handle = match unsafe { CreateJobObjectW(None, None) } {
+                Ok(handle) if !handle.is_invalid() => handle,
+                Ok(_) => return None,
+                Err(error) => {
+                    crate::journal::warn("core", format!("could not create job object: {error}"));
+                    return None;
+                }
+            };
+            let mut info = JOBOBJECT_EXTENDED_LIMIT_INFORMATION::default();
+            info.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
+            // SAFETY: `info` matches `JobObjectExtendedLimitInformation` and its exact byte size.
+            let configured = unsafe {
+                SetInformationJobObject(
+                    handle,
+                    JobObjectExtendedLimitInformation,
+                    (&raw const info).cast(),
+                    size_of::<JOBOBJECT_EXTENDED_LIMIT_INFORMATION>() as u32,
+                )
+            };
+            if let Err(error) = configured {
+                crate::journal::warn("core", format!("could not configure job object: {error}"));
+                // SAFETY: `handle` is not stored anywhere else on failure.
+                let _ = unsafe { CloseHandle(handle) };
+                return None;
+            }
+            Some(Self(handle.0 as isize))
+        }
+
+        fn handle(&self) -> HANDLE {
+            HANDLE(self.0 as *mut _)
+        }
+    }
+
+    static JOB: OnceLock<Option<KillOnClose>> = OnceLock::new();
+
+    pub fn assign(child: &Child) {
+        let Some(job) = JOB.get_or_init(KillOnClose::create).as_ref() else {
+            return;
+        };
+        let Some(raw) = child.raw_handle() else {
+            return;
+        };
+        // SAFETY: both handles are valid OS handles owned by this process.
+        if let Err(error) = unsafe { AssignProcessToJobObject(job.handle(), HANDLE(raw)) } {
+            crate::journal::warn("core", format!("could not assign Native Core to job object: {error}"));
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn core_error_maps_all_playback_failure_codes() {
+        for (code, expected) in [
+            ("signIn", CoreError::SignIn),
+            ("sessionRefresh", CoreError::SessionRefresh),
+            ("setup", CoreError::Setup),
+            ("unsupported", CoreError::Unsupported),
+            ("busy", CoreError::Busy),
+            ("network", CoreError::Network),
+            ("rateLimited", CoreError::RateLimited),
+            ("serverUnavailable", CoreError::ServerUnavailable),
+            ("audioOutput", CoreError::AudioOutput),
+            ("drm", CoreError::Drm),
+            ("decode", CoreError::Decode),
+            ("invalid", CoreError::Protocol),
+            ("somethingElse", CoreError::Unavailable),
+        ] {
+            let mapped = CoreError::from_code(code);
+            assert_eq!(mapped, expected, "{code}");
+            assert!(!mapped.message().is_empty(), "{code}");
+        }
+    }
 
     #[test]
     fn full_update_reuses_a_legacy_portable_session_only_as_a_fallback() {

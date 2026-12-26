@@ -16,8 +16,10 @@
   "settings": [
     { "key": "api_key", "label": "API key", "hint": "Из last.fm/api/account/create.", "type": "text", "max-length": 64 },
     { "key": "api_secret", "label": "Shared secret", "hint": "Хранится в настройках Juniper и не показывается.", "type": "secret", "max-length": 64 },
-    { "key": "scrobble", "label": "Скробблить песни", "hint": "Когда песня сыграла половину длины или 4 минуты.", "type": "toggle", "default": true },
-    { "key": "now_playing", "label": "Показывать «сейчас слушаю»", "type": "toggle", "default": true }
+    { "key": "scrobble", "label": "Скробблить песни", "hint": "Когда песня закончилась или пропущена, сыграв половину длины или 4 минуты.", "type": "toggle", "default": true },
+    { "key": "now_playing", "label": "Показывать «сейчас слушаю»", "type": "toggle", "default": true },
+    { "key": "first_artist", "label": "Только первый артист", "hint": "Отправлять только основного исполнителя (убирает «&», «,» и «feat.»).", "type": "toggle", "default": false },
+    { "key": "strip_album_suffix", "label": "Убирать « - EP» и « - Single»", "hint": "Убирает суффиксы Apple Music из названий альбомов.", "type": "toggle", "default": false }
   ],
   "contributes": {
     "page": {
@@ -40,8 +42,10 @@
       "settings": {
         "api_key": {"hint": "From last.fm/api/account/create."},
         "api_secret": {"hint": "Kept in Juniper settings and never shown."},
-        "scrobble": {"label": "Scrobble songs", "hint": "Once a song has played half its length or 4 minutes."},
-        "now_playing": {"label": "Show “now playing”"}
+        "scrobble": {"label": "Scrobble songs", "hint": "When a song ends or is skipped after half its length or 4 minutes of playing."},
+        "now_playing": {"label": "Show “now playing”"},
+        "first_artist": {"label": "Primary artist only", "hint": "Send only the first artist, dropping collaborations (e.g. “&”, “,”, “feat.”)."},
+        "strip_album_suffix": {"label": "Strip “ - EP” and “ - Single”", "hint": "Remove Apple Music’s “ - EP” and “ - Single” suffixes from album titles."}
       }
     }
   }
