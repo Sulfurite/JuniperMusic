@@ -210,7 +210,12 @@ impl Queue {
         if index >= self.upcoming.len() {
             return None;
         }
+        // A queue entry has its own place in Previous and Repeat All, even
+        // when the user queued two consecutive copies of the same song.
         let track = self.upcoming.remove(index);
+        if let Some(last) = self.current.take() {
+            self.remember(last);
+        }
         Some(self.start(track))
     }
 
@@ -415,11 +420,16 @@ impl Queue {
         let added = upcoming.len();
         self.upcoming = upcoming;
         let older = |imported: Vec<Track>, own: &mut Vec<Track>, limit: usize| {
-            let mut merged: Vec<Track> = imported.into_iter().filter(|track| !track.id.is_empty()).collect();
-            merged.append(own);
-            let excess = merged.len().saturating_sub(limit);
-            merged.drain(..excess);
-            *own = merged;
+            let mut older: Vec<_> = imported.into_iter().rev()
+                .filter(|track| !track.id.is_empty()).take(limit).collect();
+            older.reverse();
+            // Compare whole sequences so repeated songs within one stay intact.
+            if own.starts_with(&older) {
+                return;
+            }
+            older.append(own);
+            older.drain(..older.len().saturating_sub(limit));
+            *own = older;
         };
         older(export.history, &mut self.history, HISTORY_LIMIT);
         older(export.played, &mut self.played, PLAYED_LIMIT);
@@ -1711,10 +1721,22 @@ impl Settings {
         if self.read_only {
             return Ok(());
         }
+        Self::persist_settings(path, |file| {
+            use std::io::{BufWriter, Write};
+            let mut writer = BufWriter::with_capacity(64 * 1024, file);
+            serde_json::to_writer_pretty(&mut writer, self)?;
+            writer.flush()
+        })
+    }
+
+    fn persist_settings(
+        path: &Path,
+        write: impl FnOnce(&mut std::fs::File) -> std::io::Result<()>,
+    ) -> Result<(), Box<dyn std::error::Error>> {
         let directory = path.parent().ok_or("недоступная папка настроек")?;
         std::fs::create_dir_all(directory)?;
         let mut file = tempfile::NamedTempFile::new_in(directory)?;
-        serde_json::to_writer_pretty(file.as_file_mut(), self)?;
+        write(file.as_file_mut())?;
         file.as_file().sync_all()?;
         file.persist(path)?;
         Ok(())
@@ -1745,6 +1767,8 @@ mod tests {
         assert_eq!(other.current.as_ref().map(|track| track.id.as_str()), Some("9"), "what plays is left alone");
         assert_eq!(other.recent().map(|track| track.id.as_str()).collect::<Vec<_>>(), ["9", "2", "1"]);
         other.import(export);
+        assert_eq!(other.recent().map(|t| t.id.as_str()).collect::<Vec<_>>(), ["9", "2", "1"]);
+        assert_eq!(other.history_tracks().len(), 1);
         assert_eq!(other.play_count(&song("1")), Some(1), "counts take the larger number, not the sum");
         assert_eq!(other.play_count(&song("9")), Some(1));
     }
@@ -1833,6 +1857,106 @@ mod tests {
         assert_eq!(queue.next(true, Repeat::All, false).unwrap().id, "2");
         assert_eq!(queue.previous().unwrap().id, "1");
         assert_eq!(queue.next(false, Repeat::Off, false).unwrap().id, "2");
+    }
+
+    #[test]
+    fn qa_repeat_all_keeps_each_copy_of_adjacent_songs() {
+        let mut queue = Queue::default();
+        queue.enqueue(["1","1","2"].map(track), false);
+        for expected in ["1","1","2","1","1","2"] {
+            assert_eq!(queue.next(true, Repeat::All, false).unwrap().id, expected);
+        }
+    }
+
+    #[test]
+    fn qa_queue_matches_a_cursor_model() {
+        use rand::{Rng, SeedableRng};
+        let mut rng = rand::rngs::StdRng::seed_from_u64(1001);
+        let mut list = vec!["1"];
+        let mut cursor = 0;
+        let mut queue = Queue::default();
+        queue.start(track("1"));
+        for i in 0..10_000 {
+            let id = ["1", "2", "3"][rng.random_range(0..3)];
+            match rng.random_range(0..7) {
+                0 => { list.push(id); queue.enqueue([track(id)], false); }
+                1 => { list.insert(cursor+1, id); queue.enqueue([track(id)], true); }
+                2 => { cursor = cursor.saturating_sub(1); queue.previous(); }
+                3 => { queue.next(true, Repeat::One, false); }
+                4 => { list.truncate(cursor+1); queue.upcoming.clear(); }
+                _ => {
+                    if cursor + 1 < list.len() {
+                        cursor += 1;
+                        if cursor > HISTORY_LIMIT { list.remove(0); cursor -= 1; }
+                    }
+                    queue.next(false, Repeat::Off, false);
+                }
+            }
+            assert_eq!(queue.current.as_ref().unwrap().id, list[cursor], "step {i}");
+            assert!(queue.history.iter().map(|t| t.id.as_str()).eq(list[..cursor].iter().copied()), "history step {i}");
+            assert!(queue.upcoming.iter().map(|t| t.id.as_str()).eq(list[cursor+1..].iter().copied()), "next step {i}");
+        }
+    }
+
+    #[test]
+    fn qa_interrupted_write_keeps_last_settings_and_allows_next_save() {
+        use std::{io::Write, process::Command};
+        const CHILD: &str = "JUNIPER_TEST_INTERRUPTED_WRITE";
+        if std::env::var_os(CHILD).is_some() {
+            // The parent runs this process in its own empty temporary directory.
+            assert!(std::path::Path::new("qa-parent.flag").is_file());
+            Settings::persist_settings(std::path::Path::new("./qa-settings.json"), |file| {
+                file.write_all(b"{\"volume\":")?;
+                file.sync_all()?;
+                std::process::exit(73)
+            }).unwrap();
+            unreachable!();
+        }
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("qa-settings.json");
+        let mut settings = Settings::default();
+        settings.save(&path).unwrap();
+        let initial = std::fs::read(&path).unwrap();
+        for size in [0, 5, 65_536, 65_537] {
+            let failure = Settings::persist_settings(&path, |file| {
+                file.write_all(&vec![b'x'; size])?;
+                Err(std::io::ErrorKind::StorageFull.into())
+            });
+            assert!(failure.is_err());
+            assert_eq!(std::fs::read(&path).unwrap(), initial);
+            assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 1);
+        }
+        std::fs::write(dir.path().join("qa-parent.flag"), []).unwrap();
+        let status = Command::new(std::env::current_exe().unwrap())
+            .current_dir(dir.path()).env(CHILD, "1")
+            .args(["--exact", "model::tests::qa_interrupted_write_keeps_last_settings_and_allows_next_save"])
+            .output().unwrap().status;
+        assert_eq!(status.code(), Some(73));
+        assert_eq!(std::fs::read(&path).unwrap(), initial);
+        assert!(Settings::load_checked(&path).issue.is_none());
+        settings.volume = 17.;
+        settings.save(&path).unwrap();
+        assert_eq!(Settings::load(&path).volume, 17.);
+        dir.close().unwrap();
+    }
+
+    #[test]
+    #[cfg(windows)]
+    fn qa_locked_destination_retains_last_settings_then_recovers() {
+        use std::os::windows::fs::OpenOptionsExt;
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("Мой профиль.json");
+        let mut settings = Settings::default();
+        settings.save(&path).unwrap();
+        let before = std::fs::read(&path).unwrap();
+        let locked = std::fs::OpenOptions::new().read(true).share_mode(0).open(&path).unwrap();
+        settings.volume = 13.;
+        assert!(settings.save(&path).is_err());
+        drop(locked);
+        assert_eq!(std::fs::read(&path).unwrap(), before);
+        settings.save(&path).unwrap();
+        assert_eq!(Settings::load(&path).volume, 13.);
+        assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 1);
     }
 
     #[test]

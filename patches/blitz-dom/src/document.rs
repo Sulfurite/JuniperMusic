@@ -69,7 +69,6 @@ thread_local! {
     static FONT_CTX: RefCell<Option<Box<FontContext>>> = const { RefCell::new(None) };
 }
 
-#[cfg(feature = "incremental")]
 use style::selector_parser::RestyleDamage;
 
 /// Abstraction over wrappers around [`BaseDocument`] to allow for them all to
@@ -1021,6 +1020,11 @@ impl BaseDocument {
         timer.record_time("layout");
 
         self.mutate().drop_detached_nodes();
+
+        // Stylo queues unused rules (including animation frames) for its
+        // embedder to collect. Traversal and layout have both joined here,
+        // so no worker can still be accessing this document's rule tree.
+        self.stylist.rule_tree().maybe_gc();
 
         // Clear all damage
         #[cfg(feature = "incremental")]

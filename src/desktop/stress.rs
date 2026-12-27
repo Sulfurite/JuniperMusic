@@ -244,6 +244,83 @@ mod app_lists {
         true
     }
 
+    #[test]
+    #[ignore = "large library and queue timings"]
+    fn qa_library_scale() {
+        use std::time::Instant;
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("Музыка 🎧.json");
+        for n in [0, 1, 100, 1_000, 10_000, 100_000] {
+            let tracks: Vec<_> = (0..n).map(|i| {
+                let mut title = format!("שיר 🎧 e\u{301} {:05}", (n-i) % 512);
+                if i % 1000 == 0 { title.push_str(&"曲".repeat(512)); }
+                track(i+1, &title)
+            }).collect();
+            let mut settings = Settings::default();
+            settings.queue.enqueue(tracks.iter().cloned(), false);
+            let start = Instant::now();
+            settings.save(&file).unwrap();
+            let save = start.elapsed();
+            let start = Instant::now();
+            let loaded = Settings::load_checked(&file);
+            let load = start.elapsed();
+            assert!(loaded.issue.is_none());
+            assert_eq!(loaded.settings.queue.upcoming, settings.queue.upcoming);
+            drop(loaded);
+            drop(settings);
+            let start = Instant::now();
+            let hits = tracks.iter().filter(|t| t.title.contains("🎧")).count();
+            let search = start.elapsed();
+            assert_eq!(hits, n as usize);
+            let mut doc = Headless::new(library, 1100, 740);
+            let ui = UI.get().unwrap();
+            let start = Instant::now();
+            doc.update(|| ui.update(|p| {
+                p.page = Some(Ok(Arc::new(Page {
+                    groups: vec![Group { title: "Песни".into(), tracks, collections: vec![] }],
+                    collection: None,
+                })));
+            }));
+            let open = start.elapsed();
+            let start = Instant::now();
+            if n > 0 { assert!(click(&mut doc, ".song-table .column-0")); }
+            let sort = start.elapsed();
+            let start = Instant::now();
+            doc.scroll("#juniper-content", 0., 800.);
+            let scroll = start.elapsed();
+            let titles = doc.texts(".song-table .track-row .track-title");
+            assert_eq!(titles.len(), n.min(90) as usize);
+            assert!(titles.is_sorted());
+            doc.assert_tree_consistent();
+            eprintln!("n={n} nodes={} save={save:?} load={load:?} scan={search:?} open={open:?} sort={sort:?} scroll={scroll:?}", doc.node_count());
+        }
+    }
+
+    #[test]
+    fn sorted_library_plays_from_the_clicked_occurrence_in_display_order() {
+        let mut doc = Headless::new(library, 1100, 740);
+        let ui = UI.get().unwrap();
+        doc.update(|| ui.update(|p| {
+            p.settings.shuffle = false;
+            let tracks = vec![track(4, "Z"), track(2, "B"), track(1, "A"), track(3, "B"), track(2, "B")];
+            p.page = Some(Ok(Arc::new(Page {
+                groups: vec![Group { tracks, ..Default::default() }],
+                collection: None,
+            })));
+        }));
+        assert!(click(&mut doc, ".song-table .column-0"));
+        assert_eq!(doc.texts(".song-table .track-title"), ["A", "B", "B", "B", "Z"]);
+        let row = doc.rects(".song-table .track-name")[1];
+        doc.click(row.x + row.width / 2., row.y + row.height / 2.);
+        doc.update(|| {
+            let p = ui.player.peek();
+            let queue = &p.settings.queue;
+            assert_eq!(queue.current.as_ref().unwrap().id, "2");
+            assert_eq!(queue.upcoming.iter().map(|t| t.id.as_str()).collect::<Vec<_>>(), ["3", "2", "4"]);
+        });
+        doc.assert_tree_consistent();
+    }
+
     /// Sorting the song table by its columns moves the keyed rows in place.
     #[test]
     fn re_sorting_the_song_table_keeps_rows_in_order() {
@@ -1217,10 +1294,17 @@ mod whole_app {
     fn random_clicks(seed: u64, steps: usize) {
         let runtime = runtime();
         let _runtime = runtime.enter();
-        let (mut doc, ui) = open(1100, 740);
+        let (mut doc, mut ui) = open(1100, 740);
         let mut rng = Rng::new(seed);
+        let mut skipped = 0;
+        let mut closes = 0;
+        let mut keys_sent = 0;
+        let mut recent = std::collections::VecDeque::with_capacity(8);
+        let mut latencies = Vec::with_capacity(steps.min(100_000));
         let keys = [Key::Escape, Key::Tab, Key::Enter, Key::ArrowDown, Key::ArrowUp, Key::ArrowLeft, Key::ArrowRight, Key::Character(" ".into()), Key::Character("я".into()), Key::Backspace];
-        for step in 0..steps {
+        while latencies.len() < steps {
+            let step = latencies.len();
+            let start = std::time::Instant::now();
             let (unsafe_page, waiting) = doc.update(|| {
                 let player = ui.player.peek();
                 let unsafe_page = matches!(player.view, View::Settings | View::Connections)
@@ -1242,23 +1326,43 @@ mod whole_app {
             let (x, y) = (rng.below(width as usize) as f64, rng.below(height as usize) as f64);
             // Links open the browser.
             if doc.element_at(x, y).is_some_and(|hit| hit.starts_with("a.")) {
+                skipped += 1;
+                assert!(skipped < steps.saturating_add(100), "too many links, seed={seed}");
                 continue;
             }
+            if recent.len() == 8 {
+                recent.pop_front();
+            }
+            recent.push_back((x as u32, y as u32));
+            if step.is_multiple_of(250) {
+                let screen = doc.update(|| ui.player.peek().view.title());
+                eprintln!("seed={seed} step={step} screen={screen} last={recent:?}");
+            }
             doc.click(x, y);
-            if rng.chance(25) {
+            if !doc.closed() && rng.chance(25) {
                 let key = keys[rng.below(keys.len())].clone();
                 if !(matches!(key, Key::Enter | Key::Character(_)) && doc.focused().is_none()) {
                     doc.key(key, Modifiers::empty());
+                    keys_sent += 1;
                 }
             }
             if step % 100 == 0 {
                 doc.assert_tree_consistent();
             }
+            latencies.push(start.elapsed().as_micros());
             if doc.closed() {
-                break;
+                closes += 1;
+                doc.assert_tree_consistent();
+                drop(doc);
+                let resume = rng.0;
+                eprintln!("seed={seed} closed={} resume={resume} last={recent:?}", step + 1);
+                (doc, ui) = open(1100, 740);
             }
         }
         doc.assert_tree_consistent();
+        latencies.sort_unstable();
+        let pct = |p| latencies.get(steps.saturating_sub(1) * p / 100).copied().unwrap_or_default();
+        eprintln!("complete seed={seed} clicks={steps} keys={keys_sent} skipped={skipped} closes={closes} us={}/{}/{}", pct(50usize), pct(95), pct(99));
     }
 
     #[test]
@@ -1652,6 +1756,10 @@ mod whole_app {
         include!("lyrics_stage_tests.rs");
     }
 
+    mod endurance {
+        include!("endurance_tests.rs");
+    }
+
     /// What the interface costs on full pages (perf_tests.rs).
     mod perf {
         include!("perf_tests.rs");
@@ -1681,7 +1789,10 @@ mod whole_app {
         const SIDE: u32 = 320;
 
         fn folder() -> PathBuf {
-            PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("assets/previews")
+            std::env::var_os("JUNIPER_PREVIEW_DIR")
+                .filter(|dir| !dir.is_empty())
+                .map(PathBuf::from)
+                .unwrap_or_else(|| PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("assets/previews"))
         }
 
         /// Writes the square `[x, y, side]` of the window, scaled to the preview size, as a
@@ -2114,7 +2225,7 @@ mod whole_app {
                 assert_eq!(player.state.position, 9200);
             });
             context(&mut doc, 0.4);
-            if std::env::var_os("JUNIPER_UPDATE_LOOP_PREVIEW").is_some() {
+            if std::env::var_os("JUNIPER_UPDATE_LOOP_PREVIEW").is_some_and(|flag| !flag.is_empty()) {
                 let window = doc.pixels();
                 let menu = doc.rect(".section-editor").unwrap();
                 save(&window, around(menu, 404, &window), "loopy-loop");
@@ -2319,7 +2430,11 @@ mod whole_app {
                 click(&mut doc, ".market-card[data-key=\"release-date\"] .market-open");
                 doc.screenshot(&format!("market-{width}-detail-release-date"));
                 click(&mut doc, ".modal-title button");
-                click(&mut doc, ".market-card[data-key=\"beautiful-lyrics\"] .market-open");
+                let lyrics = ".market-card[data-key=\"beautiful-lyrics\"] .market-open";
+                let rect = doc.rect(lyrics).unwrap();
+                doc.scroll("#juniper-content", 0., rect.y - 200.);
+                click(&mut doc, lyrics);
+                assert!(doc.rect(".market-detail[data-key=\"beautiful-lyrics\"]").is_some());
                 doc.screenshot(&format!("market-{width}-detail-lyrics"));
                 click(&mut doc, ".modal-title button");
             }

@@ -12,7 +12,7 @@ use std::{
     time::Duration,
 };
 use tokio::{
-    io::{AsyncBufReadExt, AsyncWriteExt, BufReader},
+    io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader},
     process::{Child, ChildStdin, Command},
     sync::{Mutex as AsyncMutex, oneshot},
     task::JoinHandle,
@@ -21,6 +21,41 @@ use tokio::{
 use zeroize::Zeroizing;
 
 const RPC_TIMEOUT: Duration = Duration::from_secs(5);
+
+// Bound memory even if a broken daemon writes indefinitely without a newline.
+// Allow large offline-cache inventories, while keeping diagnostics much smaller.
+async fn core_line(
+    reader: &mut (impl tokio::io::AsyncBufRead + Unpin),
+    limit: u64,
+) -> Option<String> {
+    let mut line = Vec::new();
+    let size = reader.take(limit + 1).read_until(b'\n', &mut line).await.ok()?;
+    if size == 0 || size as u64 > limit || !line.ends_with(b"\n") {
+        return None;
+    }
+    String::from_utf8(line).ok()
+}
+
+// Keep draining stderr even after a malformed diagnostic. Dropping this pipe
+// could terminate the daemon on its next write. Never log fragments of a line.
+async fn diagnostic_line(reader: &mut (impl tokio::io::AsyncBufRead + Unpin)) -> Option<String> {
+    const LIMIT: u64 = 64 * 1024;
+    let mut line = Vec::new();
+    let size = reader.take(LIMIT + 1).read_until(b'\n', &mut line).await.ok()?;
+    if size == 0 {
+        return None;
+    }
+    if size as u64 > LIMIT {
+        while !line.ends_with(b"\n") {
+            line.clear();
+            if reader.take(LIMIT).read_until(b'\n', &mut line).await.ok()? == 0 {
+                break;
+            }
+        }
+        return Some("Oversized diagnostic omitted".into());
+    }
+    Some(String::from_utf8(line).unwrap_or_else(|_| "Invalid UTF-8 diagnostic omitted".into()))
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum CoreError {
@@ -217,6 +252,17 @@ impl Drop for PendingCall<'_> {
 }
 
 impl Transport {
+    async fn read_replies(&self, stdout: impl tokio::io::AsyncRead + Unpin) {
+        let mut lines = BufReader::new(stdout);
+        while let Some(line) = core_line(&mut lines, 4 * 1024 * 1024).await {
+            match serde_json::from_str(&line) {
+                Ok(response) => self.dispatch(response),
+                Err(_) => break,
+            }
+        }
+        self.disconnect();
+    }
+
     fn pending(&self) -> std::sync::MutexGuard<'_, Pending> {
         self.pending.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
     }
@@ -448,6 +494,16 @@ impl ResolvedPaths {
 }
 
 impl Core {
+    #[cfg(test)]
+    pub(crate) fn qa_pid(&self) -> u32 {
+        self.child.id().expect("running daemon")
+    }
+
+    #[cfg(test)]
+    pub(crate) async fn qa_kill(&mut self) {
+        self.child.kill().await.unwrap();
+    }
+
     pub fn open(settings: &CorePaths) -> Result<Self, CoreError> {
         let paths = ResolvedPaths::discover(settings);
         if !paths.exe.is_file() {
@@ -478,9 +534,10 @@ impl Core {
         crate::journal::info("core", format!("started {} (pid {})", paths.exe.display(), child.id().unwrap_or(0)));
         if let Some(stderr) = child.stderr.take() {
             tokio::spawn(async move {
-                let mut lines = BufReader::new(stderr).lines();
+                let mut lines = BufReader::new(stderr);
                 let mut kept = 0;
-                while let Ok(Some(line)) = lines.next_line().await {
+                while let Some(line) = diagnostic_line(&mut lines).await {
+                    let line = line.trim_end();
                     if line.trim().is_empty() {
                         continue;
                     }
@@ -502,14 +559,7 @@ impl Core {
         }));
         let transport = rpc.0.clone();
         let reader = tokio::spawn(async move {
-            let mut lines = BufReader::new(stdout).lines();
-            while let Ok(Some(line)) = lines.next_line().await {
-                match serde_json::from_str(&line) {
-                    Ok(response) => transport.dispatch(response),
-                    Err(_) => break,
-                }
-            }
-            transport.disconnect();
+            transport.read_replies(stdout).await;
         });
         Ok(Self {
             child,
@@ -736,6 +786,35 @@ mod tests {
         let without_aac: Hello =
             serde_json::from_str(r#"{"protocol":1,"version":"0.2.0","formats":["alac"]}"#).unwrap();
         assert!(!without_aac.live_radio);
+    }
+
+    #[tokio::test]
+    async fn qa_core_drains_large_diagnostics_and_recovers_at_the_next_line() {
+        let mut bytes = vec![b'x'; 200_000];
+        bytes.extend_from_slice(b"private-suffix\n\xff\nnext\n");
+        let mut reader = BufReader::with_capacity(127, bytes.as_slice());
+        assert_eq!(diagnostic_line(&mut reader).await.unwrap(), "Oversized diagnostic omitted");
+        assert_eq!(diagnostic_line(&mut reader).await.unwrap(), "Invalid UTF-8 diagnostic omitted");
+        assert_eq!(diagnostic_line(&mut reader).await.unwrap(), "next\n");
+        assert!(diagnostic_line(&mut reader).await.is_none());
+    }
+
+    #[test]
+    fn qa_rpc_bounds_frames_and_disconnects_on_truncation() {
+        let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
+        for end in ["{".to_string(), "{\"id\":1,\"ok\":true}".into(), " ".repeat(4 * 1024 * 1024 + 1) + "{\"id\":1,\"ok\":true}\n"] {
+            let transport = Transport {
+                pending: Mutex::default(), writer: AsyncMutex::new(None), next_id: AtomicU64::new(1),
+            };
+            let (first, mut a) = oneshot::channel();
+            let (second, mut b) = oneshot::channel();
+            transport.pending().calls.extend([(1, first), (2, second)]);
+            let input = format!("{{\"id\":9,\"ok\":true}}\n{{\"id\":2,\"ok\":true,\"result\":42}}\r\n{{\"id\":2,\"ok\":false}}\n{end}");
+            rt.block_on(transport.read_replies(input.as_bytes()));
+            assert_eq!(b.try_recv().unwrap().unwrap(), Value::from(42));
+            assert_eq!(a.try_recv().unwrap(), Err(CoreError::Pipe));
+            assert!(transport.closed() && transport.pending().calls.is_empty());
+        }
     }
 
     #[test]

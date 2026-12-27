@@ -211,6 +211,9 @@ pub fn redact(message: &str) -> String {
             "authorization:", "authorization=", "cookie:", "cookie=", "bearer ",
             "music-user-token", "media-user-token", "access_token", "developer_token",
             "api_key=", "api_secret=", "token=", "\"token\"", "\"cookie\"", "\"authorization\"",
+            "\"mediausertoken\"", "\"developertoken\"", "\"accesstoken\"", "\"refreshtoken\"",
+            "\"refresh_token\"", "\"apikey\"", "\"api_key\"", "\"apisecret\"", "\"api_secret\"",
+            "\"password\"", "\"sessionkey\"", "\"session_key\"", "\"otp\"", "password=",
         ].iter().filter_map(|key| lower.find(key)).min().unwrap_or(line.len());
         for part in line[..cut].split_inclusive(char::is_whitespace) {
             let body = part.trim_end();
@@ -530,6 +533,15 @@ pub fn save_report() -> std::io::Result<PathBuf> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn qa_private_fields_of_core_and_plugins_are_redacted() {
+        for field in ["mediaUserToken", "developerToken", "password", "apiKey", "apiSecret", "accessToken", "refresh_token", "sessionKey", "otp"] {
+            let line = format!("сбой {{\"{field}\":\"fixture42\"}}\nnext");
+            let safe = redact(&line);
+            assert!(!safe.contains("fixture42") && safe.ends_with("\nnext"), "{field}");
+        }
+    }
 
     #[test]
     fn query_strings_and_short_credentials_are_masked_on_every_line() {

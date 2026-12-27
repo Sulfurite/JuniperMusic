@@ -2,6 +2,23 @@
 
 use std::path::PathBuf;
 
+/// A native dialog can outlive its Dioxus scope. Tokio waits for every
+/// spawn_blocking task on exit, even if its JoinHandle was dropped. Keep
+/// interactive waits off that pool and allow only one pending dialog.
+pub(crate) async fn modal<T: Send + 'static>(
+    show: impl FnOnce() -> T + Send + 'static,
+) -> std::io::Result<T> {
+    static SLOT: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(1);
+    let permit = SLOT.try_acquire().map_err(|_| std::io::ErrorKind::WouldBlock)?;
+    let (tx, rx) = tokio::sync::oneshot::channel();
+    std::thread::Builder::new().name("native-dialog".into()).spawn(move || {
+        let result = show();
+        drop(permit);
+        let _ = tx.send(result);
+    })?;
+    rx.await.map_err(std::io::Error::other)
+}
+
 /// Opens a native file dialog to pick a single image file (JPEG, PNG, WebP).
 pub fn pick_image_file(title: &str) -> Option<PathBuf> {
     pick_files(
@@ -32,7 +49,7 @@ pub fn pick_audio_files(title: &str) -> Vec<PathBuf> {
     )
 }
 
-#[cfg(windows)]
+#[cfg(all(windows, not(test)))]
 fn pick_files(title: &str, filters: &[(&str, &str)], multi: bool) -> Vec<PathBuf> {
     use std::ffi::OsString;
     use std::os::windows::ffi::{OsStrExt, OsStringExt};
@@ -132,7 +149,7 @@ fn pick_files(title: &str, filters: &[(&str, &str)], multi: bool) -> Vec<PathBuf
         .collect()
 }
 
-#[cfg(not(windows))]
+#[cfg(any(not(windows), test))]
 fn pick_files(_title: &str, _filters: &[(&str, &str)], _multi: bool) -> Vec<PathBuf> {
     Vec::new()
 }
@@ -177,6 +194,34 @@ fn parse_win32_file_buffer(buf: &[u16], multi: bool) -> Vec<Vec<u16>> {
 #[cfg(test)]
 mod tests {
     use super::parse_win32_file_buffer;
+
+    #[test]
+    fn cancelled_picker_does_not_hold_runtime_shutdown() {
+        use std::{sync::mpsc, time::Duration};
+        let (ready, opened) = tokio::sync::oneshot::channel();
+        let (release, closed) = mpsc::channel();
+        let (done, shutdown) = mpsc::channel();
+        let thread = std::thread::spawn(move || {
+            let rt = tokio::runtime::Builder::new_current_thread().build().unwrap();
+            rt.block_on(async {
+                let task = tokio::spawn(super::modal(move || {
+                    ready.send(()).unwrap();
+                    closed.recv().unwrap();
+                }));
+                opened.await.unwrap();
+                task.abort();
+                assert!(task.await.unwrap_err().is_cancelled());
+            });
+            drop(rt);
+            done.send(()).unwrap();
+        });
+        let exited = shutdown.recv_timeout(Duration::from_secs(3));
+        release.send(()).unwrap();
+        thread.join().unwrap();
+        exited.unwrap();
+        assert!(super::pick_audio_files("cancel").is_empty());
+        assert!(super::pick_image_file("cancel").is_none());
+    }
 
     fn wide(s: &str) -> Vec<u16> {
         s.encode_utf16().collect()

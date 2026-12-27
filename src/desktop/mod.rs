@@ -46,6 +46,20 @@ use tokio::sync::Notify;
 /// corrupt file already moved aside and lose the notice about it.
 static STARTUP: std::sync::Mutex<Option<crate::model::Loaded>> = std::sync::Mutex::new(None);
 
+fn open_external(url: &str) {
+    #[cfg(not(test))]
+    let _ = webbrowser::open(url);
+    #[cfg(test)]
+    let _ = url;
+}
+
+fn clipboard() -> Result<arboard::Clipboard, arboard::Error> {
+    #[cfg(not(test))]
+    return arboard::Clipboard::new();
+    #[cfg(test)]
+    Err(arboard::Error::ClipboardNotSupported)
+}
+
 pub fn launch() {
     let loaded = Settings::load_checked(&settings_path());
     let settings = loaded.settings.clone();

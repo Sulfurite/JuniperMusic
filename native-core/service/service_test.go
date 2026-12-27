@@ -5,12 +5,51 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"github.com/InkCitrus/apple-music-native-core/native"
 	"strings"
 	"testing"
 )
 
 type cancelledPrompt struct{}
+
+func TestBoundedRequestsAndCloseDuringStalledSetup(t *testing.T) {
+	// Setup serializes on authMu. Nothing can complete until close cancels
+	// the context, so admission is deterministic regardless of scheduling.
+	const requests = 512
+	s := New(Config{Setup: func(ctx context.Context) error {
+		<-ctx.Done()
+		return ctx.Err()
+	}})
+	var input, output bytes.Buffer
+	for i := 1; i <= requests; i++ {
+		fmt.Fprintf(&input, "{\"id\":%d,\"method\":\"setup\"}\n", i)
+	}
+	fmt.Fprintf(&input, "{\"id\":%d,\"method\":\"state\"}\n", requests+1)
+	fmt.Fprintf(&input, "{\"id\":%d,\"method\":\"close\"}\n", requests+2)
+	if err := s.Serve(context.Background(), &input, &output); err != nil {
+		t.Fatal(err)
+	}
+	seen := map[int64]bool{}
+	accepted := 0
+	for _, line := range bytes.Split(bytes.TrimSpace(output.Bytes()), []byte{'\n'}) {
+		var r response
+		if err := json.Unmarshal(line, &r); err != nil || r.ID < 1 || r.ID > requests+2 || seen[r.ID] {
+			t.Fatalf("invalid or duplicate response %q", line)
+		}
+		seen[r.ID] = true
+		if r.ID > requests {
+			if !r.OK {
+				t.Fatal("state or close rejected under load")
+			}
+		} else if r.Error == nil || r.Error.Code != "busy" {
+			accepted++
+		}
+	}
+	if len(seen) != requests+2 || accepted != 64 {
+		t.Fatalf("responses=%d, outstanding setup jobs=%d, want 64", len(seen), accepted)
+	}
+}
 
 func (cancelledPrompt) Credentials(context.Context) (string, string, error) {
 	return "", "", errors.New("SENSITIVE_ERROR_MUST_NOT_LEAVE_PROMPT")

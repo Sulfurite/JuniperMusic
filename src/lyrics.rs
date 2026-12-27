@@ -514,6 +514,7 @@ async fn decode<T: serde::de::DeserializeOwned>(
 }
 
 fn timed_lines(source: &str) -> Vec<Line> {
+    let source = source.trim_start_matches('\u{feff}');
     let japanese = romanization::has_kana(source);
     let offset = source
         .lines()
@@ -525,6 +526,9 @@ fn timed_lines(source: &str) -> Vec<Line> {
                 .ok()
         })
         .unwrap_or(0);
+    // Each timestamp copies the entire line, including all enhanced LRC words.
+    // Cap the expanded work as well as the size of the HTTP body.
+    let mut budget = 4 * 1024 * 1024usize;
     let mut result = Vec::new();
     for line in source.lines() {
         let mut rest = line.trim_start_matches('\u{feff}').trim_start();
@@ -535,11 +539,24 @@ fn timed_lines(source: &str) -> Vec<Line> {
             let Some(time) = timestamp(mark) else {
                 break;
             };
+            // Check before allocating a Line even if the whole input is tags.
+            if result.len() - start >= budget / std::mem::size_of::<Line>() {
+                return Vec::new();
+            }
             result.push(Line {
                 time: time.saturating_add_signed(offset),
                 ..Line::default()
             });
             rest = remainder;
+        }
+        let copies = result.len() - start;
+        if copies != 0 {
+            let cost = rest.len() + rest.matches('<').count() * std::mem::size_of::<Word>()
+                + std::mem::size_of::<Line>();
+            if copies > budget / cost {
+                return Vec::new();
+            }
+            budget -= copies * cost;
         }
         for item in &mut result[start..] {
             let mut cursor = rest.trim();
@@ -638,6 +655,37 @@ mod tests {
         ]"#).unwrap();
         let result = best_candidate(candidates, [&track]).unwrap();
         assert_eq!(result.duration, Some(213.0));
+    }
+
+    #[test]
+    fn qa_lrc_limits_timestamp_expansion() {
+        let amplified = format!("{}{}", "[00:01]".repeat(1024), "x".repeat(8192));
+        let lines = timed_lines(&amplified);
+        assert!(lines.is_empty(), "repeated timestamps expanded to {} lines", lines.len());
+        assert!(timed_lines(&"[0:0]".repeat(100_000)).is_empty());
+    }
+
+    #[test]
+    fn qa_lrc_generated_offsets_and_permutations_preserve_all_copies() {
+        for offset in [i64::MIN, -700, 0, 5_000, i64::MAX] {
+            let mut input = format!("\u{feff}[offset:{offset}]\r\n");
+            let mut expected = Vec::new();
+            for i in 0..127 {
+                let second = i * 41 % 60;
+                let text = format!("שיר 🎧 e\u{301} {i}");
+                input.push_str(&format!("[00:{second:02}][00:{second:02}]{text}\r\n"));
+                let time = (i128::from(second) * 1000 + i128::from(offset)).max(0) as u64;
+                expected.extend([(time, text.clone()), (time, text)]);
+            }
+            expected.sort_by_key(|(time, _)| *time);
+            let lines = timed_lines(&input);
+            assert_eq!(lines.into_iter().map(|l| (l.time, l.text)).collect::<Vec<_>>(), expected);
+        }
+    }
+
+    #[test]
+    fn qa_first_line_offset_with_bom() {
+        assert_eq!(timed_lines("\u{feff}[offset:-100]\n[00:01]A")[0].time, 900);
     }
 
     #[test]

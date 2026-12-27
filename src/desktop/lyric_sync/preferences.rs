@@ -187,13 +187,13 @@ pub(in crate::desktop) fn Attribution(lyrics: SharedLyrics) -> Element {
             if let Some(person) = credits.uploader.as_ref() {
                 p { {t("Загрузил ")} a { href: "{person.url}", onclick: {
                     let url = person.url.clone();
-                    move |event: MouseEvent| { event.prevent_default(); let _ = webbrowser::open(&url); }
+                    move |event: MouseEvent| { event.prevent_default(); crate::desktop::open_external(&url); }
                 }, "{person.name}" } }
             }
             if let Some(person) = credits.maker.as_ref() {
                 p { {t("Синхронизация — ")} a { href: "{person.url}", onclick: {
                     let url = person.url.clone();
-                    move |event: MouseEvent| { event.prevent_default(); let _ = webbrowser::open(&url); }
+                    move |event: MouseEvent| { event.prevent_default(); crate::desktop::open_external(&url); }
                 }, "{person.name}" } }
             }
         }

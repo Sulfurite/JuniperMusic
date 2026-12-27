@@ -222,7 +222,7 @@ fn seconds(ms: i64) -> String {
 
 fn copy_code(ui: Ui, code: String) {
     spawn(async move {
-        let copied = tokio::task::spawn_blocking(move || arboard::Clipboard::new().and_then(|mut clipboard| clipboard.set_text(code)))
+        let copied = tokio::task::spawn_blocking(move || crate::desktop::clipboard().and_then(|mut clipboard| clipboard.set_text(code)))
             .await
             .is_ok_and(|result| result.is_ok());
         ui.update(|player| player.notice(if copied { t("Код комнаты скопирован.") } else { t("Не удалось скопировать код.") }));

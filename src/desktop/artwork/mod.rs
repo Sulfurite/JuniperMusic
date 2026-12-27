@@ -302,6 +302,10 @@ async fn compressed_clip(url: &str, detail: Detail, visibility: &mut watch::Rece
         if let Some(clip) = tokio::task::spawn_blocking(move || Clip::open(&cached, detail)).await.ok()? {
             return Some(clip);
         }
+        #[cfg(test)]
+        if std::env::var_os("JUNIPER_QA_CACHE_ONLY").is_some() {
+            return None;
+        }
         // Promote a queued prefetch immediately as its row enters the viewport.
         let _prefetch = tokio::select! {
             biased;

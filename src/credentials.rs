@@ -8,7 +8,7 @@ pub(crate) enum Service {
     SpicyLyrics,
 }
 
-#[cfg(windows)]
+#[cfg(all(windows, not(test)))]
 impl Service {
     fn target(self) -> &'static str {
         match self {
@@ -23,10 +23,10 @@ impl Service {
     }
 }
 
-#[cfg(windows)]
+#[cfg(all(windows, not(test)))]
 pub(crate) use platform::{load, prompt, prompt_apple_password, remove, save};
 
-#[cfg(windows)]
+#[cfg(all(windows, not(test)))]
 mod platform {
     use super::*;
     use std::{ffi::c_void, ptr, slice, sync::Mutex};
@@ -239,7 +239,7 @@ mod platform {
     }
 }
 
-#[cfg(not(windows))]
+#[cfg(any(not(windows), test))]
 mod platform_unavailable {
     use super::*;
 
@@ -267,5 +267,5 @@ mod platform_unavailable {
     }
 }
 
-#[cfg(not(windows))]
+#[cfg(any(not(windows), test))]
 pub(crate) use platform_unavailable::{load, prompt, prompt_apple_password, remove, save};

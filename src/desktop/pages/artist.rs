@@ -277,7 +277,7 @@ pub(super) fn upcoming_release(release: &crate::yandex::Upcoming) -> Element {
 pub(super) fn copy_music_link(ui: Ui, url: String) {
     spawn(async move {
         let copied = tokio::task::spawn_blocking(move || {
-            arboard::Clipboard::new().and_then(|mut clipboard| clipboard.set_text(url))
+            crate::desktop::clipboard().and_then(|mut clipboard| clipboard.set_text(url))
         })
         .await
         .is_ok_and(|result| result.is_ok());

@@ -318,7 +318,7 @@ pub(super) fn EqualizerSettings() -> Element {
                         onclick: move |_| {
                             spawn(async move {
                                 let text = tokio::task::spawn_blocking(|| {
-                                    arboard::Clipboard::new().and_then(|mut cb| cb.get_text())
+                                    crate::desktop::clipboard().and_then(|mut cb| cb.get_text())
                                 })
                                 .await;
                                 match text {

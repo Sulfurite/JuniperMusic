@@ -321,7 +321,7 @@ fn GeneralSettings() -> Element {
                             button { class: "button primary", disabled: update_busy, onclick: move |_| ui.update(Player::install_update),
                                 {t("Обновить и перезапустить")} }
                         }
-                        button { class: "button", onclick: move |_| { let _ = webbrowser::open(&release.url); }, {t("Страница релиза")} }
+                        button { class: "button", onclick: move |_| { crate::desktop::open_external(&release.url); }, {t("Страница релиза")} }
                     }
                 }
             }
@@ -392,7 +392,7 @@ fn QueueTransfer() -> Element {
                         let (_, text) = export();
                         spawn(async move {
                             let copied = tokio::task::spawn_blocking(move || {
-                                arboard::Clipboard::new().and_then(|mut clipboard| clipboard.set_text(text))
+                                crate::desktop::clipboard().and_then(|mut clipboard| clipboard.set_text(text))
                             }).await.is_ok_and(|result| result.is_ok());
                             ui.update(|p| p.notice(if copied { t("Очередь и история скопированы.") } else { t("Не удалось скопировать.") }));
                         });
@@ -404,7 +404,7 @@ fn QueueTransfer() -> Element {
                 button { class: "button",
                     onclick: move |_| {
                         spawn(async move {
-                            let text = tokio::task::spawn_blocking(|| arboard::Clipboard::new().and_then(|mut clipboard| clipboard.get_text())).await;
+                            let text = tokio::task::spawn_blocking(|| crate::desktop::clipboard().and_then(|mut clipboard| clipboard.get_text())).await;
                             let parsed = match text {
                                 Ok(Ok(text)) => crate::model::QueueExport::parse(&text),
                                 _ => Err(crate::model::ImportError::NotJson),
@@ -1204,7 +1204,7 @@ fn SpicyConnection() -> Element {
                         {t("Удалить ключ")}
                     }
                 }
-                button { class: "button", onclick: move |_| { let _ = webbrowser::open("https://developers.spicylyrics.org/"); }, {t("Портал разработчика")} }
+                button { class: "button", onclick: move |_| { crate::desktop::open_external("https://developers.spicylyrics.org/"); }, {t("Портал разработчика")} }
             }
             if let Some(message) = status() {
                 p { class: "connection-status", role: "status", "{message}" }
@@ -1230,7 +1230,7 @@ pub(super) fn SecretInput(
         prompting.set(true);
         failed.set(false);
         spawn(async move {
-            match tokio::task::spawn_blocking(move || crate::credentials::prompt(service)).await {
+            match crate::file_dialog::modal(move || crate::credentials::prompt(service)).await {
                 Ok(Ok(Some(secret))) if !secret.trim().is_empty() => save.call(secret),
                 Ok(Ok(_)) => {}
                 _ => failed.set(true),
@@ -1721,7 +1721,7 @@ fn AuthorizedDevicesGroup() -> Element {
                     }
                     button {
                         class: "button",
-                        onclick: move |_| { let _ = webbrowser::open(crate::catalog::APPLE_MANAGE_DEVICES_URL); },
+                        onclick: move |_| { crate::desktop::open_external(crate::catalog::APPLE_MANAGE_DEVICES_URL); },
                         {t("Управление в браузере")}
                     }
                 }
@@ -1795,7 +1795,7 @@ fn DiscordSettings() -> Element {
                 if !raw.is_empty() {
                     button { class: "button", onclick: move |_| ui.settings(|s| s.discord_id.clear()), {t("Сбросить")} }
                 }
-                button { class: "button", onclick: move |_| { let _ = webbrowser::open("https://discord.com/developers/applications"); }, {t("Открыть")} }
+                button { class: "button", onclick: move |_| { crate::desktop::open_external("https://discord.com/developers/applications"); }, {t("Открыть")} }
             }
         }
         if enabled {
@@ -1999,7 +1999,7 @@ fn NativeAppleCredentials() -> Element {
         prompting.set(true);
         failed.set(false);
         spawn(async move {
-            match tokio::task::spawn_blocking(crate::credentials::prompt_apple_password).await {
+            match crate::file_dialog::modal(crate::credentials::prompt_apple_password).await {
                 Ok(Ok(Some(password))) if !password.is_empty() => {
                     ui.update(|player| {
                         if player.login.stage == Some(AuthStage::Credentials) {

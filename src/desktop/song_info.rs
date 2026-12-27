@@ -95,7 +95,7 @@ pub(super) fn SongInfoDialog() -> Element {
                                 onclick: move |_| {
                                     let title = t("Выберите обложку песни").to_owned();
                                     spawn(async move {
-                                        let picked = tokio::task::spawn_blocking(move || {
+                                        let picked = crate::file_dialog::modal(move || {
                                             crate::file_dialog::pick_image_file(&title)
                                         })
                                         .await

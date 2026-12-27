@@ -229,13 +229,18 @@ func (p *Player) SetOutputConfig(ctx context.Context, cfg audio.OutputConfig) er
 	if len(cfg.DeviceID) > 255 || strings.ContainsAny(cfg.DeviceID, "\x00\r\n") {
 		return errors.New("invalid")
 	}
+	// Snapshot and restart the same job. A stale device change must not seek
+	// the song selected by a concurrent Play, or undo a Stop.
+	p.op.Lock()
 	p.mu.Lock()
 	if p.closed {
 		p.mu.Unlock()
+		p.op.Unlock()
 		return errors.New("closed")
 	}
 	if p.outputCfg == cfg {
 		p.mu.Unlock()
+		p.op.Unlock()
 		return nil
 	}
 	p.outputCfg = cfg
@@ -258,19 +263,20 @@ func (p *Player) SetOutputConfig(ctx context.Context, cfg audio.OutputConfig) er
 	}
 	p.mu.Unlock()
 	if !reopen || trackID == "" {
+		p.op.Unlock()
 		return nil
 	}
 	if live {
-		err := p.PlayRadio(ctx, trackID)
-		if err == nil && paused {
-			_ = p.Pause(true)
-		}
-		return err
+		p.playRequest++
+		request := p.playRequest
+		p.op.Unlock()
+		return p.startRadio(ctx, trackID, request, paused)
 	}
+	defer p.op.Unlock()
 	if quality == "" {
 		return nil
 	}
-	return p.Seek(ctx, pos, quality)
+	return p.seekLocked(ctx, pos, quality)
 }
 
 // SetEqualizer updates the live parametric EQ configuration without restarting playback.
@@ -386,6 +392,12 @@ func (p *Player) Play(ctx context.Context, id string, position int64, quality st
 }
 
 func (p *Player) PlayWithNext(ctx context.Context, id string, position int64, quality, nextID string) error {
+	p.op.Lock()
+	defer p.op.Unlock()
+	return p.playLocked(ctx, id, position, quality, nextID, false)
+}
+
+func (p *Player) playLocked(ctx context.Context, id string, position int64, quality, nextID string, paused bool) error {
 	if !catalogID.MatchString(id) && !catalog.IsLibraryID(id) {
 		return errors.New("unsupported")
 	}
@@ -398,8 +410,6 @@ func (p *Player) PlayWithNext(ctx context.Context, id string, position int64, qu
 	if nextID == id || !catalogID.MatchString(nextID) {
 		nextID = ""
 	}
-	p.op.Lock()
-	defer p.op.Unlock()
 	p.mu.Lock()
 	closed := p.closed
 	p.mu.Unlock()
@@ -433,6 +443,9 @@ func (p *Player) PlayWithNext(ctx context.Context, id string, position int64, qu
 		p.upload = nil // another song: the file's memory goes back
 	}
 	p.state = State{Status: "buffering", TrackID: id, Position: position, Volume: p.state.Volume}
+	if paused {
+		p.state.Status = "paused"
+	}
 	p.mu.Unlock()
 	go p.run(j, resolver, id, quality, ahead)
 	return nil
@@ -895,9 +908,9 @@ func (p *Player) writeOutput(j *job, format codec.Format, pcm []byte) error {
 	if err := j.sink.Write(pcm); err != nil {
 		return err
 	}
-	j.frames += int64(len(pcm)) / (int64(format.Channels) * int64(format.Bits/8))
 	p.mu.Lock()
-	if p.state.Status == "buffering" {
+	j.frames += int64(len(pcm)) / (int64(format.Channels) * int64(format.Bits/8))
+	if j.frames > 0 && p.state.Status == "buffering" {
 		p.state.Status = "playing"
 	}
 	p.mu.Unlock()
@@ -1034,6 +1047,8 @@ func classify(err error) string {
 	}
 }
 func (p *Player) Pause(paused bool) error {
+	p.op.Lock()
+	defer p.op.Unlock()
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	if p.job == nil || p.state.Status == "ended" || p.state.Status == "error" {
@@ -1052,6 +1067,8 @@ func (p *Player) Pause(paused bool) error {
 			p.state.AutoFadeMs = 0
 		}
 		p.state.Status = "paused"
+	} else if p.job.frames == 0 {
+		p.state.Status = "buffering"
 	} else {
 		p.state.Status = "playing"
 	}
@@ -1072,6 +1089,12 @@ func (p *Player) Volume(percent float64) error {
 	return nil
 }
 func (p *Player) Seek(ctx context.Context, ms int64, quality string) error {
+	p.op.Lock()
+	defer p.op.Unlock()
+	return p.seekLocked(ctx, ms, quality)
+}
+
+func (p *Player) seekLocked(ctx context.Context, ms int64, quality string) error {
 	s := p.State()
 	if s.TrackID == "" {
 		return nil
@@ -1088,11 +1111,7 @@ func (p *Player) Seek(ctx context.Context, ms int64, quality string) error {
 		nextID = p.job.nextID
 	}
 	p.mu.Unlock()
-	err := p.PlayWithNext(ctx, s.TrackID, ms, quality, nextID)
-	if err == nil && s.Status == "paused" {
-		err = p.Pause(true)
-	}
-	return err
+	return p.playLocked(ctx, s.TrackID, ms, quality, nextID, s.Status == "paused")
 }
 func (p *Player) Stop() {
 	p.op.Lock()

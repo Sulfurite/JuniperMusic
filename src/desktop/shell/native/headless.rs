@@ -864,6 +864,31 @@ fn repeatedly_replaced_content_releases_dom_and_layout_nodes() {
 }
 
 #[test]
+fn restyling_releases_old_inline_rules_before_the_window_closes() {
+    fn fixture() -> Element {
+        let mut batch = use_signal(|| 0u32);
+        rsx! {
+            button { id: "advance", onclick: move |_| batch += 1, "Advance" }
+            for i in 0..40 {
+                div { class: "changing", style: format!("width:{}px;height:1px", batch() * 40 + i + 1) }
+            }
+        }
+    }
+
+    let mut ui = Headless::new(fixture, 640, 480);
+    let id = ui.doc.query_selector(".changing").unwrap().unwrap();
+    let old = ui.doc.get_node(id).unwrap().element_data().unwrap().style_attribute.clone().unwrap();
+    assert!(!old.is_unique());
+    // Exceed both generations of the inline cache and Stylo's free-list threshold.
+    for _ in 0..24 {
+        let button = ui.rect("#advance").unwrap();
+        ui.click(button.x + button.width / 2.0, button.y + button.height / 2.0);
+    }
+    assert!(ui.rect(".changing").unwrap().width > 900.);
+    assert!(old.is_unique(), "obsolete style is retained by the live document");
+}
+
+#[test]
 fn wheel_notches_scroll_three_lines_and_touchpads_their_own_pixels() {
     use winit::dpi::PhysicalPosition;
     use winit::event::MouseScrollDelta::{LineDelta, PixelDelta};

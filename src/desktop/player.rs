@@ -324,6 +324,7 @@ pub(super) struct Player {
     pub(super) file: PathBuf,
     pub(super) dirty: Option<Instant>,
     settings_write: Option<std::sync::mpsc::Receiver<bool>>,
+    retry_settings_on_close: bool,
     pub(super) view: View,
     navigation: Vec<Location>,
     forward: Vec<Location>,
@@ -458,6 +459,7 @@ impl Player {
             file,
             dirty: None,
             settings_write: None,
+            retry_settings_on_close: false,
             view,
             navigation: Vec::new(),
             forward: Vec::new(),
@@ -1566,6 +1568,8 @@ impl Player {
             Err(std::sync::mpsc::TryRecvError::Disconnected) => false,
         };
         self.settings_write = None;
+        // Keep a failed snapshot dirty for shutdown without retrying on every UI tick.
+        self.retry_settings_on_close = !result;
         if !result {
             self.notice(t("Не удалось сохранить настройки и очередь."));
         }
@@ -1577,7 +1581,8 @@ impl Player {
         let failed = self
             .settings_write
             .take()
-            .is_some_and(|write| write.recv() != Ok(true));
+            .map_or(self.retry_settings_on_close, |write| write.recv() != Ok(true));
+        self.retry_settings_on_close = false;
         if (self.dirty.take().is_some() || failed) && self.settings_snapshot().save(&self.file).is_err() {
             self.notice(t("Не удалось сохранить настройки и очередь."));
         }
@@ -2593,6 +2598,10 @@ impl Player {
         self.send(Command::Library(target, wanted));
     }
 
+    pub(super) fn has_library_removals(&self) -> bool {
+        self.library_overrides.keys().any(|key| self.library_override(key) == Some(false))
+    }
+
     /// Whether the item was removed from the library in this session.
     pub(super) fn removed_from_library(&self, key: Option<FavoriteKey>) -> bool {
         key.is_some_and(|key| self.library_override(&key) == Some(false))
@@ -2667,17 +2676,17 @@ impl Player {
         }
     }
 
-    pub(super) fn play_library_from(&mut self, ordered: &[Track], index: usize) {
-        let Some(current) = ordered
-            .get(index)
+    pub(super) fn play_library_from<'a>(&mut self, ordered: impl Iterator<Item = &'a Track> + Clone, index: usize) {
+        let Some(current) = ordered.clone()
+            .nth(index)
             .filter(|track| track.playable() && self.playable())
         else {
             return;
         };
         let shuffle = self.settings.shuffle;
         let start = if shuffle { 0 } else { index + 1 };
-        let mut tracks = ordered[start..]
-            .iter()
+        let mut tracks = ordered
+            .skip(start)
             .enumerate()
             .filter(|(offset, track)| start + offset != index && track.playable())
             .map(|(_, track)| track.clone())
@@ -3187,6 +3196,21 @@ mod tests {
     }
 
     #[test]
+    fn qa_failed_background_save_retries_once_on_close() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut p = signed_in();
+        p.file = dir.path().join("профиль.json");
+        p.settings.save(&p.file).unwrap();
+        p.settings.volume = 17.0;
+        let (send, receive) = std::sync::mpsc::channel();
+        p.settings_write = Some(receive);
+        send.send(false).unwrap();
+        assert!(p.poll_settings_write());
+        p.flush_settings();
+        assert_eq!(Settings::load(&p.file).volume, 17.0);
+    }
+
+    #[test]
     fn queue_confirmation_follows_each_manual_copy_across_shuffle_and_restore() {
         let mut p = signed_in();
         p.settings.confirm_queue = true;
@@ -3198,7 +3222,7 @@ mod tests {
         assert!(p.confirm_queue_loss(), "the second copy is manual");
         p.settings.queue.shuffle();
         p.settings.queue = serde_json::from_slice(&serde_json::to_vec(&p.settings.queue).unwrap()).unwrap();
-        p.play_library_from(&[song("4")], 0);
+        p.play_library_from([song("4")].iter(), 0);
         assert!(matches!(p.confirmation.take(), Some(Confirmation::ReplaceLibraryQueue { .. })));
         p.play_collection(vec![song("5")], true);
         assert!(matches!(p.confirmation.take(), Some(Confirmation::ReplaceQueue { .. })));

@@ -850,7 +850,7 @@ pub(super) fn activation_key(event: &KeyboardEvent) -> bool {
 pub(super) fn pick_and_upload_playlist_artwork(ui: Ui, playlist_id: String) {
     let title = t("Выберите обложку плейлиста").to_owned();
     spawn(async move {
-        let picked = tokio::task::spawn_blocking(move || crate::file_dialog::pick_image_file(&title))
+        let picked = crate::file_dialog::modal(move || crate::file_dialog::pick_image_file(&title))
             .await
             .ok()
             .flatten();
@@ -1691,7 +1691,7 @@ pub(super) fn Volume() -> Element {
 pub(super) fn TrackMenu(
     track: crate::model::Track,
     queue_index: Option<usize>,
-    library: Option<(std::sync::Arc<Vec<crate::model::Track>>, usize)>,
+    library: Option<(super::pages::LibraryOrder, usize)>,
     playlist_index: Option<usize>,
 ) -> Element {
     let ui = use_context::<Ui>();
@@ -1771,7 +1771,7 @@ pub(super) fn TrackMenu(
                                 let window = shell::window();
                                 move |_| {
                                     if matches!(action, TrackAction::Play) && let Some((tracks, index)) = &library {
-                                        ui.transport(|p| p.play_library_from(tracks, *index));
+                                        ui.transport(|p| p.play_library_from(tracks.iter(), *index));
                                         return;
                                     }
                                     if matches!(action, TrackAction::Artist | TrackAction::Album | TrackAction::Playlist) && ui.player.peek().settings.mini {

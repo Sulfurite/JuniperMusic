@@ -74,6 +74,10 @@ func (s *Server) Serve(ctx context.Context, in io.Reader, out io.Writer) error {
 	scanner := bufio.NewScanner(in)
 	scanner.Buffer(make([]byte, 4096), 65536)
 	var jobs sync.WaitGroup
+	// A stalled helper must not retain an unbounded number of requests.
+	// Keep a separate allowance for transport and prompt cancellation.
+	regular := make(chan struct{}, 64)
+	controls := make(chan struct{}, 8)
 	for scanner.Scan() {
 		var r Request
 		decodeErr := json.Unmarshal(scanner.Bytes(), &r)
@@ -84,14 +88,30 @@ func (s *Server) Serve(ctx context.Context, in io.Reader, out io.Writer) error {
 			continue
 		}
 		if r.Method == "close" {
+			clear(r.Params)
 			cancel()
 			s.emit(response{ID: r.ID, OK: true, Result: true})
 			break
 		}
-		// State and transport controls stay responsive while native authorization is open.
+		var reserve chan struct{}
+		switch r.Method {
+		case "stop", "state", "pause", "resume", "authCancel", "authStatus", "authSubmit":
+			reserve = controls
+		}
+		slots := regular
+		select {
+		case regular <- struct{}{}:
+		case reserve <- struct{}{}:
+			slots = reserve
+		default:
+			clear(r.Params)
+			s.emit(response{ID: r.ID, Error: &fault{"busy", "Too many pending requests"}})
+			continue
+		}
 		jobs.Add(1)
 		go func(r Request) {
 			defer jobs.Done()
+			defer func() { <-slots }()
 			defer clear(r.Params)
 			v, e := s.Call(ctx, r)
 			reply := response{ID: r.ID, OK: e == nil, Result: v}

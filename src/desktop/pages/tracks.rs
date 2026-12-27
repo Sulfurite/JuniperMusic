@@ -82,9 +82,49 @@ fn apply_selection_click(
     signal.set(next);
 }
 
+// A row and its menu keep the immutable page, not a second copy of its songs.
+#[derive(Clone, PartialEq)]
+pub(super) enum TrackSource {
+    Group(VisiblePage, usize),
+    Owned(Arc<Vec<Track>>),
+}
+
+impl From<Vec<Track>> for TrackSource {
+    fn from(tracks: Vec<Track>) -> Self {
+        Self::Owned(Arc::new(tracks))
+    }
+}
+
+impl std::ops::Deref for TrackSource {
+    type Target = [Track];
+
+    fn deref(&self) -> &[Track] {
+        match self {
+            Self::Group(page, index) => &page.0.groups[*index].tracks,
+            Self::Owned(tracks) => tracks,
+        }
+    }
+}
+
+#[derive(Clone, PartialEq)]
+pub(in crate::desktop) struct LibraryOrder {
+    tracks: TrackSource,
+    indices: Arc<Vec<usize>>,
+}
+
+impl LibraryOrder {
+    pub(in crate::desktop) fn len(&self) -> usize {
+        self.indices.len()
+    }
+
+    pub(in crate::desktop) fn iter(&self) -> impl Iterator<Item = &Track> + Clone {
+        self.indices.iter().map(|&i| &self.tracks[i])
+    }
+}
+
 #[component]
 pub(super) fn Tracks(
-    tracks: Vec<Track>,
+    #[props(into)] tracks: TrackSource,
     #[props(default)] queue: bool,
     #[props(default)] table: bool,
     #[props(default)] playlist: bool,
@@ -127,9 +167,10 @@ pub(super) fn Tracks(
     let dates_available = tracks.iter().any(|track| track.date_added.is_some());
     let total = tracks.len();
     let count = limit().min(total);
-    let mut order = tracks.iter().enumerate().collect::<Vec<_>>();
+    let mut order = (0..total).collect::<Vec<_>>();
     if table && let Some((column, reversed)) = sorting {
-        order.sort_by(|(_, left), (_, right)| {
+        order.sort_by(|&a, &b| {
+            let (left, right) = (&tracks[a], &tracks[b]);
             let order = match column {
                 1 => left.duration.cmp(&right.duration),
                 2 => left.artist.cmp(&right.artist),
@@ -148,15 +189,12 @@ pub(super) fn Tracks(
             if reversed { order.reverse() } else { order }
         });
     }
-    let library_order = (table || playlist).then(|| {
-        Arc::new(
-            order
-                .iter()
-                .map(|(_, track)| (*track).clone())
-                .collect::<Vec<_>>(),
-        )
+    let order_indices = Arc::new(order);
+    let library_order = (table || playlist).then(|| LibraryOrder {
+        tracks: tracks.clone(),
+        indices: order_indices.clone(),
     });
-    let order_indices = Arc::new(order.iter().map(|(index, _)| *index).collect::<Vec<_>>());
+    let order = order_indices.iter().map(|&i| (i, &tracks[i]));
 
     let selected_set: BTreeSet<usize> = if selectable {
         selection
@@ -181,10 +219,9 @@ pub(super) fn Tracks(
     let selected_tracks: Vec<Track> = if selected_set.is_empty() {
         Vec::new()
     } else {
-        order
-            .iter()
+        order.clone()
             .filter(|(index, _)| selected_set.contains(index))
-            .map(|(_, track)| (*track).clone())
+            .map(|(_, track)| track.clone())
             .collect()
     };
     let playable_selected: Vec<Track> = selected_tracks
@@ -302,7 +339,7 @@ pub(super) fn Tracks(
                     }
                 }
             }
-            for (position, (index, track)) in order.into_iter().take(count).enumerate() {
+            for (position, (index, track)) in order.take(count).enumerate() {
                 TrackRow { key: "{index}-{track.id}", index, position, track: track.clone(), queue, table, album,
                     show_credit: album_artist.as_ref().is_some_and(|artist| {
                         !track.artist.trim().is_empty() && track.artist.trim() != artist.trim()
@@ -346,7 +383,7 @@ pub(super) fn TrackRow(
     table: bool,
     album: bool,
     show_credit: bool,
-    library_order: Option<Arc<Vec<Track>>>,
+    library_order: Option<LibraryOrder>,
     selectable: bool,
     selected: bool,
     list_id: u64,
@@ -450,7 +487,7 @@ pub(super) fn TrackRow(
                 }
                 ui.transport(|p| {
                     if queue { p.track_action(&play, TrackAction::Jump(index)); }
-                    else if let Some(order) = &library_order { p.play_library_from(order, position); }
+                    else if let Some(order) = &library_order { p.play_library_from(order.iter(), position); }
                     else { p.track_action(&play, TrackAction::Play); }
                 });
             },
