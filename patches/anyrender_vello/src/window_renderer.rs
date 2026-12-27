@@ -1,4 +1,5 @@
-// Modified by JuniperMusic to release textures when a custom paint source is unmounted.
+// Modified by JuniperMusic to release textures when a custom paint source is unmounted, and to
+// recover the GPU surface/device after frames stop reaching the screen (see `health`).
 use anyrender::{WindowHandle, WindowRenderer};
 use debug_timer::debug_timer;
 use peniko::Color;
@@ -6,7 +7,7 @@ use rustc_hash::FxHashMap;
 
 use crate::image_cache::{ImageTextures, Uploads};
 use std::{
-    sync::{Arc, atomic::{self, AtomicU64}},
+    sync::{Arc, atomic::{self, AtomicBool, AtomicU64}},
     time::{Duration, Instant},
 };
 use vello::{
@@ -25,6 +26,142 @@ use crate::{
 };
 
 static PAINT_SOURCE_ID: AtomicU64 = AtomicU64::new(0);
+
+/// Coordination between the application event loop and the Vello renderer behind dioxus-native.
+pub mod health {
+    use std::{
+        sync::{
+            OnceLock,
+            atomic::{AtomicBool, Ordering},
+        },
+        time::{Duration, Instant},
+    };
+
+    /// Frames in a row that may fail before the GPU state is rebuilt.
+    pub const MAX_FAILURES: u32 = 8;
+    /// How long a rebuild is left to work before another one is attempted.
+    pub const RESET_PAUSE: Duration = Duration::from_secs(3);
+    /// Minimum spacing between automatic suboptimal-swapchain reconfigures.
+    pub const SUBOPTIMAL_COOLDOWN: Duration = Duration::from_secs(1);
+
+    pub(super) static RESET: AtomicBool = AtomicBool::new(false);
+    pub(super) static REFRESH: AtomicBool = AtomicBool::new(false);
+    pub(super) static BROKEN: AtomicBool = AtomicBool::new(false);
+    static LOG: OnceLock<fn(String)> = OnceLock::new();
+
+    /// Throw the GPU device away and start over at the next frame.
+    pub fn request_reset() {
+        RESET.store(true, Ordering::Relaxed);
+    }
+
+    /// Reconfigure the window's swapchain at the next frame (e.g. after returning from a game).
+    pub fn request_refresh() {
+        REFRESH.store(true, Ordering::Relaxed);
+    }
+
+    /// True while the last frame or resume failed: the event loop keeps retrying periodically.
+    pub fn broken() -> bool {
+        BROKEN.load(Ordering::Relaxed)
+    }
+
+    pub fn set_logger(log: fn(String)) {
+        let _ = LOG.set(log);
+    }
+
+    pub(super) fn log(message: String) {
+        match LOG.get() {
+            Some(log) => log(message),
+            None => eprintln!("{message}"),
+        }
+    }
+
+    /// Maintenance step chosen before rendering a frame.
+    #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+    pub enum RecoveryAction {
+        None,
+        Refresh,
+        Reset,
+    }
+
+    /// Tracks consecutive frame failures, reset cooldowns, and suboptimal swapchain bursts.
+    #[derive(Clone, Debug, Default)]
+    pub struct RecoveryTracker {
+        failures: u32,
+        last_reset: Option<Instant>,
+        last_suboptimal: Option<Instant>,
+    }
+
+    impl RecoveryTracker {
+        pub fn failures(&self) -> u32 {
+            self.failures
+        }
+
+        /// Decides whether the renderer should rebuild the GPU device, reconfigure the swapchain,
+        /// or continue rendering normally.
+        pub fn decide(
+            &self,
+            now: Instant,
+            active: bool,
+            asked_reset: bool,
+            asked_refresh: bool,
+            device_lost: bool,
+            health_broken: bool,
+        ) -> RecoveryAction {
+            let broken = device_lost
+                || self.failures >= MAX_FAILURES
+                || (asked_refresh && self.failures > 0)
+                || (health_broken && !active);
+            let rested = self
+                .last_reset
+                .is_none_or(|at| now.saturating_duration_since(at) >= RESET_PAUSE);
+            if asked_reset || (broken && rested) {
+                RecoveryAction::Reset
+            } else if asked_refresh && active {
+                RecoveryAction::Refresh
+            } else {
+                RecoveryAction::None
+            }
+        }
+
+        pub fn note_reset(&mut self, now: Instant, succeeded: bool) {
+            self.last_reset = Some(now);
+            if succeeded {
+                self.failures = 0;
+                self.last_suboptimal = None;
+            }
+        }
+
+        /// Records a failed frame and returns the prior consecutive failure count.
+        pub fn note_failure(&mut self) -> u32 {
+            let previous = self.failures;
+            self.failures = self.failures.saturating_add(1);
+            previous
+        }
+
+        /// Records a presented frame and returns how many consecutive failures preceded it.
+        pub fn note_present(&mut self) -> u32 {
+            std::mem::replace(&mut self.failures, 0)
+        }
+
+        /// Allows reconfiguring a suboptimal swapchain immediately, while rate-limiting drivers
+        /// that permanently report `suboptimal`.
+        pub fn should_reconfigure_suboptimal(&mut self, now: Instant) -> bool {
+            if self
+                .last_suboptimal
+                .is_none_or(|at| now.saturating_duration_since(at) >= SUBOPTIMAL_COOLDOWN)
+            {
+                self.last_suboptimal = Some(now);
+                true
+            } else {
+                false
+            }
+        }
+
+        pub fn note_optimal(&mut self) {
+            self.last_suboptimal = None;
+        }
+    }
+}
 
 struct FrameProbe {
     sample_start: Instant,
@@ -113,6 +250,11 @@ pub struct VelloWindowRenderer {
 
     custom_paint_sources: FxHashMap<u64, RegisteredPaintSource>,
     image_textures: ImageTextures,
+
+    size: (u32, u32),
+    /// Set by the current device's callbacks; each device gets its own flag.
+    lost: Arc<AtomicBool>,
+    recovery: health::RecoveryTracker,
 }
 impl VelloWindowRenderer {
     #[allow(clippy::new_without_default)]
@@ -137,6 +279,9 @@ impl VelloWindowRenderer {
             splitter: Splitter::default(),
             custom_paint_sources: FxHashMap::default(),
             image_textures: ImageTextures::default(),
+            size: (0, 0),
+            lost: Arc::default(),
+            recovery: health::RecoveryTracker::default(),
         }
     }
 
@@ -172,19 +317,17 @@ impl VelloWindowRenderer {
     }
 }
 
-impl WindowRenderer for VelloWindowRenderer {
-    type ScenePainter<'a>
-        = VelloScenePainter<'a, 'a>
-    where
-        Self: 'a;
-
-    fn is_active(&self) -> bool {
-        matches!(self.render_state, RenderState::Active(_))
-    }
-
-    fn resume(&mut self, window_handle: Arc<dyn WindowHandle>, width: u32, height: u32) {
+impl VelloWindowRenderer {
+    /// Sets up the GPU device and surface for the window. Returns `false` if left suspended.
+    fn try_resume(&mut self, window_handle: Arc<dyn WindowHandle>, width: u32, height: u32) -> bool {
+        self.window_handle = Some(window_handle.clone());
+        if width == 0 || height == 0 {
+            health::BROKEN.store(true, atomic::Ordering::Relaxed);
+            return false;
+        }
+        self.size = (width, height);
         // Create wgpu_context::SurfaceRenderer
-        let render_surface = pollster::block_on(self.wgpu_context.create_surface(
+        let surface = pollster::block_on(self.wgpu_context.create_surface(
             window_handle.clone(),
             SurfaceRendererConfiguration {
                 usage: wgpu::TextureUsages::RENDER_ATTACHMENT,
@@ -201,11 +344,41 @@ impl WindowRenderer for VelloWindowRenderer {
                     | TextureUsages::TEXTURE_BINDING
                     | TextureUsages::RENDER_ATTACHMENT,
             }),
-        ))
-        .expect("Error creating surface");
+        ));
+        let render_surface = match surface {
+            Ok(surface) => surface,
+            Err(error) => {
+                health::log(format!("could not create the window surface: {error:?}"));
+                health::BROKEN.store(true, atomic::Ordering::Relaxed);
+                return false;
+            }
+        };
+
+        // A lost or exhausted device is reported here; unhandled, an error would abort the app.
+        self.lost = Arc::default();
+        let lost = self.lost.clone();
+        render_surface.device().set_device_lost_callback(move |reason, message| {
+            if reason == wgpu::DeviceLostReason::Destroyed {
+                return;
+            }
+            health::log(format!("GPU device lost ({reason:?}): {message}"));
+            lost.store(true, atomic::Ordering::Relaxed);
+            health::BROKEN.store(true, atomic::Ordering::Relaxed);
+        });
+        let lost = self.lost.clone();
+        let reported = AtomicU64::new(0);
+        render_surface.device().on_uncaptured_error(Box::new(move |error| {
+            if reported.fetch_add(1, atomic::Ordering::Relaxed) < 8 {
+                health::log(format!("GPU error: {error}"));
+            }
+            if matches!(error, wgpu::Error::OutOfMemory { .. }) {
+                lost.store(true, atomic::Ordering::Relaxed);
+                health::BROKEN.store(true, atomic::Ordering::Relaxed);
+            }
+        }));
 
         // Create vello::Renderer
-        let renderer = VelloRenderer::new(
+        let renderer = match VelloRenderer::new(
             render_surface.device(),
             RendererOptions {
                 antialiasing_support: AaSupport::all(),
@@ -214,8 +387,14 @@ impl WindowRenderer for VelloWindowRenderer {
                 // TODO: add pipeline cache
                 pipeline_cache: None,
             },
-        )
-        .unwrap();
+        ) {
+            Ok(renderer) => renderer,
+            Err(error) => {
+                health::log(format!("could not create the renderer: {error}"));
+                health::BROKEN.store(true, atomic::Ordering::Relaxed);
+                return false;
+            }
+        };
 
         // Resume custom paint sources
         let device_handle = &render_surface.device_handle;
@@ -230,13 +409,87 @@ impl WindowRenderer for VelloWindowRenderer {
 
         let blitter = wgpu::util::TextureBlitter::new(render_surface.device(), render_surface.config.format);
         // Set state to Active
-        self.window_handle = Some(window_handle);
         self.render_state = RenderState::Active(ActiveRenderState {
             renderer,
             render_surface,
             blitter,
             glass: None,
         });
+        health::BROKEN.store(false, atomic::Ordering::Relaxed);
+        true
+    }
+
+    /// Rebuilds the GPU device or reconfigures the swapchain when requested or after failures.
+    fn maintain(&mut self) {
+        let now = Instant::now();
+        let asked = health::RESET.swap(false, atomic::Ordering::Relaxed);
+        let refresh = health::REFRESH.swap(false, atomic::Ordering::Relaxed);
+        let device_lost = self.lost.load(atomic::Ordering::Relaxed);
+        let action = self.recovery.decide(
+            now,
+            self.is_active(),
+            asked,
+            refresh,
+            device_lost,
+            health::broken(),
+        );
+        match action {
+            health::RecoveryAction::Reset => {
+                let (width, height) = self.size;
+                if width == 0 || height == 0 {
+                    return;
+                }
+                let Some(window) = self.window_handle.clone() else {
+                    return;
+                };
+                health::log(format!(
+                    "rebuilding the renderer (asked: {asked}, lost: {device_lost}, failed frames: {})",
+                    self.recovery.failures(),
+                ));
+                self.suspend();
+                self.wgpu_context.device_pool.clear();
+                let rebuilt = self.try_resume(window, width, height);
+                self.recovery.note_reset(now, rebuilt);
+                if rebuilt {
+                    health::log("renderer rebuilt".into());
+                }
+            }
+            health::RecoveryAction::Refresh => {
+                if let RenderState::Active(state) = &self.render_state {
+                    let surface = &state.render_surface;
+                    surface.surface.configure(surface.device(), &surface.config);
+                }
+            }
+            health::RecoveryAction::None => {}
+        }
+    }
+
+    fn failed(&mut self, why: &str) {
+        if self.recovery.note_failure() == 0 {
+            health::log(format!("a frame did not reach the screen: {why}"));
+        }
+        health::BROKEN.store(true, atomic::Ordering::Relaxed);
+        // What the frame recorded is dropped, or the next one would draw it twice.
+        self.scene.reset();
+        self.splitter.segments.clear();
+        self.splitter.reset();
+    }
+}
+
+impl WindowRenderer for VelloWindowRenderer {
+    type ScenePainter<'a>
+        = VelloScenePainter<'a, 'a>
+    where
+        Self: 'a;
+
+    fn is_active(&self) -> bool {
+        matches!(self.render_state, RenderState::Active(_))
+    }
+
+    fn resume(&mut self, window_handle: Arc<dyn WindowHandle>, width: u32, height: u32) {
+        if !self.try_resume(window_handle, width, height) && width != 0 && height != 0 {
+            self.recovery.note_reset(Instant::now(), false);
+        }
     }
 
     fn suspend(&mut self) {
@@ -247,11 +500,15 @@ impl WindowRenderer for VelloWindowRenderer {
         }
 
         self.image_textures.clear();
+        self.lost = Arc::default();
         // Set state to Suspended
         self.render_state = RenderState::Suspended;
     }
 
     fn set_size(&mut self, width: u32, height: u32) {
+        if width != 0 && height != 0 {
+            self.size = (width, height);
+        }
         if width != 0 && height != 0
             && let RenderState::Active(state) = &mut self.render_state
             && (state.render_surface.config.width, state.render_surface.config.height) != (width, height)
@@ -262,22 +519,41 @@ impl WindowRenderer for VelloWindowRenderer {
 
     fn render<F: FnOnce(&mut Self::ScenePainter<'_>)>(&mut self, draw_fn: F) {
         let render_start = self.frame_probe.as_ref().map(|_| Instant::now());
+        self.maintain();
         let RenderState::Active(state) = &mut self.render_state else {
             return;
         };
 
         let render_surface = &state.render_surface;
         let frame = match render_surface.surface.get_current_texture() {
-            Ok(frame) => frame,
-            Err(SurfaceError::Lost | SurfaceError::Outdated) => {
-                render_surface.surface.configure(render_surface.device(), &render_surface.config);
-                let Ok(frame) = render_surface.surface.get_current_texture() else { return };
+            Ok(frame) if !frame.suboptimal => {
+                self.recovery.note_optimal();
                 frame
             }
-            Err(SurfaceError::Timeout | SurfaceError::Other) => return,
-            Err(SurfaceError::OutOfMemory) => {
-                eprintln!("Vello could not acquire a frame: GPU memory exhausted");
-                return;
+            Ok(frame) => {
+                if self.recovery.should_reconfigure_suboptimal(Instant::now()) {
+                    drop(frame);
+                    health::log("swapchain suboptimal; reconfiguring surface".into());
+                    render_surface.surface.configure(render_surface.device(), &render_surface.config);
+                    match render_surface.surface.get_current_texture() {
+                        Ok(frame) => frame,
+                        Err(error) => {
+                            return self.failed(&format!("suboptimal swapchain recovery failed: {error}"));
+                        }
+                    }
+                } else {
+                    frame
+                }
+            }
+            Err(SurfaceError::Lost | SurfaceError::Outdated) => {
+                render_surface.surface.configure(render_surface.device(), &render_surface.config);
+                match render_surface.surface.get_current_texture() {
+                    Ok(frame) => frame,
+                    Err(error) => return self.failed(&format!("the swapchain was lost: {error}")),
+                }
+            }
+            Err(error @ (SurfaceError::Timeout | SurfaceError::Other | SurfaceError::OutOfMemory)) => {
+                return self.failed(&error.to_string());
             }
         };
         let target = render_surface.target_texture_view();
@@ -310,10 +586,12 @@ impl WindowRenderer for VelloWindowRenderer {
         for (index, segment) in segments.iter().enumerate() {
             let glass = state.glass.get_or_insert_with(|| GlassRenderer::new(device));
             let view = if index == 0 { target.clone() } else { glass.overlay(device, size) };
-            state
+            if let Err(error) = state
                 .renderer
                 .render_to_texture(device, queue, &segment.scene, &view, &params)
-                .expect("failed to render to texture");
+            {
+                return self.failed(&error.to_string());
+            }
             let mut encoder = device.create_command_encoder(&wgpu::CommandEncoderDescriptor {
                 label: Some("Glass"),
             });
@@ -328,10 +606,12 @@ impl WindowRenderer for VelloWindowRenderer {
             Some(glass) if !segments.is_empty() => glass.overlay(device, size),
             _ => target.clone(),
         };
-        state
+        if let Err(error) = state
             .renderer
             .render_to_texture(device, queue, &self.scene, &view, &params)
-            .expect("failed to render to texture");
+        {
+            return self.failed(&error.to_string());
+        }
         timer.record_time("render");
 
         let mut encoder = render_surface.device().create_command_encoder(&wgpu::CommandEncoderDescriptor {
@@ -350,6 +630,11 @@ impl WindowRenderer for VelloWindowRenderer {
         );
         render_surface.queue().submit([encoder.finish()]);
         frame.present();
+        let recovered = self.recovery.note_present();
+        let was_broken = health::BROKEN.swap(false, atomic::Ordering::Relaxed);
+        if recovered > 0 || was_broken {
+            health::log(format!("renderer recovered after {recovered} failed frame(s)"));
+        }
         if let (Some(probe), Some(render_start)) = (&mut self.frame_probe, render_start) {
             probe.presented(render_start);
         }

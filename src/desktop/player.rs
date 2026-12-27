@@ -301,6 +301,10 @@ pub(super) struct Player {
     pub(super) hotkey_capture: Option<super::hotkeys::Action>,
     pub(super) logged_playback: Option<u64>,
     pub(super) state: State,
+    /// The song, position, and play state last persisted by `remember_position`.
+    remembered: Option<crate::model::PlaybackPosition>,
+    /// Auto-resume the restored track once Native Core connects after a watchdog restart.
+    resume_on_ready: bool,
     pub(super) synced: Instant,
     /// Dominant colour of the current artwork, keyed by its template.
     pub(super) cover_tone: Option<(String, [u8; 3])>,
@@ -395,6 +399,8 @@ impl Player {
             hotkey_capture: None,
             logged_playback: None,
             state: State::default(),
+            remembered: None,
+            resume_on_ready: false,
             synced: Instant::now(),
             seek: None,
             pending_seek: None,
@@ -553,6 +559,7 @@ impl Player {
                 ) {
                     if self.recovery.retry_at.is_none() {
                         self.cancel_interruption();
+                        self.resume_on_ready = false;
                         self.state = State::default();
                     }
                     if let Some(flow) = &mut self.station_flow {
@@ -573,6 +580,11 @@ impl Player {
                     self.refresh();
                     if self.recovery.resume_until.take().is_some_and(|until| now < until) {
                         self.restart_interrupted();
+                    } else if std::mem::take(&mut self.resume_on_ready)
+                        && self.state.status == Playback::Idle
+                        && let Some(track) = self.settings.queue.current.clone()
+                    {
+                        self.launch_at(track, self.state.position);
                     } else if let Some(track) = self
                         .settings
                         .queue
@@ -1042,6 +1054,63 @@ impl Player {
         settings
     }
 
+    /// Persists the place in the current song in its own file so normal closes, updates, and
+    /// forced watchdog restarts all return to the same second.
+    pub(super) fn remember_position(&mut self) {
+        self.persist_position(false);
+    }
+
+    /// Flushes the exact current playback position immediately before an orderly shutdown.
+    pub(super) fn flush_position(&mut self) {
+        self.persist_position(true);
+    }
+
+    fn persist_position(&mut self, force: bool) {
+        if self.settings.read_only
+            || self.radio.is_some()
+            || !matches!(self.state.status, Playback::Playing | Playback::Paused | Playback::Ended)
+        {
+            return;
+        }
+        let Some(track) = &self.settings.queue.current else { return };
+        let position_ms = if self.state.status == Playback::Ended { 0 } else { self.position() };
+        let playing = self.state.status == Playback::Playing;
+        if !force
+            && self.remembered.as_ref().is_some_and(|saved| {
+                saved.track_id == track.id
+                    && saved.playing == playing
+                    && saved.position_ms.abs_diff(position_ms) < 1_000
+            })
+        {
+            return;
+        }
+        let place = crate::model::PlaybackPosition {
+            track_id: track.id.clone(),
+            position_ms,
+            playing,
+        };
+        if self.remembered.as_ref() == Some(&place) {
+            return;
+        }
+        if place.save(&self.file).is_ok() {
+            self.remembered = Some(place);
+        }
+    }
+
+    /// Restores the current song's saved position; pressing Play continues from there, and a
+    /// watchdog restart resumes playback automatically when the song was playing.
+    pub(super) fn restore_position(&mut self, auto_resume: bool) {
+        let Some(track) = &self.settings.queue.current else { return };
+        if let Some(saved) =
+            crate::model::PlaybackPosition::load_for(&self.file, &track.id, track.duration)
+        {
+            self.state.position = saved.position_ms;
+            self.state.duration = track.duration;
+            self.resume_on_ready = auto_resume && saved.playing;
+            self.remembered = Some(saved);
+        }
+    }
+
     pub(super) fn save(&mut self) {
         if self.settings_write.is_some() || self.dirty.take().is_none() {
             return;
@@ -1072,6 +1141,7 @@ impl Player {
     }
 
     pub(super) fn flush_settings(&mut self) {
+        self.flush_position();
         let failed = self
             .settings_write
             .take()
@@ -1238,6 +1308,7 @@ impl Player {
 
     pub(super) fn launch_at(&mut self, track: Track, position: u64) {
         self.cancel_interruption();
+        self.resume_on_ready = false;
         // A song started while the last one fades out, by its end, a skip or the Listen
         // Together host, fades in.
         let fade_in = self.fade_out.take().is_some();
@@ -1291,6 +1362,13 @@ impl Player {
             self.cancel_interruption();
             self.state = State::default();
         }
+        self.resume_on_ready = false;
+        if self.state.status != Playback::Idle || self.state.position > 0 {
+            self.remembered = None;
+            if !self.settings.read_only {
+                crate::model::PlaybackPosition::clear(&self.file);
+            }
+        }
         self.wave_pending = false;
         self.station_flow = None;
         self.pending_collection = None;
@@ -1327,7 +1405,9 @@ impl Player {
                 if let Some(station) = self.radio.clone() {
                     self.play_station(station);
                 } else if let Some(track) = self.settings.queue.current.clone() {
-                    self.launch(track);
+                    // Not yet played since the start or a stop: go on from where it was.
+                    let position = if self.state.status == Playback::Idle { self.state.position } else { 0 };
+                    self.launch_at(track, position);
                 } else {
                     self.next(false);
                 }
@@ -2580,5 +2660,64 @@ mod tests {
         player.receive(Event::LibraryIds(HashSet::from([song_key("42")])));
         assert!(!player.in_library(&target));
         assert!(player.library_control(&target).label.starts_with("Добавить"));
+    }
+
+    #[test]
+    fn restored_position_resumes_at_the_same_second_on_toggle_and_watchdog_restart() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("settings.json");
+        let mut track = song("42");
+        track.duration = 200_000;
+
+        let mut settings = Settings::default();
+        settings.queue.current = Some(track.clone());
+        let mut before = Player::from_settings(settings.clone(), file.clone(), None);
+        before.state = State {
+            status: Playback::Playing,
+            position: 73_400,
+            duration: track.duration,
+            ..State::default()
+        };
+        before.synced = Instant::now();
+        before.remember_position();
+
+        let ready = || Connection::Ready {
+            store: Some("us".to_owned()),
+            aac: true,
+            embedded_auth: true,
+            catalog_error: None,
+        };
+
+        // Normal reopen restores the position in Idle state without auto-playing.
+        let mut normal = Player::from_settings(settings.clone(), file.clone(), None);
+        normal.restore_position(false);
+        assert_eq!(normal.state.status, Playback::Idle);
+        assert_eq!(normal.state.position, 73_400);
+        assert!(!normal.resume_on_ready);
+        normal.connection = ready();
+        normal.toggle();
+        assert_eq!(normal.state.status, Playback::Buffering);
+        assert_eq!(normal.state.position, 73_400);
+
+        // Watchdog restart auto-resumes when Native Core becomes Ready at the exact same second.
+        let mut restarted = Player::from_settings(settings.clone(), file.clone(), None);
+        restarted.restore_position(true);
+        assert!(restarted.resume_on_ready);
+        restarted.receive(Event::Connection(ready()));
+        assert_eq!(restarted.state.status, Playback::Buffering);
+        assert_eq!(restarted.state.position, 73_400);
+        assert!(!restarted.resume_on_ready);
+
+        // A paused track restores its position even after a watchdog restart without auto-playing.
+        before.state.status = Playback::Paused;
+        before.state.position = 95_000;
+        before.flush_position();
+        let mut paused_restart = Player::from_settings(settings, file, None);
+        paused_restart.restore_position(true);
+        assert_eq!(paused_restart.state.position, 95_000);
+        assert!(!paused_restart.resume_on_ready);
+        paused_restart.receive(Event::Connection(ready()));
+        assert_eq!(paused_restart.state.status, Playback::Idle);
+        assert_eq!(paused_restart.state.position, 95_000);
     }
 }

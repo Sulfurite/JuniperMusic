@@ -298,21 +298,32 @@ async fn compressed_clip(url: &str, visibility: &mut watch::Receiver<bool>) -> O
     }).await.clone()
 }
 
-/// The launcher calls this after layout/scroll updates and on window occlusion.
-pub(in crate::desktop) fn refresh_visibility(doc: &DioxusDocument, window_visible: bool) {
+/// The launcher calls this after layout/scroll updates and on window occlusion or focus changes.
+/// Returns `true` when any cover changed visibility so decoders can stop or resume immediately.
+pub(in crate::desktop) fn refresh_visibility(doc: &DioxusDocument, window_visible: bool) -> bool {
+    let mut changed = false;
     WATCHES.with_borrow(|watches| {
         for watch in watches.values() {
-            let next = if window_visible {
-                artwork_bounds(doc, &watch.element).map_or(Visibility::Hidden, ArtworkBounds::visibility)
-            } else {
-                Visibility::Hidden
-            };
+            let next = target_visibility(window_visible, || artwork_bounds(doc, &watch.element));
             let mut visibility = watch.visibility;
             if *visibility.peek() != next {
                 visibility.set(next);
+                changed = true;
             }
         }
     });
+    changed
+}
+
+fn target_visibility(
+    window_visible: bool,
+    bounds: impl FnOnce() -> Option<ArtworkBounds>,
+) -> Visibility {
+    if window_visible {
+        bounds().map_or(Visibility::Hidden, ArtworkBounds::visibility)
+    } else {
+        Visibility::Hidden
+    }
 }
 
 #[derive(Clone, Copy)]
@@ -517,5 +528,26 @@ mod tests {
         assert_eq!(output.take().unwrap().bgra[0], 2);
         assert!(output.take().is_none());
         assert_eq!(output.swap(frame(3)), Some(false));
+    }
+
+    #[test]
+    fn background_hides_motion_covers_and_foreground_restores_them() {
+        let onscreen = ArtworkBounds {
+            cover: [20., 20., 186., 186.],
+            viewport: [0., 0., 900., 540.],
+        };
+        let near = ArtworkBounds {
+            cover: [20., 680., 186., 846.],
+            viewport: [0., 0., 900., 540.],
+        };
+        assert_eq!(target_visibility(true, || Some(onscreen)), Visibility::Visible);
+        assert_eq!(target_visibility(true, || Some(near)), Visibility::Near);
+        // Unfocused/occluded window pauses covers without inspecting layout bounds.
+        assert_eq!(
+            target_visibility(false, || -> Option<ArtworkBounds> { panic!("should not measure hidden window") }),
+            Visibility::Hidden
+        );
+        // Returning to foreground restores the exact visibility state.
+        assert_eq!(target_visibility(true, || Some(onscreen)), Visibility::Visible);
     }
 }

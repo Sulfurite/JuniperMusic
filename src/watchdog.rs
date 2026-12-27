@@ -2,8 +2,8 @@
 //!
 //! Before forcing a restart on a frozen window, the watchdog writes a minidump next to
 //! `crash.log`, flushes `juniper.log` to disk, and enforces a restart-rate limit so a
-//! startup freeze cannot enter an infinite restart loop. Normal shutdown and graceful
-//! `Ctrl+R` restarts disarm the hang detector and exit cleanly without `TerminateProcess`.
+//! startup freeze cannot enter an infinite restart loop. Normal shutdown disarms the hang
+//! detector and exits cleanly without `TerminateProcess`.
 
 use std::sync::atomic::{AtomicBool, Ordering};
 
@@ -32,26 +32,43 @@ const SLEEP_JUMP_MS: u64 = 5_000;
 const MAX_DUMPS: usize = 3;
 
 /// Flag passed to a replacement process so it waits for the previous PID to exit.
-#[cfg(windows)]
+#[cfg(any(windows, test))]
 const RESTART_AFTER: &str = "--restart-after";
 /// Flag carrying recent automatic restart timestamps (Unix seconds, comma-separated).
-#[cfg(windows)]
+#[cfg(any(windows, test))]
 const RESTART_HISTORY: &str = "--restart-history";
 
-/// Set during orderly shutdown or graceful `Ctrl+R` restart so the watchdog never fires.
+/// Set during orderly shutdown so the watchdog never fires.
 static DISARMED: AtomicBool = AtomicBool::new(false);
-/// Set when the user requests a clean restart (e.g. `Ctrl+R` in a responsive window).
-static GRACEFUL_RESTART: AtomicBool = AtomicBool::new(false);
+/// True when this process was launched by the watchdog (`--restart-after <pid>`).
+static RESTARTED: AtomicBool = AtomicBool::new(false);
 
 /// Disarms hang recovery once the application begins shutting down normally.
 pub fn disarm() {
     DISARMED.store(true, Ordering::SeqCst);
 }
 
-/// Marks this run to spawn a fresh instance once `desktop::launch()` exits cleanly.
-pub fn request_graceful_restart() {
-    GRACEFUL_RESTART.store(true, Ordering::SeqCst);
-    disarm();
+/// True when this process was spawned by the watchdog after a UI freeze.
+pub fn restarted() -> bool {
+    RESTARTED.load(Ordering::SeqCst)
+}
+
+/// Parses `--restart-after <pid>` and `--restart-history <ts,...>` from command-line arguments.
+#[cfg(any(windows, test))]
+fn parse_restart_args(args: impl IntoIterator<Item = String>) -> (Option<u32>, Vec<i64>) {
+    let mut wait_pid: Option<u32> = None;
+    let mut history = Vec::new();
+    let mut args = args.into_iter();
+    while let Some(arg) = args.next() {
+        if arg == RESTART_AFTER {
+            wait_pid = args.next().and_then(|pid| pid.parse::<u32>().ok());
+        } else if arg == RESTART_HISTORY
+            && let Some(raw) = args.next()
+        {
+            history = RestartLimiter::parse(&raw);
+        }
+    }
+    (wait_pid, history)
 }
 
 #[cfg(any(windows, test))]
@@ -131,14 +148,14 @@ fn prune_old_dumps(folder: &std::path::Path, keep: usize) {
 
 #[cfg(windows)]
 pub use windows_watchdog::{
-    notify_power_suspended, register_window, spawn_if_requested, start, unregister_window, wait_for_previous,
+    notify_power_suspended, register_window, start, unregister_window, wait_for_previous,
 };
 
 #[cfg(windows)]
 mod windows_watchdog {
     use super::{
-        DISARMED, GRACEFUL_RESTART, MAX_DUMPS, PERIOD_MS, RESTART_AFTER, RESTART_HISTORY,
-        RESUME_GRACE_MS, SLEEP_JUMP_MS, Hang, RestartLimiter, prune_old_dumps,
+        DISARMED, MAX_DUMPS, PERIOD_MS, RESTART_AFTER, RESTART_HISTORY, RESTARTED,
+        RESUME_GRACE_MS, SLEEP_JUMP_MS, Hang, RestartLimiter, parse_restart_args, prune_old_dumps,
     };
     use std::{
         fs::File,
@@ -213,20 +230,10 @@ mod windows_watchdog {
     /// Waits for a previous Juniper process to exit after a restart and loads any inherited
     /// auto-restart history.
     pub fn wait_for_previous() {
-        let mut wait_pid: Option<u32> = None;
-        let mut history = Vec::new();
-        let mut args = std::env::args().skip(1);
-        while let Some(arg) = args.next() {
-            if arg == RESTART_AFTER {
-                wait_pid = args.next().and_then(|pid| pid.parse::<u32>().ok());
-            } else if arg == RESTART_HISTORY
-                && let Some(raw) = args.next()
-            {
-                history = RestartLimiter::parse(&raw);
-            }
-        }
+        let (wait_pid, history) = parse_restart_args(std::env::args().skip(1));
         let _ = INHERITED_HISTORY.set(history);
         let Some(pid) = wait_pid else { return };
+        RESTARTED.store(true, Ordering::SeqCst);
         if pid == std::process::id() {
             return;
         }
@@ -236,24 +243,6 @@ mod windows_watchdog {
                 WaitForSingleObject(process, 10_000);
                 let _ = CloseHandle(process);
             }
-        }
-    }
-
-    /// Spawns a replacement process after `desktop::launch()` exited cleanly via `Ctrl+R`.
-    pub fn spawn_if_requested() {
-        if !GRACEFUL_RESTART.load(Ordering::SeqCst) {
-            return;
-        }
-        crate::journal::flush();
-        let started = std::env::current_exe().and_then(|exe| {
-            std::process::Command::new(exe)
-                .arg(RESTART_AFTER)
-                .arg(std::process::id().to_string())
-                .spawn()
-        });
-        if let Err(error) = started {
-            crate::journal::error("watchdog", format!("could not launch restarted instance: {error}"));
-            crate::journal::flush();
         }
     }
 
@@ -533,6 +522,18 @@ mod tests {
         let parsed = RestartLimiter::parse("1700000000,bad,-5,0, 1700000060 ");
         assert_eq!(parsed, vec![1_700_000_000, 1_700_000_060]);
         assert_eq!(RestartLimiter::format(&parsed), "1700000000,1700000060");
+    }
+
+    #[test]
+    fn restart_args_parse_pid_and_history() {
+        let (pid, history) = parse_restart_args(
+            ["--restart-after", "4242", "--restart-history", "1700000000,1700000060"]
+                .into_iter()
+                .map(str::to_owned),
+        );
+        assert_eq!(pid, Some(4242));
+        assert_eq!(history, vec![1_700_000_000, 1_700_000_060]);
+        assert_eq!(parse_restart_args(Vec::<String>::new()), (None, Vec::new()));
     }
 
     #[test]

@@ -13,6 +13,75 @@ pub(super) struct Launcher {
     /// The element focused before `Action::TakeFocus`.
     pub(super) returned_focus: Option<(usize, u64)>,
     pub(super) probe: Option<FrameProbe>,
+    pub(super) pace: Pace,
+}
+
+/// Behind another window, often a game, the picture is redrawn only this often.
+pub(super) const BACKGROUND_FRAME: Duration = Duration::from_millis(250);
+/// How often a frame is asked for while the last one did not reach the screen.
+pub(super) const RETRY_FRAME: Duration = Duration::from_millis(500);
+
+/// How often the window draws.
+#[derive(Default)]
+pub(super) struct Pace {
+    pub(super) background: bool,
+    pub(super) painted: Option<Instant>,
+    /// A frame held back in the background, and when it may be drawn.
+    pub(super) deferred: Option<Instant>,
+}
+
+impl Pace {
+    pub(super) fn set_focused(&mut self, focused: bool) {
+        self.background = !focused;
+        if focused {
+            self.deferred = None;
+        }
+    }
+
+    /// Whether a frame may be drawn now; a held one is remembered for later.
+    pub(super) fn allow(&mut self, now: Instant) -> bool {
+        if self.background
+            && let Some(painted) = self.painted
+            && now < painted + BACKGROUND_FRAME
+        {
+            self.deferred = Some(painted + BACKGROUND_FRAME);
+            return false;
+        }
+        self.painted = Some(now);
+        self.deferred = None;
+        true
+    }
+
+    /// Plans the next redraw and wakeup deadline in `about_to_wait` for deferred background
+    /// frames and broken-surface retries.
+    pub(super) fn next_wait(&mut self, now: Instant, surface_broken: bool) -> (bool, Option<Instant>) {
+        let mut redraw = false;
+        let mut wake: Option<Instant> = None;
+        if surface_broken {
+            let due = self.painted.map_or(now, |painted| painted + RETRY_FRAME);
+            if now >= due {
+                redraw = true;
+                wake = Some(now + RETRY_FRAME);
+            } else {
+                wake = Some(due);
+            }
+        }
+        if let Some(due) = self.deferred {
+            if now >= due {
+                self.deferred = None;
+                redraw = true;
+            } else {
+                wake = Some(wake.map_or(due, |wake| wake.min(due)));
+            }
+        }
+        (redraw, wake)
+    }
+}
+
+/// Animated covers only run when the window is both visible and in the foreground.
+#[cfg(any(windows, test))]
+pub(super) fn animated_covers_visible(background: bool, window_visible: bool) -> bool {
+    !background && window_visible
 }
 
 /// `JUNIPER_FRAME_PROBE=1` prints whole-frame timings: poll, style, layout, paint and present.
@@ -291,6 +360,14 @@ impl ApplicationHandler<BlitzShellEvent> for Launcher {
             self.notify(id, WindowEvent::CloseRequested);
             return;
         }
+        if let NativeEvent::Focused(focused) = event {
+            self.pace.set_focused(focused);
+            // The picture may have gone stale behind a full-screen game.
+            if focused {
+                anyrender_vello::health::request_refresh();
+            }
+            view.request_redraw();
+        }
         // Blitz's own wheel handling scrolls 20 px a notch; this one scrolls like Windows apps.
         if let NativeEvent::MouseWheel { delta, .. } = event {
             self.scrolls.clear();
@@ -398,7 +475,14 @@ impl ApplicationHandler<BlitzShellEvent> for Launcher {
             return;
         }
         let redraw = matches!(event, NativeEvent::RedrawRequested);
-        let occlusion = matches!(event, NativeEvent::Occluded(_) | NativeEvent::Resized(_));
+        if redraw && !self.pace.allow(Instant::now()) {
+            view.poll();
+            return;
+        }
+        let occlusion = matches!(
+            event,
+            NativeEvent::Occluded(_) | NativeEvent::Resized(_) | NativeEvent::Focused(_)
+        );
         let started = (redraw && self.probe.is_some()).then(Instant::now);
         if redraw {
             view.poll();
@@ -417,11 +501,18 @@ impl ApplicationHandler<BlitzShellEvent> for Launcher {
         if (redraw || occlusion)
             && let Some(view) = self.app.windows.get_mut(&id)
         {
-            let visible = self.window.as_ref().is_some_and(Window::is_visible);
-            super::super::super::artwork::refresh_visibility(
+            // Animated covers rest in the background, with their decoders.
+            let visible = animated_covers_visible(
+                self.pace.background,
+                self.window.as_ref().is_some_and(Window::is_visible),
+            );
+            if super::super::super::artwork::refresh_visibility(
                 view.downcast_doc_mut::<DioxusDocument>(),
                 visible,
-            );
+            ) && !redraw
+            {
+                view.poll();
+            }
         }
         #[cfg(not(windows))]
         let _ = occlusion;
@@ -475,6 +566,15 @@ impl ApplicationHandler<BlitzShellEvent> for Launcher {
                 self.refresh_hover();
             } else {
                 wake = Some(due);
+            }
+        }
+        if let Some(window) = self.window.as_ref().filter(|window| window.is_visible()) {
+            let (redraw, pace_wake) = self.pace.next_wait(now, anyrender_vello::health::broken());
+            if redraw {
+                window.native.request_redraw();
+            }
+            if let Some(due) = pace_wake {
+                wake = Some(wake.map_or(due, |wake| wake.min(due)));
             }
         }
         event_loop.set_control_flow(wake.map_or(ControlFlow::Wait, ControlFlow::WaitUntil));
@@ -625,6 +725,7 @@ pub(super) fn run(app: fn() -> Element, settings: &Settings, event_loop: winit::
     let attributes = attributes.with_undecorated_shadow(true);
     let config =
         WindowConfig::with_attributes(Box::new(doc), DioxusNativeWindowRenderer::new(), attributes);
+    anyrender_vello::health::set_logger(|message| crate::journal::warn("renderer", message));
     let mut launcher = Launcher {
         app: BlitzApplication::new(proxy),
         pending: Some(config),
@@ -634,6 +735,7 @@ pub(super) fn run(app: fn() -> Element, settings: &Settings, event_loop: winit::
         hover_stale: None,
         returned_focus: None,
         probe: FrameProbe::from_env(),
+        pace: Pace::default(),
     };
     event_loop
         .run_app(&mut launcher)

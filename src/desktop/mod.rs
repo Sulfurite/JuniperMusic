@@ -219,6 +219,7 @@ fn App() -> Element {
         } else if crate::update::rolled_back() {
             player.notice(t("Не удалось установить обновление. Восстановлена предыдущая версия Juniper Music."));
         }
+        player.restore_position(crate::watchdog::restarted());
         // A package's thread wakes the loop below when it has answered.
         player.plugins.set_waker(Arc::new(move || plugin_wake.notify_one()));
         player.together.service.set_waker(Arc::new(move || together_wake.notify_one()));
@@ -303,6 +304,7 @@ fn App() -> Element {
                 playback |= together_playback;
                 queue |= together_playback;
                 structural |= player.poll_settings_write();
+                player.remember_position();
                 player.check_updates_when_due();
                 if player.apply_markers() {
                     queue = true;
@@ -351,18 +353,6 @@ fn App() -> Element {
                 if key == Key::Escape && drag.cancel() { return; }
                 if key == Key::F9 {
                     dump_layout();
-                    return;
-                }
-                let restart_key = modifiers == Modifiers::CONTROL
-                    && matches!(&key, Key::Character(c) if c == "r");
-                if restart_key
-                    && ui.player.peek().hotkey_capture.is_none()
-                    && !ui.player.peek().playlists.open()
-                    && hotkeys::of(&key, modifiers)
-                        .and_then(|hotkey| hotkeys::action_for(&ui.player.peek().settings, &hotkey))
-                        .is_none()
-                {
-                    finish_restart(ui, &window);
                     return;
                 }
                 controls::native_shortcut(ui, key, modifiers);
@@ -750,12 +740,6 @@ fn finish_close(ui: Ui, window: &shell::Window) {
     let mut state = ui.player;
     state.write().flush_settings();
     window.close();
-}
-
-fn finish_restart(ui: Ui, window: &shell::Window) {
-    crate::journal::info("app", "graceful restart requested via Ctrl+R");
-    crate::watchdog::request_graceful_restart();
-    finish_close(ui, window);
 }
 
 fn request_close(ui: Ui, window: &shell::Window) {

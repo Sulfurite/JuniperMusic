@@ -39,7 +39,5 @@ fn main() {
     watchdog::start();
     desktop::launch();
     drop(run);
-    #[cfg(windows)]
-    watchdog::spawn_if_requested();
 }
 

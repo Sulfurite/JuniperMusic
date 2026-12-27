@@ -1536,3 +1536,100 @@ mod tests {
         assert_eq!(options.background, LyricStageBackground::Artwork);
     }
 }
+
+/// Where playback stood in the current track, persisted in its own file beside `settings.json`
+/// so normal closes, updates, and forced watchdog restarts all resume at the same second.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PlaybackPosition {
+    pub track_id: String,
+    pub position_ms: u64,
+    #[serde(default)]
+    pub playing: bool,
+}
+
+impl PlaybackPosition {
+    /// Restoring within the final three seconds of a track would immediately end it.
+    const END_MARGIN_MS: u64 = 3_000;
+
+    pub fn path_for(settings: &Path) -> PathBuf {
+        settings.with_file_name("position.json")
+    }
+
+    pub fn save(&self, settings: &Path) -> Result<(), Box<dyn std::error::Error>> {
+        let path = Self::path_for(settings);
+        let directory = path.parent().ok_or("unavailable position folder")?;
+        std::fs::create_dir_all(directory)?;
+        let mut file = tempfile::NamedTempFile::new_in(directory)?;
+        serde_json::to_writer(file.as_file_mut(), self)?;
+        file.persist(&path)?;
+        Ok(())
+    }
+
+    pub fn clear(settings: &Path) {
+        let _ = std::fs::remove_file(Self::path_for(settings));
+    }
+
+    /// Loads the saved position for `track_id`, ignoring another track or a position right at the
+    /// end of the song.
+    pub fn load_for(settings: &Path, track_id: &str, duration_ms: u64) -> Option<Self> {
+        let bytes = std::fs::read(Self::path_for(settings)).ok()?;
+        let saved = Self::parse(&bytes)?;
+        if saved.track_id != track_id {
+            return None;
+        }
+        if duration_ms > 0 && saved.position_ms.saturating_add(Self::END_MARGIN_MS) >= duration_ms {
+            return None;
+        }
+        Some(saved)
+    }
+
+    fn parse(bytes: &[u8]) -> Option<Self> {
+        if let Ok(saved) = serde_json::from_slice::<Self>(bytes) {
+            return Some(saved);
+        }
+        let (track_id, position_ms): (String, u64) = serde_json::from_slice(bytes).ok()?;
+        Some(Self {
+            track_id,
+            position_ms,
+            playing: false,
+        })
+    }
+}
+
+#[cfg(test)]
+mod position_tests {
+    use super::PlaybackPosition;
+
+    #[test]
+    fn playback_position_round_trips_and_filters_mismatched_or_ended_tracks() {
+        let dir = tempfile::tempdir().unwrap();
+        let settings = dir.path().join("settings.json");
+
+        PlaybackPosition { track_id: "42".into(), position_ms: 30_000, playing: true }
+            .save(&settings)
+            .unwrap();
+        PlaybackPosition { track_id: "42".into(), position_ms: 61_400, playing: true }
+            .save(&settings)
+            .unwrap();
+
+        let loaded = PlaybackPosition::load_for(&settings, "42", 200_000).unwrap();
+        assert_eq!(loaded, PlaybackPosition { track_id: "42".into(), position_ms: 61_400, playing: true });
+        assert_eq!(PlaybackPosition::load_for(&settings, "7", 200_000), None);
+        assert_eq!(PlaybackPosition::load_for(&settings, "42", 62_000), None);
+        // Unknown duration (0) still restores the saved position.
+        assert_eq!(PlaybackPosition::load_for(&settings, "42", 0).map(|p| p.position_ms), Some(61_400));
+
+        PlaybackPosition::clear(&settings);
+        assert_eq!(PlaybackPosition::load_for(&settings, "42", 200_000), None);
+    }
+
+    #[test]
+    fn playback_position_accepts_legacy_tuple_format() {
+        let dir = tempfile::tempdir().unwrap();
+        let settings = dir.path().join("settings.json");
+        std::fs::write(PlaybackPosition::path_for(&settings), br#"["42", 45000]"#).unwrap();
+
+        let loaded = PlaybackPosition::load_for(&settings, "42", 180_000).unwrap();
+        assert_eq!(loaded, PlaybackPosition { track_id: "42".into(), position_ms: 45_000, playing: false });
+    }
+}

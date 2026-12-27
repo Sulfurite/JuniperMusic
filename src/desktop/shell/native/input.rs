@@ -339,9 +339,8 @@ pub(super) fn shortcut_in(
                 alt,
                 shift,
             };
-            // Ctrl+F opens search and Ctrl+R restarts the app, unless bound to another action.
+            // Ctrl+F opens search unless bound to another action.
             let search_alias = ctrl && !alt && !shift && hotkey.key == "f";
-            let restart_alias = ctrl && !alt && !shift && hotkey.key == "r";
             let modifier_keys = matches!(
                 key,
                 Key::Control | Key::Shift | Key::Alt | Key::AltGraph | Key::Meta | Key::Super
@@ -350,7 +349,7 @@ pub(super) fn shortcut_in(
                 if modifier_keys {
                     return None;
                 }
-            } else if !(bound.contains(&hotkey) || search_alias || restart_alias)
+            } else if !(bound.contains(&hotkey) || search_alias)
                 || (text_input && !passes_text_input(&hotkey))
                 || (control && hotkey.key == "Space")
             {

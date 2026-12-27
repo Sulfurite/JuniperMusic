@@ -821,4 +821,85 @@ fn only_bound_hotkeys_leave_the_page_and_text_fields_keep_their_own() {
     assert!(matches!(f5, Some(WindowEvent::Shortcut { key: Key::F5, .. })));
     let shift = shortcut_in(&[], true, &WinitKey::Named(NamedKey::Shift), PhysicalKey::Code(KeyCode::ShiftLeft), ModifiersState::SHIFT, false, false);
     assert!(shift.is_none(), "a modifier alone is not a hotkey");
+    // Ctrl+R is completely unbound by default so it can never trigger an accidental restart.
+    assert!(press(&[], false, "r", KeyCode::KeyR, false).is_none());
+    assert!(press(&[], false, "к", KeyCode::KeyR, false).is_none());
+}
+
+#[test]
+fn background_throttles_redraws_to_250ms_and_pauses_animated_covers() {
+    let mut pace = Pace::default();
+    let t0 = Instant::now();
+
+    assert!(animated_covers_visible(pace.background, true));
+    assert!(pace.allow(t0));
+    // Foreground redraws are never throttled.
+    assert!(pace.allow(t0 + Duration::from_millis(16)));
+
+    // Losing focus throttles redraws to BACKGROUND_FRAME (250 ms) and pauses covers.
+    pace.set_focused(false);
+    assert!(!animated_covers_visible(pace.background, true));
+    let t1 = t0 + Duration::from_millis(16);
+    assert!(!pace.allow(t1 + Duration::from_millis(50)));
+    assert_eq!(pace.deferred, Some(t1 + BACKGROUND_FRAME));
+
+    // Before 250 ms has elapsed, about_to_wait schedules a wakeup at the deadline.
+    assert_eq!(pace.next_wait(t1 + Duration::from_millis(100), false), (false, Some(t1 + BACKGROUND_FRAME)));
+    // Once 250 ms elapses, about_to_wait triggers the deferred redraw and clears it.
+    assert_eq!(pace.next_wait(t1 + BACKGROUND_FRAME, false), (true, None));
+    assert_eq!(pace.deferred, None);
+    assert!(pace.allow(t1 + BACKGROUND_FRAME));
+
+    // Regaining focus clears throttling and restores animated covers when visible.
+    pace.set_focused(true);
+    assert!(animated_covers_visible(pace.background, true));
+    assert!(!animated_covers_visible(pace.background, false));
+    assert!(pace.allow(t1 + BACKGROUND_FRAME + Duration::from_millis(10)));
+}
+
+#[test]
+fn broken_vello_surface_retries_every_500ms_and_escalates_to_reset() {
+    use anyrender_vello::health::{MAX_FAILURES, RESET_PAUSE, RecoveryAction, RecoveryTracker, SUBOPTIMAL_COOLDOWN};
+
+    let mut pace = Pace::default();
+    let t0 = Instant::now();
+    assert!(pace.allow(t0));
+    assert_eq!(pace.next_wait(t0 + Duration::from_millis(200), true), (false, Some(t0 + RETRY_FRAME)));
+    assert_eq!(pace.next_wait(t0 + RETRY_FRAME, true), (true, Some(t0 + RETRY_FRAME + RETRY_FRAME)));
+
+    let mut tracker = RecoveryTracker::default();
+    // Healthy focus return refreshes the swapchain without rebuilding the GPU device.
+    assert_eq!(tracker.decide(t0, true, false, true, false, false), RecoveryAction::Refresh);
+
+    // Suboptimal swapchain reconfigures immediately, then cools down, and resets once optimal.
+    assert!(tracker.should_reconfigure_suboptimal(t0));
+    assert!(!tracker.should_reconfigure_suboptimal(t0 + Duration::from_millis(200)));
+    assert!(tracker.should_reconfigure_suboptimal(t0 + SUBOPTIMAL_COOLDOWN));
+    tracker.note_optimal();
+    assert!(tracker.should_reconfigure_suboptimal(t0 + SUBOPTIMAL_COOLDOWN + Duration::from_millis(10)));
+
+    // Consecutive failures escalate to a full reset at MAX_FAILURES, or immediately on focus refresh.
+    for _ in 0..MAX_FAILURES - 1 {
+        tracker.note_failure();
+        assert_eq!(tracker.decide(t0, true, false, false, false, true), RecoveryAction::None);
+    }
+    assert_eq!(tracker.decide(t0, true, false, true, false, true), RecoveryAction::Reset);
+    tracker.note_failure();
+    assert_eq!(tracker.decide(t0, true, false, false, false, true), RecoveryAction::Reset);
+
+    // After a failed reset, RESET_PAUSE prevents thrashing; after cooldown it retries while suspended.
+    tracker.note_reset(t0, false);
+    assert_eq!(tracker.decide(t0 + Duration::from_secs(1), false, false, false, false, true), RecoveryAction::None);
+    assert_eq!(tracker.decide(t0 + RESET_PAUSE, false, false, false, false, true), RecoveryAction::Reset);
+
+    // Device loss triggers reset once rested; presenting clears consecutive failures.
+    tracker.note_reset(t0 + RESET_PAUSE, true);
+    assert_eq!(tracker.failures(), 0);
+    assert_eq!(
+        tracker.decide(t0 + RESET_PAUSE + RESET_PAUSE, true, false, false, true, true),
+        RecoveryAction::Reset
+    );
+    tracker.note_failure();
+    assert_eq!(tracker.note_present(), 1);
+    assert_eq!(tracker.failures(), 0);
 }

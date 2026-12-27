@@ -8,6 +8,7 @@ description = "Independent native Apple Music desktop player for Windows 11 buil
 repository = "https://github.com/Sulfurite/JuniperMusic"
 
 [dependencies]
+anyrender_vello = "=0.6.2"
 arboard = { version = "3.7", default-features = false }
 base64 = "0.22"
 blitz-dom = { version = "=0.2.4", default-features = false, features = ["incremental"] }
