@@ -943,7 +943,6 @@ Apple Music не подтвердил изменение. Перед повто�
 Страница релиза	Release page
 Плавный переход	Crossfade
 Конец песни затихает, следующая нарастает. Песни не накладываются: ядро играет одну за раз.	The end of a song fades out and the next one fades in. They do not overlap: the core plays one song at a time.
-Выключен	Off
 Таймер сна: музыка остановлена.	Sleep timer: the music has stopped.
 Остановится в конце песни	Stops at the end of the song
 Остановится через {} мин	Stops in {} min
@@ -1273,3 +1272,26 @@ Apple Music не сохранил оценку. Состояние восста�
 Прошедшее время	Elapsed time
 Кнопка «Слушать в Apple Music»	“Listen on Apple Music” button
 Сбросить формат	Reset format
+# Stage 5: Apple ID Devices Management, Sidebar User Footer & Auto Crossfade
+Аккаунт ({})	Account ({})
+Аккаунт Apple Music	Apple Music Account
+Управление аккаунтом и устройствами	Account & devices management
+Авторизованные устройства Apple ID	Authorized Apple ID devices
+Деавторизуйте ненужное устройство, чтобы освободить слот в лимите Apple Music.	Deauthorize an unused device to free up a slot in Apple Music’s device limit.
+Обновить список устройств	Refresh devices
+Это устройство	This device
+Деавторизовать	Deauthorize
+Деавторизовать устройство?	Deauthorize device?
+Это текущее устройство: после деавторизации сессия Juniper Music будет завершена, и потребуется повторный вход в Apple ID.	This is the current device: deauthorizing it will end your Juniper Music session and require signing in to your Apple ID again.
+Устройство будет отвязано от вашего Apple ID и освободит слот в лимите авторизованных устройств Apple Music.	This device will be removed from your Apple ID and will free a slot in Apple Music’s authorized device limit.
+Текущее устройство деавторизовано. Войдите снова, чтобы продолжить.	Current device deauthorized. Sign in again to continue.
+Устройство деавторизовано.	Device deauthorized.
+Войдите в Apple Music, чтобы просматривать авторизованные устройства.	Sign in to Apple Music to view authorized devices.
+Список устройств пуст.	No authorized devices found.
+Управление в браузере	Manage in browser
+Выкл	Off
+Авто	Auto
+Вручную	Manual
+Автоматически подбирает длительность перехода по спаду громкости и тишине в конце трека.	Automatically picks the transition length from the track’s loudness decay and trailing silence.
+Длительность перехода	Transition length
+От 2 до 12 секунд.	From 2 to 12 seconds.

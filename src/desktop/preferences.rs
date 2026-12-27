@@ -1394,15 +1394,58 @@ fn AudioSettings() -> Element {
                     options: Normalization::ALL.into_iter().map(|mode| DropdownOption::new(mode.wire(), mode.label())).collect(),
                 }
             }
-            SettingRow { label: t("Плавный переход"), hint: t("Конец песни затихает, следующая нарастает. Песни не накладываются: ядро играет одну за раз."), dropdown: true,
-                Dropdown { label: t("Плавный переход"), value: player.settings.crossfade.to_string(),
-                    change: move |value: String| if let Ok(seconds) = value.parse::<u8>() {
-                        ui.settings(|s| s.crossfade = seconds.min(crate::model::CROSSFADE_MAX));
+            SettingRow {
+                label: t("Плавный переход"),
+                hint: match player.settings.crossfade_mode {
+                    crate::model::CrossfadeMode::Auto => {
+                        t("Автоматически подбирает длительность перехода по спаду громкости и тишине в конце трека.")
+                    }
+                    _ => t("Конец песни затихает, следующая нарастает. Песни не накладываются: ядро играет одну за раз."),
+                },
+                dropdown: true,
+                Dropdown {
+                    label: t("Плавный переход"),
+                    value: player.settings.crossfade_mode.wire(),
+                    change: move |value: String| {
+                        if let Some(mode) = crate::model::CrossfadeMode::from_wire(&value) {
+                            ui.update(|p| {
+                                let sec = if p.settings.crossfade >= crate::model::CROSSFADE_MIN {
+                                    p.settings.crossfade
+                                } else {
+                                    6
+                                };
+                                p.set_crossfade(mode, sec);
+                            });
+                        }
                     },
-                    options: (0..=crate::model::CROSSFADE_MAX).step_by(2).map(|seconds| {
-                        let label = if seconds == 0 { t("Выключен").to_owned() } else { tf("{} с", &[&seconds]) };
-                        DropdownOption::new(seconds.to_string(), label)
-                    }).collect(),
+                    options: crate::model::CrossfadeMode::ALL
+                        .into_iter()
+                        .map(|mode| DropdownOption::new(mode.wire(), mode.label()))
+                        .collect(),
+                }
+            }
+            if player.settings.crossfade_mode == crate::model::CrossfadeMode::Manual {
+                SettingRow {
+                    label: t("Длительность перехода"),
+                    hint: t("От 2 до 12 секунд."),
+                    dropdown: true,
+                    Dropdown {
+                        label: t("Длительность перехода"),
+                        value: player
+                            .settings
+                            .crossfade
+                            .clamp(crate::model::CROSSFADE_MIN, crate::model::CROSSFADE_MAX)
+                            .to_string(),
+                        change: move |value: String| {
+                            if let Ok(seconds) = value.parse::<u8>() {
+                                ui.update(|p| p.set_crossfade(crate::model::CrossfadeMode::Manual, seconds));
+                            }
+                        },
+                        options: (crate::model::CROSSFADE_MIN..=crate::model::CROSSFADE_MAX)
+                            .step_by(2)
+                            .map(|seconds| DropdownOption::new(seconds.to_string(), tf("{} с", &[&seconds])))
+                            .collect(),
+                    }
                 }
             }
             Switch {
@@ -1588,9 +1631,91 @@ fn Connections() -> Element {
                 change: move |checked| ui.settings(|s| s.apple_play_activity = checked),
             }
         }
+        AuthorizedDevicesGroup {}
         Group { title: t("О программе"),
             SettingRow { label: crate::model::APP_NAME, hint: t("Неофициальный клиент Apple Music."),
                 span { class: "setting-value", {tf("Версия {}", &[&env!("CARGO_PKG_VERSION")])} }
+            }
+        }
+    }
+}
+
+#[component]
+fn AuthorizedDevicesGroup() -> Element {
+    let ui = use_context::<Ui>();
+    let _ = ui.structure.read();
+    let player = ui.player.peek();
+    let signed_in = player.has_catalog();
+    let loading = player.devices_loading;
+    let deauthorizing = player.deauthorizing_device.clone();
+    let devices = player.authorized_devices.clone();
+    rsx! {
+        Group {
+            title: t("Авторизованные устройства Apple ID"),
+            note: Some(t("Деавторизуйте ненужное устройство, чтобы освободить слот в лимите Apple Music.").to_owned()),
+            if !signed_in {
+                p { class: "device-empty subtle",
+                    {t("Войдите в Apple Music, чтобы просматривать авторизованные устройства.")}
+                }
+            } else {
+                if loading {
+                    div { class: "device-loading",
+                        super::controls::Loading { label: t("Обновить список устройств"), inline: true }
+                    }
+                } else if let Some(Ok(list)) = devices {
+                    if list.is_empty() {
+                        p { class: "device-empty subtle", {t("Список устройств пуст.")} }
+                    } else {
+                        for device in list {
+                            {
+                                let dev_id = device.id.clone();
+                                let busy = deauthorizing.as_deref() == Some(dev_id.as_str());
+                                let dev_for_click = device.clone();
+                                let mut meta_parts = vec![device.device_type.clone(), device.id.clone()];
+                                if let Some(date) = &device.authorized_at {
+                                    meta_parts.push(date.clone());
+                                }
+                                let meta = meta_parts.join(" · ");
+                                rsx! {
+                                    div { key: "dev-{dev_id}", class: "setting-row device-row",
+                                        div { class: "setting-text",
+                                            span { class: "setting-label device-label",
+                                                span { "{device.name}" }
+                                                if device.is_current {
+                                                    span { class: "device-badge", {t("Это устройство")} }
+                                                }
+                                            }
+                                            span { class: "setting-hint", "{meta}" }
+                                        }
+                                        button {
+                                            class: "button device-deauth-btn",
+                                            disabled: busy || deauthorizing.is_some(),
+                                            onclick: move |_| ui.update(|p| p.request_deauthorize_device(dev_for_click.clone())),
+                                            {t("Деавторизовать")}
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                } else if let Some(Err(error)) = devices {
+                    p { class: "device-empty", role: "alert", "{error.message()}" }
+                } else {
+                    p { class: "device-empty subtle", {t("Список устройств пуст.")} }
+                }
+                div { class: "group-actions",
+                    button {
+                        class: "button",
+                        disabled: loading,
+                        onclick: move |_| ui.update(Player::load_authorized_devices),
+                        {t("Обновить список устройств")}
+                    }
+                    button {
+                        class: "button",
+                        onclick: move |_| { let _ = webbrowser::open(crate::catalog::APPLE_MANAGE_DEVICES_URL); },
+                        {t("Управление в браузере")}
+                    }
+                }
             }
         }
     }
@@ -2147,6 +2272,67 @@ mod tests {
             // Clicking a settings tab at 75% still hits the element accurately.
             click(&mut doc, ".settings-tab[data-section=\"appearance\"]");
             assert_eq!(doc.text(".settings-heading h2").as_deref(), Some("Внешний вид"));
+        }
+
+        #[test]
+        fn sidebar_user_opens_account_devices_and_deauthorize_requires_confirmation() {
+            let runtime = tokio::runtime::Builder::new_current_thread()
+                .enable_all()
+                .build()
+                .unwrap();
+            let _guard = runtime.enter();
+            let mut settings = crate::model::Settings::default();
+            settings.discord_enabled = false;
+            settings.collapsed = false;
+            let mut p = Player::from_settings(settings, Default::default(), None);
+            p.connection = crate::engine::Connection::Ready {
+                store: Some("us".into()),
+                aac: true,
+                embedded_auth: true,
+                catalog_error: None,
+            };
+            p.authorized_devices = Some(Ok(vec![
+                crate::catalog::current_pc_device(),
+                crate::catalog::AuthorizedDevice {
+                    id: "dev-remote".into(),
+                    name: "Old Laptop".into(),
+                    device_type: "Windows PC".into(),
+                    authorized_at: Some("2025-11-01".into()),
+                    is_current: false,
+                },
+            ]));
+            crate::desktop::plugins::tests::set_fixture(p);
+            let mut doc = Headless::new(crate::desktop::App, 1180, 760);
+            let ui = doc
+                .update(|| dioxus::dioxus_core::consume_context_from_scope::<Ui>(dioxus::dioxus_core::ScopeId::APP))
+                .expect("Ui");
+
+            // Sidebar footer has User profile button on the left and Settings button on the right.
+            let user_btn = sized(doc.rect(".sidebar-user-btn"), "user button");
+            let settings_btn = sized(doc.rect(".sidebar-settings-btn"), "settings button");
+            assert!(
+                user_btn.x + user_btn.width <= settings_btn.x + 1.0,
+                "user button must sit to the left of settings button: {user_btn:?} vs {settings_btn:?}"
+            );
+
+            // Clicking User opens Account & Authorized Devices (`View::Connections`).
+            click(&mut doc, ".sidebar-user-btn");
+            assert!(ui.player.peek().view == crate::desktop::View::Connections);
+            assert_eq!(doc.rects(".device-row").len(), 2);
+
+            // Clicking Deauthorize opens the mandatory confirmation modal.
+            click(&mut doc, ".device-deauth-btn");
+            assert!(doc.rect(".device-deauth-confirm").is_some());
+            assert!(doc.rect(".deauth-warning").is_some());
+
+            // Confirming deauthorizes and removes the device from the list.
+            click(&mut doc, ".device-deauth-confirm");
+            assert!(doc.rect(".device-deauth-confirm").is_none());
+            assert_eq!(doc.rects(".device-row").len(), 1);
+
+            // Clicking Settings gear opens general Settings (`View::Settings`).
+            click(&mut doc, ".sidebar-settings-btn");
+            assert!(ui.player.peek().view == crate::desktop::View::Settings);
         }
     }
 }

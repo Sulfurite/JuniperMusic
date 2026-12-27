@@ -32,6 +32,7 @@ type State struct {
 	Error       string        `json:"error,omitempty"`
 	OutputStats *audio.Stats  `json:"outputStats,omitempty"`
 	SignalPath  *SignalPath   `json:"signalPath,omitempty"`
+	AutoFadeMs  int64         `json:"autoFadeMs,omitempty"`
 }
 type Output interface {
 	Write([]byte) error
@@ -105,6 +106,7 @@ type Player struct {
 	targetLUFS     atomic.Int32
 	eqConfig       atomic.Pointer[EQConfig]
 	eqVersion      atomic.Uint64
+	crossfade      atomic.Pointer[CrossfadeConfig]
 	loudness       loudnessCache // accessed only by the single active song decoder
 	upload         *downloadedUpload
 }
@@ -294,6 +296,23 @@ func (p *Player) Equalizer() EQConfig {
 		out.Bands = append([]EQBand(nil), cfg.Bands...)
 	}
 	return out
+}
+
+// SetCrossfade updates the crossfade mode (off / auto / manual) without interrupting playback.
+func (p *Player) SetCrossfade(cfg CrossfadeConfig) error {
+	clean, err := ValidateCrossfadeConfig(cfg)
+	if err != nil {
+		return err
+	}
+	p.crossfade.Store(&clean)
+	return nil
+}
+
+func (p *Player) Crossfade() CrossfadeConfig {
+	if cfg := p.crossfade.Load(); cfg != nil {
+		return *cfg
+	}
+	return CrossfadeConfig{Mode: CrossfadeModeOff}
 }
 
 func (p *Player) State() State {
@@ -699,6 +718,7 @@ func (p *Player) run(j *job, resolver Resolver, id, quality string, ahead *prepa
 		startedAhead, checkedEnd := false, false
 		var callbackErr error
 		var pipeline *audioPipeline
+		var fadeAnalyzer *AutoCrossfadeAnalyzer
 		err = input.Decode(j.ctx, keys, func(f codec.Format) error {
 			if !offline && !uploaded && (quality == "aac") != (f.Codec == "aac") {
 				callbackErr = errors.New("selected quality does not match the audio codec")
@@ -706,9 +726,18 @@ func (p *Player) run(j *job, resolver Resolver, id, quality string, ahead *prepa
 			}
 			format = f
 			pipeline = newAudioPipeline(f, p.config.Native.Profile, id, quality, j.offset == 0, true)
+			scale := math.Pow(2, float64(max(f.Bits, 16)-1))
+			fadeAnalyzer = newAutoCrossfadeAnalyzer(int(f.SampleRate), int(max(f.Bits/8, 2)), int(max(f.Channels, 1)), scale)
 			callbackErr = p.openOutput(j, f)
 			return callbackErr
 		}, func(pcm []byte) error {
+			if fadeAnalyzer != nil && p.Crossfade().Mode == CrossfadeModeAuto {
+				fadeAnalyzer.Measure(pcm)
+				rec := fadeAnalyzer.RecommendedFadeMs(duration, 0)
+				p.mu.Lock()
+				p.state.AutoFadeMs = rec
+				p.mu.Unlock()
+			}
 			if pipeline != nil {
 				pcm = pipeline.process(&p.loudness, pcm, p.targetLUFS.Load(), p.eqConfig.Load(), false)
 				if len(pcm) == 0 {

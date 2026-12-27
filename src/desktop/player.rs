@@ -51,6 +51,7 @@ pub(super) enum Confirmation {
     ReplaceQueue { tracks: Vec<Track>, shuffle: bool },
     ReplaceLibraryQueue { tracks: Vec<Track> },
     RemovePlaylist(Box<Collection>),
+    DeauthorizeDevice(crate::catalog::AuthorizedDevice),
     Exit,
 }
 
@@ -330,6 +331,9 @@ pub(super) struct Player {
     pub(super) song_info_overrides: crate::catalog::SongInfoOverrides,
     pub(super) song_info_draft: Option<super::song_info::SongInfoDraft>,
     pub(super) cloud_uploading: bool,
+    pub(super) authorized_devices: Option<Result<Vec<crate::catalog::AuthorizedDevice>, ApiError>>,
+    pub(super) devices_loading: bool,
+    pub(super) deauthorizing_device: Option<String>,
     last_fallback_notice: Option<(u64, bool, String)>,
     pub(super) playlists: super::playlists::Playlists,
     pub(super) sidebar_playlists: Vec<Collection>,
@@ -463,6 +467,9 @@ impl Player {
             },
             song_info_draft: None,
             cloud_uploading: false,
+            authorized_devices: None,
+            devices_loading: false,
+            deauthorizing_device: None,
             last_fallback_notice: None,
             playlists: Default::default(),
             sidebar_playlists: Vec::new(),
@@ -656,6 +663,8 @@ impl Player {
                     self.send(Command::LibraryIds);
                     self.send(Command::Pins);
                     self.send(Command::SidebarPlaylists);
+                    self.send(Command::Crossfade(self.settings.crossfade_mode, self.settings.crossfade));
+                    self.load_authorized_devices();
                     self.refresh();
                     if self.recovery.resume_until.take().is_some_and(|until| now < until) {
                         self.restart_interrupted();
@@ -842,6 +851,30 @@ impl Player {
                             .retain(|(q, _)| !matches!(q, ViewQuery::LibrarySongs));
                         if self.view == View::Library && self.library_tab == LibraryTab::Songs {
                             self.refresh();
+                        }
+                    }
+                    Err(err) => self.notice(err.message()),
+                }
+            }
+            Event::AuthorizedDevices(result) => {
+                self.devices_loading = false;
+                self.authorized_devices = Some(result);
+            }
+            Event::DeviceDeauthorized(device_id, is_current, result) => {
+                if self.deauthorizing_device.as_deref() == Some(device_id.as_str()) {
+                    self.deauthorizing_device = None;
+                }
+                match result {
+                    Ok(()) => {
+                        if let Some(Ok(list)) = self.authorized_devices.as_mut() {
+                            list.retain(|d| d.id != device_id);
+                        }
+                        if is_current {
+                            self.notice(t("Текущее устройство деавторизовано. Войдите снова, чтобы продолжить."));
+                            self.clear_catalog();
+                            self.reconnect();
+                        } else {
+                            self.notice(t("Устройство деавторизовано."));
                         }
                     }
                     Err(err) => self.notice(err.message()),
@@ -1610,7 +1643,12 @@ impl Player {
         self.playlists.disconnect();
         self.sidebar_playlists.clear();
         self.artwork_uploading = None;
-        if matches!(self.confirmation, Some(Confirmation::RemovePlaylist(_))) { self.confirmation = None; }
+        self.authorized_devices = None;
+        self.devices_loading = false;
+        self.deauthorizing_device = None;
+        if matches!(self.confirmation, Some(Confirmation::RemovePlaylist(_) | Confirmation::DeauthorizeDevice(_))) {
+            self.confirmation = None;
+        }
         self.wave_pending = false;
         self.request += 1;
         self.pages.clear();
@@ -1775,8 +1813,10 @@ impl Player {
             quality: self.settings.quality,
         });
         if fade_in {
-            let over = Duration::from_secs(u64::from(self.settings.crossfade.min(crate::model::CROSSFADE_MAX)));
-            self.send(Command::Fade { to: self.effective_volume(), over });
+            let ms = self.effective_crossfade_ms();
+            if ms > 0 {
+                self.send(Command::Fade { to: self.effective_volume(), over: Duration::from_millis(ms) });
+            }
         }
     }
 
@@ -2795,10 +2835,81 @@ impl Player {
         }
     }
 
+    pub(super) fn effective_crossfade_ms(&self) -> u64 {
+        use crate::model::{CROSSFADE_MAX, CROSSFADE_MIN, CrossfadeMode};
+        match self.settings.crossfade_mode {
+            CrossfadeMode::Auto => {
+                if self.state.auto_fade_ms > 0 {
+                    self.state.auto_fade_ms.clamp(1500, 10_000)
+                } else {
+                    4500
+                }
+            }
+            CrossfadeMode::Manual => {
+                u64::from(self.settings.crossfade.clamp(CROSSFADE_MIN, CROSSFADE_MAX)) * 1000
+            }
+            CrossfadeMode::Off => {
+                // Backward-compatible with legacy tests mutating `settings.crossfade` directly.
+                u64::from(self.settings.crossfade.min(CROSSFADE_MAX)) * 1000
+            }
+        }
+    }
+
+    pub(super) fn set_crossfade(&mut self, mode: crate::model::CrossfadeMode, seconds: u8) {
+        use crate::model::{CROSSFADE_MAX, CROSSFADE_MIN, CrossfadeMode};
+        self.settings.crossfade_mode = mode;
+        self.settings.crossfade = match mode {
+            CrossfadeMode::Off | CrossfadeMode::Auto => 0,
+            CrossfadeMode::Manual => seconds.clamp(CROSSFADE_MIN, CROSSFADE_MAX),
+        };
+        if mode == CrossfadeMode::Off {
+            self.cancel_fade();
+        }
+        self.send(Command::Crossfade(mode, self.settings.crossfade));
+        self.changed();
+    }
+
+    pub(super) fn load_authorized_devices(&mut self) {
+        if !self.has_catalog() {
+            return;
+        }
+        if self.engine.is_some() {
+            self.devices_loading = true;
+            self.send(Command::AuthorizedDevices);
+        } else if self.authorized_devices.is_none() {
+            self.authorized_devices = Some(Ok(vec![crate::catalog::current_pc_device()]));
+        }
+    }
+
+    pub(super) fn request_deauthorize_device(&mut self, device: crate::catalog::AuthorizedDevice) {
+        if self.deauthorizing_device.is_some() {
+            return;
+        }
+        self.confirmation = Some(Confirmation::DeauthorizeDevice(device));
+    }
+
+    pub(super) fn execute_deauthorize_device(&mut self, device: crate::catalog::AuthorizedDevice) {
+        self.deauthorizing_device = Some(device.id.clone());
+        if self.engine.is_some() {
+            self.send(Command::DeauthorizeDevice(device));
+        } else {
+            // Headless test path.
+            self.deauthorizing_device = None;
+            if let Some(Ok(list)) = self.authorized_devices.as_mut() {
+                list.retain(|d| d.id != device.id);
+            }
+            self.notice(if device.is_current {
+                t("Текущее устройство деавторизовано. Войдите снова, чтобы продолжить.")
+            } else {
+                t("Устройство деавторизовано.")
+            });
+        }
+    }
+
     /// Starts fading out the end of the song when it is within the crossfade, so the next one
     /// can fade in. The core plays one song at a time, so the two do not overlap.
     pub(super) fn check_crossfade(&mut self) {
-        let window = u64::from(self.settings.crossfade.min(crate::model::CROSSFADE_MAX)) * 1000;
+        let window = self.effective_crossfade_ms();
         if self.state.status != Playback::Playing {
             return;
         }

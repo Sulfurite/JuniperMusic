@@ -32,8 +32,8 @@ mod i18n_tests;
 mod themes;
 
 use crate::{
-    engine::{Engine, Event as CoreEvent},
-    i18n::t,
+    engine::{Connection, Engine, Event as CoreEvent},
+    i18n::{t, tf},
     model::{Settings, settings_path},
 };
 use controls::{ContextMenu, Glyph, IconButton, Transport};
@@ -650,7 +650,42 @@ fn Sidebar() -> Element {
                 plugins::ui::NavItems {}
             }
             div { class: "sidebar-foot",
-                NavButton { view: View::Settings, icon: "settings", selected: matches!(player.view, View::Settings | View::Connections) }
+                {
+                    let user_label = match &player.connection {
+                        Connection::Ready { store: Some(store), .. } => {
+                            let region = store.to_uppercase();
+                            tf("Аккаунт ({})", &[&region])
+                        }
+                        Connection::Ready { .. } => t("Аккаунт Apple Music").to_owned(),
+                        _ => t("Войти в Apple Music").to_owned(),
+                    };
+                    let user_title = t("Управление аккаунтом и устройствами");
+                    rsx! {
+                        button {
+                            class: "sidebar-user-btn",
+                            title: user_title,
+                            "aria-label": user_title,
+                            "aria-current": if player.view == View::Connections { "page" } else { "false" },
+                            onclick: move |_| ui.update(|p| {
+                                p.navigate(View::Connections);
+                                p.load_authorized_devices();
+                            }),
+                            span { class: "sidebar-user-avatar", "aria-hidden": "true",
+                                Glyph { name: "artist" }
+                            }
+                            span { class: "sidebar-user-name", "{user_label}" }
+                        }
+                        button {
+                            class: "nav-item sidebar-settings-btn",
+                            title: t("Настройки"),
+                            "aria-label": t("Настройки"),
+                            "aria-current": if player.view == View::Settings { "page" } else { "false" },
+                            onclick: move |_| ui.update(|player| player.navigate(View::Settings)),
+                            Glyph { name: "settings" }
+                            span { class: "sr-only", {t("Настройки")} }
+                        }
+                    }
+                }
             }
             div {
                 id: "sidebar-grip", role: "separator",
@@ -904,14 +939,20 @@ fn Confirm() -> Element {
         }
         Some(Confirmation::Exit) => (t("Закрыть Juniper Music?"), t("Закрыть")),
         Some(Confirmation::RemovePlaylist(_)) => (t("Удалить плейлист из медиатеки Apple Music?"), t("Удалить плейлист")),
+        Some(Confirmation::DeauthorizeDevice(_)) => (t("Деавторизовать устройство?"), t("Деавторизовать")),
         None => return rsx! {},
     };
-    let removal = match item {
-        Some(Confirmation::RemovePlaylist(item)) => Some(item),
+    let removal = match &item {
+        Some(Confirmation::RemovePlaylist(item)) => Some(item.clone()),
+        _ => None,
+    };
+    let deauth = match &item {
+        Some(Confirmation::DeauthorizeDevice(device)) => Some(device.clone()),
         _ => None,
     };
     let removing_playlist = removal.is_some();
-    let class = if removing_playlist { "playlist-modal" } else { "" };
+    let deauthorizing = deauth.is_some();
+    let class = if removing_playlist || deauthorizing { "playlist-modal" } else { "" };
     let name = removal.as_ref().map(|item| item.name.clone());
     rsx! {
         Modal { title, class,
@@ -922,12 +963,32 @@ fn Confirm() -> Element {
                     {t("Плейлист исчезнет из медиатеки на всех устройствах. Вернуть оригинал не получится. Если сохранился список песен, по нему можно будет создать копию.")}
                 }
             }
+            if let Some(device) = &deauth {
+                p { class: "playlist-summary", strong { "{device.name}" } " · {device.device_type}" }
+                if device.is_current {
+                    p { class: "playlist-summary deauth-warning",
+                        {t("Это текущее устройство: после деавторизации сессия Juniper Music будет завершена, и потребуется повторный вход в Apple ID.")}
+                    }
+                } else {
+                    p { class: "playlist-summary",
+                        {t("Устройство будет отвязано от вашего Apple ID и освободит слот в лимите авторизованных устройств Apple Music.")}
+                    }
+                }
+            }
             div { class: "modal-actions",
                 button { class: "button", onclick: move |_| ui.update(|p| p.confirmation = None), {t("Отмена")} }
-                button { class: "button", class: if removing_playlist { "playlist-delete-confirm" } else { "primary" },
+                button { class: "button", class: if removing_playlist { "playlist-delete-confirm" } else if deauthorizing { "device-deauth-confirm primary" } else { "primary" },
                     onclick: move |_| {
                         if let Some(item) = &removal {
                             ui.update(|p| p.confirm_playlist_removal(item));
+                            return;
+                        }
+                        if let Some(device) = &deauth {
+                            let device = device.clone();
+                            ui.update(|p| {
+                                p.confirmation = None;
+                                p.execute_deauthorize_device(device);
+                            });
                             return;
                         }
                         let mut state = ui.player;
@@ -937,7 +998,7 @@ fn Confirm() -> Element {
                             Some(Confirmation::ReplaceQueue { tracks, shuffle }) => ui.update(|p| p.replace_queue(tracks, shuffle)),
                             Some(Confirmation::ReplaceLibraryQueue { tracks }) => ui.update(|p| p.replace_library_queue(tracks)),
                             Some(Confirmation::Exit) => finish_close(ui, &window),
-                            Some(Confirmation::RemovePlaylist(_)) | None => {}
+                            Some(Confirmation::RemovePlaylist(_) | Confirmation::DeauthorizeDevice(_)) | None => {}
                         }
                     }, "{label}"
                 }

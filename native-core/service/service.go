@@ -158,9 +158,11 @@ func (s *Server) Call(ctx context.Context, r Request) (any, error) {
 		Position    int64    `json:"position"`
 		Percent     *float64 `json:"percent"`
 		Mode        string   `json:"mode"`
+		Seconds     int      `json:"seconds"`
 		Quality     string   `json:"quality"`
 		MaxBytes    int64    `json:"maxBytes"`
 		DeviceID    string   `json:"deviceId"`
+		Current     bool     `json:"current"`
 		Exclusive   bool     `json:"exclusive"`
 		Enabled     bool     `json:"enabled"`
 		PreampDB    float64  `json:"preampDb"`
@@ -196,9 +198,11 @@ func (s *Server) Call(ctx context.Context, r Request) (any, error) {
 			"normalization":   true,
 			"deviceSelection": true,
 			"exclusiveMode":   true,
-			"equalizer":       true,
-			"offlineCache":    true,
-			"devices":         deviceIDs,
+			"equalizer":        true,
+			"offlineCache":     true,
+			"autoCrossfade":    true,
+			"deviceManagement": true,
+			"devices":          deviceIDs,
 		}, nil
 	case "doctor":
 		_, he := os.Stat(s.config.Native.Helper)
@@ -255,6 +259,24 @@ func (s *Server) Call(ctx context.Context, r Request) (any, error) {
 		return true, s.player.Volume(*p.Percent)
 	case "normalization":
 		return true, s.player.Normalization(p.Mode)
+	case "crossfade":
+		return true, s.player.SetCrossfade(player.CrossfadeConfig{
+			Mode:    p.Mode,
+			Seconds: p.Seconds,
+		})
+	case "currentDevice":
+		return auth.CurrentMachine(s.config.Native.Profile), nil
+	case "deauthorizeDevice":
+		s.authMu.Lock()
+		defer s.authMu.Unlock()
+		if s.authenticating {
+			return nil, errors.New("busy")
+		}
+		if p.Current {
+			s.player.Release()
+			return true, auth.DeauthorizeCurrent(s.config.Native.Profile)
+		}
+		return true, nil
 	case "equalizer":
 		bands := make([]player.EQBand, len(p.Bands))
 		for i, b := range p.Bands {

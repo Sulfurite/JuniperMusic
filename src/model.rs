@@ -497,6 +497,8 @@ pub struct State {
     pub output_rate: Option<f64>,
     pub error: Option<String>,
     pub signal_path: Option<crate::signal_path::SignalPath>,
+    #[serde(default)]
+    pub auto_fade_ms: u64,
 }
 
 #[derive(Default)]
@@ -515,6 +517,47 @@ pub struct Hotkey {
 
 /// Longest crossfade offered in the settings, in seconds.
 pub const CROSSFADE_MAX: u8 = 12;
+pub const CROSSFADE_MIN: u8 = 2;
+
+/// Crossfade mode: off, automatic PCM loudness/silence transition, or manual 2–12 s duration.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum CrossfadeMode {
+    #[default]
+    Off,
+    Auto,
+    Manual,
+}
+
+impl CrossfadeMode {
+    pub const ALL: [Self; 3] = [Self::Off, Self::Auto, Self::Manual];
+
+    pub fn wire(self) -> &'static str {
+        match self {
+            Self::Off => "off",
+            Self::Auto => "auto",
+            Self::Manual => "manual",
+        }
+    }
+
+    pub fn from_wire(raw: &str) -> Option<Self> {
+        match raw {
+            "off" => Some(Self::Off),
+            "auto" => Some(Self::Auto),
+            "manual" => Some(Self::Manual),
+            _ => None,
+        }
+    }
+
+    pub fn label(self) -> &'static str {
+        use crate::i18n::t;
+        match self {
+            Self::Off => t("Выкл"),
+            Self::Auto => t("Авто"),
+            Self::Manual => t("Вручную"),
+        }
+    }
+}
 
 /// Supported UI scaling range (`75%..=150%`).
 pub const UI_SCALE_MIN: f32 = 0.75;
@@ -1321,7 +1364,9 @@ pub struct Settings {
     pub window: [f32; 2],
     pub region: String,
     pub volume: f32,
-    /// Seconds over which a song fades out and the next fades in; 0 turns it off.
+    /// Crossfade mode (`Off`, `Auto`, or `Manual`).
+    pub crossfade_mode: CrossfadeMode,
+    /// Seconds over which a song fades out and the next fades in (2–12 in Manual mode; 0 when Off).
     pub crossfade: u8,
     pub normalization: Normalization,
     pub audio_device_id: String,
@@ -1394,6 +1439,7 @@ impl Default for Settings {
             window: [1192.0, 764.0],
             region: String::new(),
             volume: 25.0,
+            crossfade_mode: CrossfadeMode::Off,
             crossfade: 0,
             normalization: Normalization::Off,
             audio_device_id: "default".into(),
@@ -1613,6 +1659,12 @@ impl Settings {
         settings.window[0] = settings.window[0].clamp(650.0, 3000.0);
         settings.window[1] = settings.window[1].clamp(500.0, 2000.0);
         settings.volume = settings.volume.clamp(0.0, 100.0);
+        if settings.crossfade_mode == CrossfadeMode::Off && settings.crossfade > 0 {
+            settings.crossfade_mode = CrossfadeMode::Manual;
+            settings.crossfade = settings.crossfade.clamp(CROSSFADE_MIN, CROSSFADE_MAX);
+        } else if settings.crossfade_mode == CrossfadeMode::Manual {
+            settings.crossfade = settings.crossfade.clamp(CROSSFADE_MIN, CROSSFADE_MAX);
+        }
         settings.lyrics_size = settings.lyrics_size.clamp(16.0, 36.0);
         settings.lyrics_offset_ms = settings.lyrics_offset_ms.clamp(-5000, 5000);
         settings.eq.ensure_valid();
@@ -2147,5 +2199,38 @@ mod position_tests {
 
         let loaded = PlaybackPosition::load_for(&settings, "42", 180_000).unwrap();
         assert_eq!(loaded, PlaybackPosition { track_id: "42".into(), position_ms: 45_000, playing: false });
+    }
+
+    #[test]
+    fn crossfade_mode_migrates_legacy_seconds_and_clamps_manual_bounds() {
+        use super::{CROSSFADE_MAX, CROSSFADE_MIN, CrossfadeMode, Settings};
+
+        let dir = tempfile::tempdir().unwrap();
+
+        // Legacy settings with crossfade > 0 and no crossfade_mode migrate to Manual.
+        let legacy = dir.path().join("legacy.json");
+        std::fs::write(&legacy, br#"{"schema_version": 2, "crossfade": 6}"#).unwrap();
+        let loaded = Settings::load_checked(&legacy).settings;
+        assert_eq!(loaded.crossfade_mode, CrossfadeMode::Manual);
+        assert_eq!(loaded.crossfade, 6);
+
+        // Out-of-range manual crossfade is clamped to [2, 12].
+        let clamped = dir.path().join("clamped.json");
+        std::fs::write(&clamped, br#"{"schema_version": 2, "crossfade_mode": "manual", "crossfade": 99}"#).unwrap();
+        let loaded = Settings::load_checked(&clamped).settings;
+        assert_eq!(loaded.crossfade_mode, CrossfadeMode::Manual);
+        assert_eq!(loaded.crossfade, CROSSFADE_MAX);
+
+        let low = dir.path().join("low.json");
+        std::fs::write(&low, br#"{"schema_version": 2, "crossfade_mode": "manual", "crossfade": 1}"#).unwrap();
+        let loaded = Settings::load_checked(&low).settings;
+        assert_eq!(loaded.crossfade_mode, CrossfadeMode::Manual);
+        assert_eq!(loaded.crossfade, CROSSFADE_MIN);
+
+        // Explicit auto mode is preserved cleanly.
+        let auto = dir.path().join("auto.json");
+        std::fs::write(&auto, br#"{"schema_version": 2, "crossfade_mode": "auto", "crossfade": 0}"#).unwrap();
+        let loaded = Settings::load_checked(&auto).settings;
+        assert_eq!(loaded.crossfade_mode, CrossfadeMode::Auto);
     }
 }

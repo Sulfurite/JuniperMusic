@@ -86,6 +86,8 @@ pub enum Event {
     },
     SongInfoSaved(Result<(catalog::SongInfoEdit, bool), ApiError>),
     CloudUploadFinished(Result<catalog::UploadSummary, crate::cloud_upload::PrepareError>),
+    AuthorizedDevices(Result<Vec<catalog::AuthorizedDevice>, ApiError>),
+    DeviceDeauthorized(String, bool, Result<(), ApiError>),
     Playlists(u64, Result<Vec<catalog::Collection>, ApiError>),
     SidebarPlaylists(Result<Vec<catalog::Collection>, ApiError>),
     PlaylistSaved(u64, Result<Option<Box<catalog::Collection>>, ApiError>),
@@ -142,6 +144,7 @@ pub enum Command {
     },
     Volume(f32),
     Normalization(crate::model::Normalization),
+    Crossfade(crate::model::CrossfadeMode, u8),
     Equalizer(Box<crate::audio_eq::EqSettings>),
     RefreshDevices,
     OutputConfig(crate::signal_path::OutputConfig),
@@ -180,6 +183,8 @@ pub enum Command {
     PinAction(String, crate::model::PinClickAction),
     EditSongInfo(Box<catalog::SongInfoEdit>, Option<Vec<u8>>),
     UploadLocalFiles(Vec<std::path::PathBuf>),
+    AuthorizedDevices,
+    DeauthorizeDevice(catalog::AuthorizedDevice),
     Lyrics(u64, Option<Track>, lyrics::SpicyMode),
     /// Dominant colour of an artwork template, answered with `Event::CoverTone`.
     CoverTone(String),
@@ -478,6 +483,7 @@ impl Actor {
             | Command::Seek { .. }
             | Command::Volume(_)
             | Command::Normalization(_)
+            | Command::Crossfade(..)
             | Command::Equalizer(_)
             | Command::RefreshDevices
             | Command::OutputConfig(_)
@@ -509,6 +515,8 @@ impl Actor {
             | Command::PinAction(..)
             | Command::EditSongInfo(..)
             | Command::UploadLocalFiles(_)
+            | Command::AuthorizedDevices
+            | Command::DeauthorizeDevice(_)
             | Command::Storefronts
             | Command::Wave(..)
             | Command::StationTracks(..)
@@ -722,6 +730,20 @@ impl Actor {
                 if self.hello.as_ref().is_some_and(|hello| hello.normalization)
                     && let Some(core) = &self.core
                     && let Err(error) = core.rpc.call::<bool>("normalization", Some(json!({"mode": mode.wire()}))).await
+                {
+                    self.handle_control_error(error).await;
+                }
+            }
+            Command::Crossfade(mode, seconds) => {
+                if self.hello.as_ref().is_some_and(|hello| hello.auto_crossfade)
+                    && let Some(core) = &self.core
+                    && let Err(error) = core
+                        .rpc
+                        .call::<Value>(
+                            "crossfade",
+                            Some(json!({"mode": mode.wire(), "seconds": seconds})),
+                        )
+                        .await
                 {
                     self.handle_control_error(error).await;
                 }
@@ -1107,6 +1129,49 @@ impl Actor {
                         None => Err(crate::cloud_upload::PrepareError::Io("no session".into())),
                     };
                     events.send(Event::CloudUploadFinished(result));
+                }));
+            }
+            Command::AuthorizedDevices => {
+                let catalog = self.catalog.clone();
+                let events = self.events.clone();
+                self.library_adds.retain(|task| !task.is_finished());
+                self.library_adds.push(tokio::spawn(async move {
+                    let result = match catalog {
+                        Some(catalog) => catalog.fetch_authorized_devices().await,
+                        None => Err(ApiError::NoSession),
+                    };
+                    events.send(Event::AuthorizedDevices(result));
+                }));
+            }
+            Command::DeauthorizeDevice(device) => {
+                let catalog = self.catalog.clone();
+                let rpc = self.core.as_ref().map(|c| c.rpc.clone());
+                let supports_native_deauth = self
+                    .hello
+                    .as_ref()
+                    .is_some_and(|h| h.device_management);
+                let events = self.events.clone();
+                self.library_adds.retain(|task| !task.is_finished());
+                self.library_adds.push(tokio::spawn(async move {
+                    let id = device.id.clone();
+                    let is_current = device.is_current;
+                    let mut result = match catalog {
+                        Some(catalog) => catalog.deauthorize_device(&device).await,
+                        None => Err(ApiError::NoSession),
+                    };
+                    if result.is_ok() && is_current && let Some(rpc) = rpc {
+                        let method = if supports_native_deauth {
+                            "deauthorizeDevice"
+                        } else {
+                            "logout"
+                        };
+                        let params = supports_native_deauth
+                            .then(|| json!({"deviceId": id, "current": true}));
+                        if rpc.call::<Value>(method, params).await.is_err() {
+                            result = Err(ApiError::Unavailable);
+                        }
+                    }
+                    events.send(Event::DeviceDeauthorized(id, is_current, result));
                 }));
             }
             Command::CreatePlaylist(id, ..) | Command::AppendPlaylist(id, ..)
