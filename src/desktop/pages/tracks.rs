@@ -192,6 +192,11 @@ pub(super) fn Tracks(
         .filter(|track| track.playable())
         .cloned()
         .collect();
+    let catalog_selected: Vec<Track> = selected_tracks
+        .iter()
+        .filter(|track| track.in_catalog())
+        .cloned()
+        .collect();
     let selected_count = selected_tracks.len();
     let remove_indices: Vec<usize> = selected_set.iter().copied().collect();
     let editable_list = playlist
@@ -204,11 +209,11 @@ pub(super) fn Tracks(
             .is_some_and(|item| item.can_edit && item.kind == "library-playlists");
     let can_queue = player.playable() && !playable_selected.is_empty();
     let can_playlist =
-        player.has_catalog() && !player.playlists.busy() && !playable_selected.is_empty();
+        player.has_catalog() && !player.playlists.busy() && !catalog_selected.is_empty();
     let playlists_busy = player.playlists.busy();
     let next_tracks = playable_selected.clone();
-    let append_tracks = playable_selected.clone();
-    let playlist_tracks = playable_selected;
+    let append_tracks = playable_selected;
+    let playlist_tracks = catalog_selected;
 
     rsx! {
         if selectable && selected_count > 0 {
@@ -468,7 +473,7 @@ pub(super) fn TrackRow(
                 button { class: "track-artist", title: "{track.artist}", disabled: !artist_enabled,
                     onclick: move |_| ui.update(|p| p.open_artist_for(&artist)), "{track.artist}"
                 }
-                button { class: "track-album", title: "{track.album}", disabled: !player.has_catalog() || !track.playable() || track.album.is_empty(),
+                button { class: "track-album", title: "{track.album}", disabled: !player.has_catalog() || !track.in_catalog() || track.album.is_empty(),
                     onclick: move |_| ui.update(|p| p.track_action(&open_album, TrackAction::Album)), "{track.album}"
                 }
                 if playlist { time { class: "track-duration", "{time_text(track.duration)}" } }

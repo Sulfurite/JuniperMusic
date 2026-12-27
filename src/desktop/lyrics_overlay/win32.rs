@@ -6,6 +6,7 @@
 
 use super::state::{OverlayLine, RenderFrame, ScreenRect, Win32Hotkey, clamp_position};
 use std::{
+    cell::RefCell,
     collections::VecDeque,
     mem::size_of,
     ptr::null_mut,
@@ -317,6 +318,7 @@ fn rect_f(left: f32, top: f32, right: f32, bottom: f32) -> D2D_RECT_F {
 
 struct WindowState {
     hwnd: HWND,
+    hwnd_slot: Arc<AtomicIsize>,
     queue: Arc<Mutex<VecDeque<OverlayCommand>>>,
     events: UnboundedSender<OverlayEvent>,
     renderer: D2dRenderer,
@@ -333,10 +335,12 @@ struct WindowState {
 }
 
 impl WindowState {
-    fn drain_commands(&mut self) {
+    /// Drains queued overlay commands. Returns `true` when `OverlayCommand::Shutdown` was
+    /// received so the caller can drop any borrow of `WindowState` before calling `DestroyWindow`.
+    fn drain_commands(&mut self) -> bool {
         let commands: Vec<OverlayCommand> = {
             let Ok(mut guard) = self.queue.lock() else {
-                return;
+                return false;
             };
             guard.drain(..).collect()
         };
@@ -361,14 +365,11 @@ impl WindowState {
                 }
                 OverlayCommand::Shutdown => {
                     self.unregister_hotkeys();
-                    // SAFETY: Destroying our own window on its owning thread.
-                    unsafe {
-                        let _ = DestroyWindow(self.hwnd);
-                    }
-                    return;
+                    return true;
                 }
             }
         }
+        false
     }
 
     fn apply_frame(&mut self, frame: RenderFrame) {
@@ -1197,8 +1198,9 @@ fn run_thread(
         };
 
         let dpi = GetDpiForWindow(hwnd).max(96);
-        let state = Box::new(WindowState {
+        let state = Box::new(RefCell::new(WindowState {
             hwnd,
+            hwnd_slot: Arc::clone(&hwnd_slot),
             queue,
             events,
             renderer,
@@ -1212,7 +1214,7 @@ fn run_thread(
             positioned: false,
             lock_flash: None,
             hotkeys: (None, None),
-        });
+        }));
         let raw_state = Box::into_raw(state);
         SetWindowLongPtrW(hwnd, GWL_USERDATA, raw_state as isize);
 
@@ -1240,33 +1242,53 @@ unsafe extern "system" fn wnd_proc(
     wparam: WPARAM,
     lparam: LPARAM,
 ) -> LRESULT {
-    // SAFETY: `GWL_USERDATA` holds the `WindowState` pointer installed after `CreateWindowExW`
-    // and freed in `WM_DESTROY`.
-    let state_ptr = unsafe { GetWindowLongPtrW(hwnd, GWL_USERDATA) as *mut WindowState };
+    // SAFETY: `GWL_USERDATA` holds the `RefCell<WindowState>` pointer installed after
+    // `CreateWindowExW` and cleared/freed in `WM_DESTROY`. Never hold a borrow across
+    // `DestroyWindow`, `SendMessageW`, `ReleaseCapture`, or `DefWindowProcW`, and never
+    // dereference `state_ptr` on unhandled messages.
+    let state_ptr = unsafe { GetWindowLongPtrW(hwnd, GWL_USERDATA) as *mut RefCell<WindowState> };
     if state_ptr.is_null() {
         return unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) };
     }
-    let state = unsafe { &mut *state_ptr };
 
     match msg {
         WM_APP_COMMAND => {
-            state.drain_commands();
+            let shutdown = {
+                // SAFETY: `state_ptr` is valid until `WM_DESTROY` clears `GWL_USERDATA`.
+                let cell = unsafe { &*state_ptr };
+                cell.try_borrow_mut()
+                    .map(|mut state| state.drain_commands())
+                    .unwrap_or(false)
+            };
+            if shutdown {
+                // SAFETY: Borrow of `WindowState` was dropped above; destroying our own HWND.
+                unsafe {
+                    let _ = DestroyWindow(hwnd);
+                }
+            }
             LRESULT(0)
         }
         WM_HOTKEY => {
-            match wparam.0 as i32 {
-                HOTKEY_TOGGLE_OVERLAY => {
-                    let _ = state.events.send(OverlayEvent::ToggleOverlay);
+            let cell = unsafe { &*state_ptr };
+            if let Ok(state) = cell.try_borrow() {
+                match wparam.0 as i32 {
+                    HOTKEY_TOGGLE_OVERLAY => {
+                        let _ = state.events.send(OverlayEvent::ToggleOverlay);
+                    }
+                    HOTKEY_TOGGLE_LOCK => {
+                        let _ = state.events.send(OverlayEvent::ToggleLock);
+                    }
+                    _ => {}
                 }
-                HOTKEY_TOGGLE_LOCK => {
-                    let _ = state.events.send(OverlayEvent::ToggleLock);
-                }
-                _ => {}
             }
             LRESULT(0)
         }
         WM_MOUSEMOVE => {
-            if !state.click_through && !state.hovered {
+            let cell = unsafe { &*state_ptr };
+            if let Ok(mut state) = cell.try_borrow_mut()
+                && !state.click_through
+                && !state.hovered
+            {
                 state.hovered = true;
                 let mut tme = TRACKMOUSEEVENT {
                     cbSize: size_of::<TRACKMOUSEEVENT>() as u32,
@@ -1282,14 +1304,21 @@ unsafe extern "system" fn wnd_proc(
             LRESULT(0)
         }
         WM_MOUSELEAVE => {
-            if state.hovered {
+            let cell = unsafe { &*state_ptr };
+            if let Ok(mut state) = cell.try_borrow_mut()
+                && state.hovered
+            {
                 state.hovered = false;
                 state.repaint();
             }
             LRESULT(0)
         }
         WM_SETCURSOR => {
-            if !state.click_through {
+            let show_drag_cursor = {
+                let cell = unsafe { &*state_ptr };
+                cell.try_borrow().is_ok_and(|state| !state.click_through)
+            };
+            if show_drag_cursor {
                 unsafe {
                     if let Ok(cursor) = LoadCursorW(None, IDC_SIZEALL) {
                         let _: HCURSOR = SetCursor(Some(cursor));
@@ -1300,7 +1329,12 @@ unsafe extern "system" fn wnd_proc(
             unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) }
         }
         WM_LBUTTONDOWN => {
-            if !state.click_through {
+            let can_drag = {
+                let cell = unsafe { &*state_ptr };
+                cell.try_borrow().is_ok_and(|state| !state.click_through)
+            };
+            if can_drag {
+                // SAFETY: Borrow of `WindowState` was dropped above before pumping the modal move loop.
                 unsafe {
                     let _ = ReleaseCapture();
                     let _ = SendMessageW(
@@ -1316,26 +1350,39 @@ unsafe extern "system" fn wnd_proc(
         WM_EXITSIZEMOVE => {
             let mut rect = RECT::default();
             if unsafe { GetWindowRect(hwnd, &mut rect) }.is_ok() {
-                let (work, virt) = screen_bounds();
-                let clamped = clamp_position(
-                    Some([rect.left, rect.top]),
-                    [rect.right - rect.left, rect.bottom - rect.top],
-                    work,
-                    virt,
-                );
-                state.win_pos = clamped;
-                state.last_saved_pos = Some(clamped);
-                state.positioned = true;
-                let _ = state.events.send(OverlayEvent::Moved(clamped));
-                state.repaint();
+                let cell = unsafe { &*state_ptr };
+                if let Ok(mut state) = cell.try_borrow_mut() {
+                    let (work, virt) = screen_bounds();
+                    let clamped = clamp_position(
+                        Some([rect.left, rect.top]),
+                        [rect.right - rect.left, rect.bottom - rect.top],
+                        work,
+                        virt,
+                    );
+                    state.win_pos = clamped;
+                    state.last_saved_pos = Some(clamped);
+                    state.positioned = true;
+                    let _ = state.events.send(OverlayEvent::Moved(clamped));
+                    state.repaint();
+                }
             }
             LRESULT(0)
         }
         WM_DPICHANGED => {
             let new_dpi = (wparam.0 & 0xFFFF) as u32;
-            if new_dpi >= 96 && new_dpi != state.dpi {
-                state.dpi = new_dpi;
-                state.repaint();
+            if new_dpi >= 96 {
+                let cell = unsafe { &*state_ptr };
+                if let Ok(mut state) = cell.try_borrow_mut() {
+                    if new_dpi != state.dpi {
+                        state.dpi = new_dpi;
+                        state.repaint();
+                    }
+                } else {
+                    // Re-entered while `repaint()` already holds the borrow: defer cleanly.
+                    unsafe {
+                        let _ = PostMessageW(Some(hwnd), WM_DPICHANGED, wparam, lparam);
+                    }
+                }
             }
             LRESULT(0)
         }
@@ -1344,23 +1391,36 @@ unsafe extern "system" fn wnd_proc(
                 unsafe {
                     let _ = KillTimer(Some(hwnd), LOCK_FLASH_TIMER_ID);
                 }
-                state.lock_flash = None;
-                state.repaint();
+                let cell = unsafe { &*state_ptr };
+                if let Ok(mut state) = cell.try_borrow_mut() {
+                    state.lock_flash = None;
+                    state.repaint();
+                }
             }
             LRESULT(0)
         }
         WM_CLOSE => {
-            state.unregister_hotkeys();
+            {
+                let cell = unsafe { &*state_ptr };
+                if let Ok(mut state) = cell.try_borrow_mut() {
+                    state.unregister_hotkeys();
+                }
+            }
+            // SAFETY: Borrow of `WindowState` was dropped above; destroying our own HWND.
             unsafe {
                 let _ = DestroyWindow(hwnd);
             }
             LRESULT(0)
         }
         WM_DESTROY => {
-            state.unregister_hotkeys();
+            // SAFETY: Clear `GWL_USERDATA` before reclaiming `Box` so no re-entrant message can
+            // observe a freed pointer, mark `hwnd_slot` closed, unregister hotkeys, then quit.
             unsafe {
                 SetWindowLongPtrW(hwnd, GWL_USERDATA, 0);
-                drop(Box::from_raw(state_ptr));
+                let mut state = Box::from_raw(state_ptr).into_inner();
+                state.hwnd_slot.store(0, Ordering::Release);
+                state.unregister_hotkeys();
+                drop(state);
                 PostQuitMessage(0);
             }
             LRESULT(0)

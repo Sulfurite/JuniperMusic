@@ -248,7 +248,7 @@ pub(super) fn Stats() -> Element {
                                 for (rank, entry) in stats.top_albums.iter().enumerate() {
                                     {
                                         let sample = entry.sample_track.clone();
-                                        let can_open = has_catalog && sample.playable() && !sample.album.is_empty();
+                                        let can_open = has_catalog && sample.in_catalog() && !sample.album.is_empty();
                                         let width_pct = ((entry.plays as f32 / max_album_plays as f32) * 100.0).clamp(4.0, 100.0);
                                         let plays_text = tn(
                                             u64::from(entry.plays),

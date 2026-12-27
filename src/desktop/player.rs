@@ -1092,7 +1092,7 @@ impl Player {
 
     pub(super) fn open_current_album(&mut self) {
         if let Some(track) = self.settings.queue.current.clone()
-            && track.playable()
+            && track.in_catalog()
             && self.has_catalog()
             && !track.album.is_empty()
         {
@@ -2935,5 +2935,24 @@ mod tests {
         player.reset_overlay_position();
         assert_eq!(player.settings.lyrics_overlay.position, None);
         assert!(player.dirty.is_some());
+    }
+
+    #[test]
+    fn open_current_album_skips_uploaded_tracks_and_opens_catalog_tracks() {
+        let mut player = signed_in();
+        let mut uploaded = song("i.vMX3");
+        uploaded.album = "Private Album".into();
+        assert!(uploaded.playable());
+        assert!(!uploaded.in_catalog());
+        player.settings.queue.start(uploaded);
+        let before = player.request;
+        player.open_current_album();
+        assert_eq!(player.request, before, "uploaded tracks cannot resolve a catalog album");
+
+        let mut catalog_track = song("1440857781");
+        catalog_track.album = "Catalog Album".into();
+        player.settings.queue.start(catalog_track);
+        player.open_current_album();
+        assert_eq!(player.request, before + 1);
     }
 }

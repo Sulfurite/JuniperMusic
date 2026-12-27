@@ -1582,6 +1582,7 @@ pub(super) fn TrackMenu(
     let _ = ui.structure.read();
     let player = ui.player.peek();
     let playable = track.playable();
+    let in_catalog = track.in_catalog();
     let catalog = player.has_catalog();
     let available = playable && player.playable();
     let song_target = FavoriteTarget::Song(track.clone());
@@ -1592,7 +1593,7 @@ pub(super) fn TrackMenu(
         (play, t("Воспроизвести"), available),
         (TrackAction::Next, t("Воспроизвести следующим"), available),
         (TrackAction::Queue, t("Добавить в очередь"), available),
-        (TrackAction::Playlist, t("Добавить в плейлист"), playable && catalog && !player.playlists.moving()),
+        (TrackAction::Playlist, t("Добавить в плейлист"), in_catalog && catalog && !player.playlists.moving()),
         (TrackAction::Library, in_library.label, in_library.enabled),
         (TrackAction::Favorite, favorite.label, favorite.enabled),
     ];
@@ -1600,7 +1601,7 @@ pub(super) fn TrackMenu(
         if !track.artist.trim().is_empty() {
             options.push((TrackAction::Artist, t("Перейти к артисту"), true));
         }
-        if playable && !track.album.is_empty() {
+        if in_catalog && !track.album.is_empty() {
             options.push((TrackAction::Album, t("Перейти к альбому"), true));
         }
     }
