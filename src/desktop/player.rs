@@ -143,6 +143,7 @@ pub(super) enum TrackAction {
     Queue,
     Playlist,
     Favorite,
+    SuggestLess,
     Library,
     Artist,
     Album,
@@ -158,6 +159,8 @@ struct Location {
 
 /// Tooltip of the favorite controls while no Apple Music account is connected.
 pub(super) const FAVORITES_SIGN_IN: &str = n_("Войдите в Apple Music, чтобы добавлять в избранное");
+/// Tooltip of the suggest-less controls while no Apple Music account is connected.
+pub(super) const SUGGEST_LESS_SIGN_IN: &str = n_("Войдите в Apple Music, чтобы оценить рекомендации");
 /// Tooltip of the library controls while no Apple Music account is connected.
 pub(super) const LIBRARY_SIGN_IN: &str = n_("Войдите в Apple Music, чтобы добавлять в медиатеку");
 /// How long a confirmed change outranks an Apple Music index that has not caught up yet.
@@ -181,6 +184,16 @@ fn favorite_error(error: ApiError) -> &'static str {
             error.message()
         }
         _ => t("Apple Music не сохранил изменение избранного. Состояние восстановлено."),
+    }
+}
+
+fn suggest_less_error(error: ApiError) -> &'static str {
+    match error {
+        ApiError::NoSession | ApiError::Authorization | ApiError::Region => error.message(),
+        ApiError::NotInCatalog => {
+            t("Этого нет в каталоге Apple Music, поэтому оценку сохранить нельзя.")
+        }
+        _ => t("Apple Music не сохранил оценку. Состояние восстановлено."),
     }
 }
 
@@ -282,6 +295,14 @@ pub(super) struct Player {
     /// Optimistic and recently confirmed changes, newer than `favorite_index`.
     favorite_overrides: HashMap<FavoriteKey, (bool, Instant)>,
     favorite_pending: HashSet<FavoriteKey>,
+    /// Items currently marked "Suggest Less" (`-1`) in Apple Music.
+    suggest_less_index: Option<HashSet<FavoriteKey>>,
+    suggest_less_overrides: HashMap<FavoriteKey, (bool, Instant)>,
+    suggest_less_pending: HashSet<FavoriteKey>,
+    /// Tracks active play segments for Apple Music Play-Activity (Replay / Recently Played).
+    play_activity: crate::catalog::PlayActivityTracker,
+    /// Optional container ID (album or playlist) associated with the active playback session.
+    play_container_id: Option<String>,
     /// Every song, album and playlist in the user's Apple Music library.
     library_index: Option<HashSet<FavoriteKey>>,
     /// Optimistic and recently confirmed library changes, newer than `library_index`.
@@ -393,6 +414,11 @@ impl Player {
             favorite_index: None,
             favorite_overrides: HashMap::new(),
             favorite_pending: HashSet::new(),
+            suggest_less_index: None,
+            suggest_less_overrides: HashMap::new(),
+            suggest_less_pending: HashSet::new(),
+            play_activity: crate::catalog::PlayActivityTracker::new(),
+            play_container_id: None,
             library_index: None,
             library_overrides: HashMap::new(),
             library_pending: HashSet::new(),
@@ -591,6 +617,7 @@ impl Player {
                     self.clear_catalog();
                     self.send(Command::Storefronts);
                     self.send(Command::FavoriteIds(self.settings.favorites_playlist.clone()));
+                    self.send(Command::SuggestLessIds);
                     self.send(Command::LibraryIds);
                     self.refresh();
                     if self.recovery.resume_until.take().is_some_and(|until| now < until) {
@@ -744,6 +771,35 @@ impl Player {
                 }
                 self.state = state;
                 self.synced = Instant::now();
+                if self.radio.is_none() {
+                    let now_ms = Self::now_ms();
+                    match self.state.status {
+                        Playback::Playing => {
+                            if let Some(track) = self.settings.queue.current.clone() {
+                                let pos = self.state.position;
+                                let dur = self.duration();
+                                let ctx = crate::catalog::PlayActivityContext {
+                                    storefront: self.active_storefront().to_owned(),
+                                    mode: self.play_mode_snapshot(),
+                                    container_id: self.play_container_id.clone(),
+                                };
+                                let records = self
+                                    .play_activity
+                                    .on_playing(&track, pos, dur, &ctx, now_ms);
+                                self.emit_play_activity(records);
+                            }
+                        }
+                        Playback::Paused => {
+                            let records = self.play_activity.on_paused(self.state.position, now_ms);
+                            self.emit_play_activity(records);
+                        }
+                        Playback::Ended => {
+                            let records = self.play_activity.on_ended(now_ms);
+                            self.emit_play_activity(records);
+                        }
+                        _ => {}
+                    }
+                }
                 if self.state.status != Playback::Buffering
                     && let Some((track, position)) = self.pending_seek.take()
                     && generation == track
@@ -795,6 +851,35 @@ impl Player {
                         || (changed.elapsed() < FAVORITE_GRACE && ids.contains(key) != *wanted)
                 });
                 self.favorite_index = Some(ids);
+            }
+            Event::SuggestLess(key, wanted, result) => {
+                if !self.suggest_less_pending.remove(&key) {
+                    return;
+                }
+                match result {
+                    Ok(changed) => {
+                        let now = Instant::now();
+                        self.suggest_less_overrides.insert(key, (wanted, now));
+                        self.suggest_less_overrides.insert(changed, (wanted, now));
+                        self.notice(if wanted {
+                            t("Apple Music будет реже предлагать похожее.")
+                        } else {
+                            t("Отметка «Предлагать меньше» снята.")
+                        });
+                    }
+                    Err(error) => {
+                        self.suggest_less_overrides.remove(&key);
+                        self.notice(suggest_less_error(error));
+                    }
+                }
+            }
+            Event::SuggestLessIds(ids) => {
+                let pending = &self.suggest_less_pending;
+                self.suggest_less_overrides.retain(|key, (wanted, changed)| {
+                    pending.contains(key)
+                        || (changed.elapsed() < FAVORITE_GRACE && ids.contains(key) != *wanted)
+                });
+                self.suggest_less_index = Some(ids);
             }
             Event::Library(key, wanted, result) => {
                 if !self.library_pending.remove(&key) {
@@ -1310,6 +1395,10 @@ impl Player {
         self.favorite_index = None;
         self.favorite_overrides.clear();
         self.favorite_pending.clear();
+        self.suggest_less_index = None;
+        self.suggest_less_overrides.clear();
+        self.suggest_less_pending.clear();
+        self.play_activity.clear();
         self.library_index = None;
         self.library_overrides.clear();
         self.library_pending.clear();
@@ -1397,6 +1486,13 @@ impl Player {
             self.notice(t("Подключите Apple Music в настройках."));
             return;
         }
+        let records = self.play_activity.on_skipped(
+            crate::catalog::PlayEndReason::ManuallySelectedDifferentItem,
+            self.position(),
+            Self::now_ms(),
+        );
+        self.emit_play_activity(records);
+        self.play_container_id = self.collection.as_ref().map(|item| item.id.clone());
         let track = self.settings.queue.start(track);
         self.launch(track);
     }
@@ -1476,6 +1572,8 @@ impl Player {
         self.skip_from = None;
         self.last_auto_seek = None;
         // An Ended event already on its way must not advance the queue after Stop.
+        let records = self.play_activity.on_stopped(self.position(), Self::now_ms());
+        self.emit_play_activity(records);
         self.end_gate.consume(self.generation, Playback::Ended);
         self.send(Command::Stop(self.generation));
         self.cancel_fade();
@@ -1515,6 +1613,14 @@ impl Player {
     }
 
     pub(super) fn next(&mut self, ended: bool) {
+        if !ended {
+            let records = self.play_activity.on_skipped(
+                crate::catalog::PlayEndReason::TrackSkipped,
+                self.position(),
+                Self::now_ms(),
+            );
+            self.emit_play_activity(records);
+        }
         if self.playable()
             && let Some(track) =
                 self.settings
@@ -1623,6 +1729,7 @@ impl Player {
                 self.notice(t("Трек добавлен в очередь."));
             }
             TrackAction::Favorite => self.toggle_favorite(FavoriteTarget::Song(track.clone())),
+            TrackAction::SuggestLess => self.toggle_suggest_less(FavoriteTarget::Song(track.clone())),
             TrackAction::Library => self.toggle_library(FavoriteTarget::Song(track.clone())),
             TrackAction::Artist => self.open_artist_for(track),
             TrackAction::Album => self.open_track_collection(track, "album-of-song", &track.album),
@@ -1757,6 +1864,88 @@ impl Player {
             label
         };
         FavoriteControl { active, busy, enabled: self.has_catalog() && key.is_some() && !busy, label, tooltip }
+    }
+
+    pub(super) fn toggle_suggest_less(&mut self, target: FavoriteTarget) {
+        if !self.has_catalog() {
+            self.notice(t(SUGGEST_LESS_SIGN_IN));
+            return;
+        }
+        let Some(key) = crate::catalog::suggest_less_key(&target) else {
+            self.notice(suggest_less_error(ApiError::NotInCatalog));
+            return;
+        };
+        if self.suggest_less_pending.contains(&key) {
+            return;
+        }
+        let wanted = !self.is_suggest_less(&target);
+        self.suggest_less_pending.insert(key.clone());
+        self.suggest_less_overrides.insert(key, (wanted, Instant::now()));
+        self.send(Command::SuggestLess(target, wanted));
+    }
+
+    pub(super) fn is_suggest_less(&self, target: &FavoriteTarget) -> bool {
+        let Some(key) = crate::catalog::suggest_less_key(target) else {
+            return false;
+        };
+        if let Some((wanted, changed)) = self.suggest_less_overrides.get(&key)
+            && (self.suggest_less_pending.contains(&key) || changed.elapsed() < FAVORITE_GRACE)
+        {
+            return *wanted;
+        }
+        self.suggest_less_index
+            .as_ref()
+            .is_some_and(|index| index.contains(&key))
+    }
+
+    pub(super) fn suggest_less_control(&self, target: &FavoriteTarget) -> FavoriteControl {
+        let key = crate::catalog::suggest_less_key(target);
+        let active = self.has_catalog() && self.is_suggest_less(target);
+        let busy = key.as_ref().is_some_and(|key| self.suggest_less_pending.contains(key));
+        let label = if active {
+            t("Отменить «Предлагать меньше»")
+        } else {
+            t("Предлагать меньше")
+        };
+        let tooltip = if !self.has_catalog() {
+            t(SUGGEST_LESS_SIGN_IN)
+        } else if key.is_none() {
+            t("Этого нет в каталоге Apple Music, поэтому оценку сохранить нельзя.")
+        } else {
+            label
+        };
+        FavoriteControl {
+            active,
+            busy,
+            enabled: self.has_catalog() && key.is_some() && !busy,
+            label,
+            tooltip,
+        }
+    }
+
+    fn now_ms() -> i64 {
+        (time::OffsetDateTime::now_utc().unix_timestamp_nanos() / 1_000_000) as i64
+    }
+
+    fn active_storefront(&self) -> &str {
+        match &self.connection {
+            Connection::Ready { store: Some(store), .. } => store.as_str(),
+            _ => self.settings.region.as_str(),
+        }
+    }
+
+    fn play_mode_snapshot(&self) -> crate::catalog::PlayModeSnapshot {
+        crate::catalog::PlayModeSnapshot {
+            repeat: self.settings.repeat,
+            shuffle: self.settings.shuffle,
+            autoplay: self.settings.extensions.wave_mode != WaveMode::Off,
+        }
+    }
+
+    fn emit_play_activity(&self, records: Vec<crate::catalog::PlayActivityRecord>) {
+        if self.settings.apple_play_activity && self.has_catalog() && !records.is_empty() {
+            self.send(Command::PlayActivity(records));
+        }
     }
 
     pub(super) fn toggle_library(&mut self, target: FavoriteTarget) {
@@ -2190,6 +2379,9 @@ impl Player {
             return;
         }
         self.cancel_fade();
+        let previous = self.position();
+        let records = self.play_activity.on_seek(previous, position, Self::now_ms());
+        self.emit_play_activity(records);
         self.last_auto_seek = None;
         self.state.position = position;
         self.synced = Instant::now();

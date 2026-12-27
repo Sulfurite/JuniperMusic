@@ -12,6 +12,9 @@ impl Catalog {
     ) -> Result<Arc<Page>, ApiError> {
         let started = Instant::now();
         let _load = self.playlist_load.lock().await;
+        let generation = self
+            .playlist_generation
+            .load(std::sync::atomic::Ordering::Acquire);
         let query = ViewQuery::LibraryPlaylists;
         let cached = self.cached_page(&query).await;
         if let Some(page) = &cached {
@@ -36,6 +39,13 @@ impl Catalog {
             preview(page.clone());
         }
         let page = self.load_covers(&page).await.unwrap_or(page);
+        if self
+            .playlist_generation
+            .load(std::sync::atomic::Ordering::Acquire)
+            != generation
+        {
+            return Ok(page);
+        }
         self.remember(query.clone(), page.clone());
         if let Some(folder) = &self.cache_folder {
             let path = folder.join(query.cache_name());
@@ -117,6 +127,20 @@ impl Catalog {
     }
 
     pub async fn library_songs(&self) -> Result<Arc<Page>, ApiError> {
+        let _load = self.library_songs_load.lock().await;
+        let generation = self
+            .library_generation
+            .load(std::sync::atomic::Ordering::Acquire);
+        if let Some((saved, cached)) = self
+            .pages
+            .lock()
+            .unwrap()
+            .get(&ViewQuery::LibrarySongs)
+            .cloned()
+            && saved.elapsed() < Duration::from_secs(30)
+        {
+            return Ok(cached);
+        }
         let data = self
             .paged(&["me", "library", "songs"], &[("limit", "100")])
             .await?;
@@ -125,6 +149,13 @@ impl Catalog {
                 .filter_map(|resource| resource.track(&self.store))
                 .collect(),
         );
+        if self
+            .library_generation
+            .load(std::sync::atomic::Ordering::Acquire)
+            != generation
+        {
+            return Ok(page);
+        }
         Ok(self.publish_page(ViewQuery::LibrarySongs, page))
     }
 
@@ -308,8 +339,16 @@ impl Catalog {
 
     pub(super) async fn forget_library(&self, kind: FavoriteKind, playlist: Option<&str>) {
         let _load = if kind == FavoriteKind::Playlist {
+            self.playlist_generation
+                .fetch_add(1, std::sync::atomic::Ordering::AcqRel);
+            self.invalidate_get_cache_containing("/v1/me/library/playlists");
             Some(self.playlist_load.lock().await)
-        } else { None };
+        } else {
+            self.library_generation
+                .fetch_add(1, std::sync::atomic::Ordering::AcqRel);
+            self.invalidate_get_cache_containing("/v1/me/library/");
+            None
+        };
         let queries = if kind == FavoriteKind::Playlist {
             &[ViewQuery::LibraryPlaylists][..]
         } else {

@@ -1172,3 +1172,14 @@ Spotify (из кэша)	Spotify (cached)
 Убрать {n} трек из «{}»? Песни останутся в медиатеке.|Убрать {n} трека из «{}»? Песни останутся в медиатеке.|Убрать {n} треков из «{}»? Песни останутся в медиатеке.	Remove {n} track from “{}”? The songs will remain in your library.|Remove {n} tracks from “{}”? The songs will remain in your library.
 Найден {n} дубликат в «{}». Первая копия каждой песни останется в плейлисте.|Найдено {n} дубликата в «{}». Первая копия каждой песни останется в плейлисте.|Найдено {n} дубликатов в «{}». Первая копия каждой песни останется в плейлисте.	Found {n} duplicate in “{}”. The first copy of each song will remain in the playlist.|Found {n} duplicates in “{}”. The first copy of each song will remain in the playlist.
 Увеличить обложку	Enlarge cover
+# Play Activity and Suggest Less
+Отправлять историю прослушиваний в Apple Music	Send listening history to Apple Music
+Треки будут попадать в Apple Music Replay, «Недавно слушали» и рекомендации на всех устройствах.	Tracks will appear in Apple Music Replay, Recently Played and recommendations across all devices.
+история прослушиваний replay недавно	listening history replay recently played
+Войдите в Apple Music, чтобы оценить рекомендации	Sign in to Apple Music to tune recommendations
+Предлагать меньше	Suggest Less
+Отменить «Предлагать меньше»	Undo Suggest Less
+Apple Music будет реже предлагать похожее.	Apple Music will suggest similar items less often.
+Отметка «Предлагать меньше» снята.	Suggest Less removed.
+Apple Music не сохранил оценку. Состояние восстановлено.	Apple Music didn't save the rating. State restored.
+Этого нет в каталоге Apple Music, поэтому оценку сохранить нельзя.	This isn't in the Apple Music catalog, so the rating can't be saved.

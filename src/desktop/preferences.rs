@@ -114,6 +114,7 @@ impl Category {
             Self::General => n_("трей автозапуск windows уведомления"),
             Self::Playback => n_("устройство вывод wasapi exclusive эксклюзивный цап bit-perfect эквалайзер autoeq отключение наушники"),
             Self::Lyrics => n_("оверлей поверх окон клики"),
+            Self::Account => n_("история прослушиваний replay недавно"),
             _ => "",
         }
     }
@@ -1478,6 +1479,12 @@ fn Connections() -> Element {
                         .chain(player.stores.iter().map(|store| DropdownOption::new(store.id.clone(), store.name.clone())))
                         .collect(),
                 }
+            }
+            Switch {
+                label: t("Отправлять историю прослушиваний в Apple Music"),
+                hint: t("Треки будут попадать в Apple Music Replay, «Недавно слушали» и рекомендации на всех устройствах."),
+                checked: player.settings.apple_play_activity,
+                change: move |checked| ui.settings(|s| s.apple_play_activity = checked),
             }
         }
         Group { title: t("О программе"),

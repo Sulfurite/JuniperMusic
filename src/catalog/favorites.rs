@@ -86,29 +86,51 @@ impl Catalog {
         query: &[(&str, &str)],
         body: Option<serde_json::Value>,
     ) -> Result<(), ApiError> {
-        let mut request = self.authorized(method.clone(), url.clone()).query(query);
-        request = match body {
-            Some(body) => request.json(&body),
-            // Without a length the CDN in front of the API answers `411 Length Required`.
-            None => request.header(reqwest::header::CONTENT_LENGTH, "0").body(Vec::new()),
-        };
-        let response = request.send().await.map_err(network_error)?;
-        let status = response.status();
-        if status.is_success() {
-            return Ok(());
-        }
-        let answer = response.text().await.unwrap_or_default();
-        let answer: String = answer.chars().take(300).collect();
-        let ids = query.iter().map(|(key, value)| format!("{key}={value}")).collect::<Vec<_>>().join("&");
-        crate::journal::info("favorites", format!(
-            "favorite {method} {}{} {ids}: {status} {answer}",
-            url.host_str().unwrap_or_default(),
-            url.path(),
-        ));
-        match status {
-            StatusCode::UNAUTHORIZED | StatusCode::FORBIDDEN => Err(ApiError::Authorization),
-            StatusCode::TOO_MANY_REQUESTS => Err(ApiError::RateLimited),
-            _ => Err(ApiError::Unavailable),
+        let mut refreshed_auth = false;
+        loop {
+            self.check_rate_limit().await?;
+            let auth = self.auth_headers();
+            let mut request = self.authorized(method.clone(), url.clone()).query(query);
+            request = match &body {
+                Some(body) => request.json(body),
+                // Without a length the CDN in front of the API answers `411 Length Required`.
+                None => request.header(reqwest::header::CONTENT_LENGTH, "0").body(Vec::new()),
+            };
+            let response = request.send().await.map_err(|error| {
+                crate::journal::warn(
+                    "favorites",
+                    format!("{method} {} failed: {}", url.path(), format_error_chain(&error)),
+                );
+                network_error(error)
+            })?;
+            let status = response.status();
+            if status == StatusCode::UNAUTHORIZED && !refreshed_auth {
+                refreshed_auth = true;
+                if self.refresh_tokens_single_flight(auth.generation).await {
+                    continue;
+                }
+            }
+            if status == StatusCode::TOO_MANY_REQUESTS {
+                self.record_rate_limit(response.headers());
+                return Err(ApiError::RateLimited);
+            }
+            if status.is_success() {
+                self.invalidate_get_cache_user_scoped();
+                return Ok(());
+            }
+            let answer = response.text().await.unwrap_or_default();
+            let answer: String = answer.chars().take(300).collect();
+            let ids = query.iter().map(|(key, value)| format!("{key}={value}")).collect::<Vec<_>>().join("&");
+            crate::journal::info("favorites", format!(
+                "favorite {method} {}{} {ids}: {status} {answer}",
+                url.host_str().unwrap_or_default(),
+                url.path(),
+            ));
+            return match status {
+                StatusCode::UNAUTHORIZED | StatusCode::FORBIDDEN => Err(ApiError::Authorization),
+                StatusCode::TOO_MANY_REQUESTS => Err(ApiError::RateLimited),
+                _ => Err(ApiError::Unavailable),
+            };
         }
     }
 

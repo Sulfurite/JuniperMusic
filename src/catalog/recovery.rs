@@ -154,6 +154,7 @@ impl Catalog {
     }
 
     async fn recovery_library(&self) -> Result<Vec<Resource>, ApiError> {
+        let _load = self.playlist_load.lock().await;
         let entries = self
             .paged(&["me", "library", "playlists"], &[("limit", "100")])
             .await?;

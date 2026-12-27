@@ -382,6 +382,7 @@ time { font-variant-numeric: tabular-nums; }
 .context-menu button:hover:not([disabled]) { background: var(--hover); }
 .context-menu button:focus-visible { outline-offset: -2px; background: var(--accent-tint); }
 .context-menu button[disabled] { opacity: .45; }
+.context-menu button[data-active="true"] { color: var(--accent); font-weight: var(--weight-semibold); }
 .context-menu hr { border: 0; border-top: 1px solid var(--border); margin: 3px 4px; }
 .context-submenu { display: grid; gap: 1px; }
 .context-submenu .submenu-toggle { justify-content: space-between; }

@@ -1121,6 +1121,8 @@ pub struct Settings {
     pub core: CorePaths,
     pub queue: Queue,
     pub favorites_playlist: String,
+    /// Report playback activity to Apple Music (Replay, Recently Played, recommendations).
+    pub apple_play_activity: bool,
     pub recent_searches: Vec<String>,
     /// Hotkeys the user changed, by action name; the others keep their defaults. A hotkey
     /// with an empty key turns its action's hotkey off.
@@ -1183,6 +1185,7 @@ impl Default for Settings {
             core: CorePaths::default(),
             queue: Queue::default(),
             favorites_playlist: String::new(),
+            apple_play_activity: true,
             recent_searches: vec![],
             hotkeys: std::collections::BTreeMap::new(),
             check_updates: true,

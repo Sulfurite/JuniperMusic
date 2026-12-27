@@ -58,6 +58,9 @@ pub enum Event {
     /// catalog item Apple Music changed.
     Favorite(catalog::FavoriteKey, bool, Result<catalog::FavoriteKey, ApiError>),
     FavoriteIds(std::collections::HashSet<catalog::FavoriteKey>),
+    /// A finished "Suggest Less" rating change.
+    SuggestLess(catalog::FavoriteKey, bool, Result<catalog::FavoriteKey, ApiError>),
+    SuggestLessIds(std::collections::HashSet<catalog::FavoriteKey>),
     /// A finished library change: the requested key, whether it was added, and the catalog item changed.
     Library(catalog::FavoriteKey, bool, Result<catalog::FavoriteKey, ApiError>),
     LibraryIds(std::collections::HashSet<catalog::FavoriteKey>),
@@ -81,6 +84,7 @@ pub enum Event {
 }
 
 type QuickSearchReply = tokio::sync::oneshot::Sender<Result<Arc<Page>, ApiError>>;
+type ActivityFlushResult = (Vec<catalog::PlayActivityRecord>, Result<(), ApiError>);
 
 pub enum Command {
     Connect(CorePaths, f32, bool),
@@ -137,6 +141,12 @@ pub enum Command {
     Favorite(catalog::FavoriteTarget, bool),
     /// Every Apple Music favorite; the argument is the "Favorite Songs" playlist override.
     FavoriteIds(String),
+    /// Marks (`true`) or unmarks (`false`) a track, album or playlist as "Suggest Less" (`-1`).
+    SuggestLess(catalog::FavoriteTarget, bool),
+    /// Loads known "Suggest Less" items for the signed-in account.
+    SuggestLessIds,
+    /// Reports playback activity to Apple Music (Replay, Recently Played, recommendations).
+    PlayActivity(Vec<catalog::PlayActivityRecord>),
     /// Adds (`true`) or removes a song, album or playlist from the Apple Music library.
     Library(catalog::FavoriteTarget, bool),
     /// Every song, album and playlist in the Apple Music library.
@@ -285,6 +295,10 @@ struct Actor {
     stores: Option<JoinHandle<()>>,
     favorites: Vec<JoinHandle<()>>,
     favorite_index: Option<JoinHandle<()>>,
+    suggest_less: Vec<JoinHandle<()>>,
+    suggest_less_index: Option<JoinHandle<()>>,
+    play_activity_queue: catalog::PlayActivityQueue,
+    play_activity_flush: Option<JoinHandle<ActivityFlushResult>>,
     library_adds: Vec<JoinHandle<()>>,
     library_index: Option<JoinHandle<()>>,
     lyrics: Option<JoinHandle<()>>,
@@ -347,6 +361,10 @@ impl Actor {
             stores: None,
             favorites: Vec::new(),
             favorite_index: None,
+            suggest_less: Vec::new(),
+            suggest_less_index: None,
+            play_activity_queue: catalog::PlayActivityQueue::default(),
+            play_activity_flush: None,
             library_adds: Vec::new(),
             library_index: None,
             lyrics: None,
@@ -375,6 +393,16 @@ impl Actor {
                 Some(result) = async { Some(self.opening_catalog.as_mut()?.await) } => {
                     self.opening_catalog = None;
                     self.catalog_opened(result.unwrap_or(Err(ApiError::Unavailable)));
+                }
+                Some(flushed) = async { Some(self.play_activity_flush.as_mut()?.await) } => {
+                    self.play_activity_flush = None;
+                    if let Ok((batch, result)) = flushed {
+                        if matches!(result, Err(ApiError::Network | ApiError::Unavailable | ApiError::RateLimited)) {
+                            self.play_activity_queue.requeue_front(batch);
+                        } else if result.is_ok() && !self.play_activity_queue.is_empty() {
+                            self.flush_play_activity();
+                        }
+                    }
                 }
                 Some(play) = ready.recv() => self.queue_play(play),
                 _ = tokio::time::sleep_until(self.next_start),
@@ -455,6 +483,9 @@ impl Actor {
             | Command::MainArtist(_)
             | Command::FavoriteIds(_)
             | Command::Favorite(..)
+            | Command::SuggestLessIds
+            | Command::SuggestLess(..)
+            | Command::PlayActivity(_)
             | Command::LibraryIds
             | Command::Library(..) => self.catalog_command(command),
         }
@@ -1005,6 +1036,34 @@ impl Actor {
                     events.send(Event::Favorite(key, favorite, result));
                 }));
             }
+            Command::SuggestLessIds => {
+                abort(&mut self.suggest_less_index);
+                if let Some(catalog) = self.catalog.clone() {
+                    let events = self.events.clone();
+                    self.suggest_less_index = Some(tokio::spawn(async move {
+                        if let Ok(ids) = catalog.suggest_less_ids().await {
+                            events.send(Event::SuggestLessIds(ids));
+                        }
+                    }));
+                }
+            }
+            Command::SuggestLess(target, active) => {
+                let Some(key) = catalog::suggest_less_key(&target) else { return };
+                self.suggest_less.retain(|task| !task.is_finished());
+                let catalog = self.catalog.clone();
+                let events = self.events.clone();
+                self.suggest_less.push(tokio::spawn(async move {
+                    let result = match catalog {
+                        Some(catalog) => catalog.set_suggest_less(target, active).await,
+                        None => Err(ApiError::NoSession),
+                    };
+                    events.send(Event::SuggestLess(key, active, result));
+                }));
+            }
+            Command::PlayActivity(records) => {
+                self.play_activity_queue.push(records);
+                self.flush_play_activity();
+            }
             Command::LibraryIds => {
                 abort(&mut self.library_index);
                 if let Some(catalog) = self.catalog.clone() {
@@ -1166,12 +1225,19 @@ impl Actor {
             }
             Err(_) => Err(ApiError::NoSession),
         };
+        let refresher: Option<catalog::TokenRefresher> = Some(Arc::new({
+            let rpc = core.rpc.clone();
+            move || {
+                let rpc = rpc.clone();
+                Box::pin(async move { rpc.call::<crate::core::Tokens>("session", None).await.ok() })
+            }
+        }));
         if tokens.is_ok() {
             self.warm(None);
         }
         // A slow storefront lookup must not block transport controls, polling or shutdown.
         self.opening_catalog = Some(tokio::spawn(async move {
-            Catalog::open(catalog::http_client()?, tokens?).await
+            Catalog::open_with_refresher(catalog::http_client()?, tokens?, refresher).await
         }));
     }
 
@@ -1181,6 +1247,7 @@ impl Actor {
                 let store = catalog.store.clone();
                 let catalog = Arc::new(catalog);
                 self.catalog = Some(catalog.clone());
+                self.flush_play_activity();
                 abort(&mut self.library_prefetch);
                 self.library_prefetch = Some(tokio::spawn(async move {
                     for query in [
@@ -1552,6 +1619,23 @@ impl Actor {
         }
     }
 
+    fn flush_play_activity(&mut self) {
+        if self.play_activity_flush.is_some() || self.play_activity_queue.is_empty() {
+            return;
+        }
+        let Some(catalog) = self.catalog.clone() else {
+            return;
+        };
+        let batch = self.play_activity_queue.take_batch(8);
+        if batch.is_empty() {
+            return;
+        }
+        self.play_activity_flush = Some(tokio::spawn(async move {
+            let result = catalog.submit_play_activity(&batch).await;
+            (batch, result)
+        }));
+    }
+
     fn report(&self, connection: Connection) {
         self.events.send(Event::Connection(connection));
     }
@@ -1580,6 +1664,9 @@ impl Actor {
 
     async fn disconnect(&mut self) {
         abort(&mut self.favorite_index);
+        abort(&mut self.suggest_less_index);
+        abort(&mut self.play_activity_flush);
+        self.play_activity_queue.clear();
         abort(&mut self.library_index);
         {
             abort(&mut self.wave);
@@ -1599,6 +1686,9 @@ impl Actor {
         self.fade = None;
         abort(&mut self.stores);
         for task in self.favorites.drain(..) {
+            task.abort();
+        }
+        for task in self.suggest_less.drain(..) {
             task.abort();
         }
         for task in self.library_adds.drain(..) {

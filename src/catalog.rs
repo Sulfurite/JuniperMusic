@@ -8,6 +8,7 @@ use std::{
     time::{Duration, Instant},
 };
 
+mod activity;
 mod api;
 mod artwork;
 mod favorites;
@@ -15,14 +16,20 @@ mod library;
 mod lyrics;
 mod pages;
 mod playlists;
+mod ratings;
 mod recovery;
 mod search;
 mod snapshot;
 mod stations;
 
-pub use api::{http_client, limited_body};
+pub use activity::{
+    PlayActivityContext, PlayActivityQueue, PlayActivityRecord, PlayActivityTracker, PlayEndReason,
+    PlayModeSnapshot,
+};
+pub use api::{TokenRefresher, http_client, limited_body};
 pub(crate) use api::public_music_url;
 pub use artwork::{artwork_identity, artwork_url, private_artwork};
+pub use ratings::{suggest_less_key, supports_suggest_less};
 use self::{api::*, artwork::*, library::*, snapshot::*};
 #[cfg(test)]
 use self::{search::*, stations::*};
@@ -742,8 +749,12 @@ pub const MORE_BY: &str = "Ещё от ";
 
 pub struct Catalog {
     client: Client,
-    developer: HeaderValue,
-    user: HeaderValue,
+    auth: std::sync::RwLock<AuthHeaders>,
+    token_refresh: tokio::sync::Mutex<()>,
+    token_refresher: Option<TokenRefresher>,
+    rate_limit_until: Mutex<Option<Instant>>,
+    get_cache: Mutex<GetCache>,
+    retry_base: Duration,
     pub store: String,
     language: Option<String>,
     languages: Vec<String>,
@@ -751,6 +762,9 @@ pub struct Catalog {
     playlist_load: tokio::sync::Mutex<()>,
     // Keep an append or another edit from racing a read/modify/write of a playlist.
     playlist_write: tokio::sync::Mutex<()>,
+    library_songs_load: tokio::sync::Mutex<()>,
+    library_generation: std::sync::atomic::AtomicU64,
+    playlist_generation: std::sync::atomic::AtomicU64,
     library_cache: std::path::PathBuf,
     cache_folder: Option<std::path::PathBuf>,
     favorites: Mutex<Option<(Instant, String, Arc<Favorites>)>>,

@@ -862,8 +862,12 @@ pub(super) fn CollectionMenu(item: Collection) -> Element {
     let search = item.name.clone();
     let target = FavoriteTarget::Collection(Box::new(item.clone()));
     let favorite = target.key().is_some().then(|| player.favorite_control(&target));
+    let suggest_less = crate::catalog::supports_suggest_less(&target)
+        .then(|| player.suggest_less_control(&target));
     let library = target.library_key().is_some().then(|| player.library_control(&target));
     let removing_playlist = playlist && library.is_some_and(|control| control.active);
+    let fav_target = target.clone();
+    let sl_target = target.clone();
     let library_action = library.map(|control| {
         let target = target.clone();
         rsx! {
@@ -892,13 +896,23 @@ pub(super) fn CollectionMenu(item: Collection) -> Element {
             if !current_playlist || editable { hr {} }
             CollectionPlaybackMenu { item }
         }
-        if favorite.is_some() || (library.is_some() && !removing_playlist) {
+        if favorite.is_some() || suggest_less.is_some() || (library.is_some() && !removing_playlist) {
             hr {}
             if !removing_playlist { {library_action.clone()} }
             if let Some(favorite) = favorite {
                 button { disabled: !favorite.enabled, title: favorite.tooltip,
-                    onclick: move |_| ui.update(|p| p.toggle_favorite(target.clone())),
+                    onclick: move |_| ui.update(|p| p.toggle_favorite(fav_target.clone())),
                     "{favorite.label}"
+                }
+            }
+            if let Some(suggest_less) = suggest_less {
+                button {
+                    class: "suggest-less-item",
+                    "data-active": suggest_less.active.to_string(),
+                    disabled: !suggest_less.enabled,
+                    title: suggest_less.tooltip,
+                    onclick: move |_| ui.update(|p| p.toggle_suggest_less(sl_target.clone())),
+                    "{suggest_less.label}"
                 }
             }
         }
@@ -1636,6 +1650,7 @@ pub(super) fn TrackMenu(
     let available = playable && player.playable();
     let song_target = FavoriteTarget::Song(track.clone());
     let favorite = player.favorite_control(&song_target);
+    let suggest_less = player.suggest_less_control(&song_target);
     let in_library = player.library_control(&song_target);
     let play = queue_index.map_or(TrackAction::Play, TrackAction::Jump);
     let mut options = vec![
@@ -1645,6 +1660,7 @@ pub(super) fn TrackMenu(
         (TrackAction::Playlist, t("Добавить в плейлист"), in_catalog && catalog && !player.playlists.moving()),
         (TrackAction::Library, in_library.label, in_library.enabled),
         (TrackAction::Favorite, favorite.label, favorite.enabled),
+        (TrackAction::SuggestLess, suggest_less.label, suggest_less.enabled),
     ];
     if catalog {
         if !track.artist.trim().is_empty() {
@@ -1666,8 +1682,10 @@ pub(super) fn TrackMenu(
                     div { key: "{label}", class: "menu-row",
                         if matches!(action, TrackAction::Playlist | TrackAction::Remove(_)) { hr {} }
                         button { disabled: !enabled,
+                            "data-active": matches!(action, TrackAction::SuggestLess).then(|| suggest_less.active.to_string()),
                             title: match action {
                                 TrackAction::Favorite => Some(favorite.tooltip),
+                                TrackAction::SuggestLess => Some(suggest_less.tooltip),
                                 TrackAction::Library => Some(in_library.tooltip),
                                 _ => None,
                             },

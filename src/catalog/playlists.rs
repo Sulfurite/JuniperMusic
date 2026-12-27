@@ -366,7 +366,12 @@ impl Catalog {
         playlist: Option<&str>,
         request: reqwest::RequestBuilder,
     ) -> Result<Response, ApiError> {
+        self.check_rate_limit().await?;
         let result = match request.send().await {
+            Ok(response) if response.status() == StatusCode::TOO_MANY_REQUESTS => {
+                self.record_rate_limit(response.headers());
+                Err(ApiError::RateLimited)
+            }
             Ok(response) if response.status().is_server_error() => {
                 Err(ApiError::PlaylistUnconfirmed)
             }
@@ -379,8 +384,14 @@ impl Catalog {
                 Err(ApiError::PlaylistChanged)
             }
             Ok(response) => checked_response(response),
-            Err(error) if error.is_connect() => Err(ApiError::Network),
-            Err(_) => Err(ApiError::PlaylistUnconfirmed),
+            Err(error) if error.is_connect() => {
+                crate::journal::warn("playlists", format!("write failed: {}", format_error_chain(&error)));
+                Err(ApiError::Network)
+            }
+            Err(error) => {
+                crate::journal::warn("playlists", format!("write unconfirmed: {}", format_error_chain(&error)));
+                Err(ApiError::PlaylistUnconfirmed)
+            }
         };
         if matches!(
             result,
@@ -604,6 +615,10 @@ mod tests {
     }
 
     fn test_catalog(dir: &std::path::Path) -> Arc<Catalog> {
+        let tokens = Tokens {
+            developer_token: "test".into(),
+            media_user_token: "test".into(),
+        };
         Arc::new(Catalog {
             // A closed local proxy keeps a cache miss entirely offline.
             client: Client::builder()
@@ -611,14 +626,21 @@ mod tests {
                 .timeout(Duration::from_secs(2))
                 .build()
                 .unwrap(),
-            developer: HeaderValue::from_static("test"),
-            user: HeaderValue::from_static("test"),
+            auth: std::sync::RwLock::new(AuthHeaders::from_tokens(&tokens, 1).unwrap()),
+            token_refresh: tokio::sync::Mutex::default(),
+            token_refresher: None,
+            rate_limit_until: Mutex::default(),
+            get_cache: Mutex::default(),
+            retry_base: Duration::from_millis(1),
             store: "us".into(),
             language: None,
             languages: vec![],
             pages: Mutex::default(),
             playlist_load: tokio::sync::Mutex::default(),
             playlist_write: tokio::sync::Mutex::default(),
+            library_songs_load: tokio::sync::Mutex::default(),
+            library_generation: std::sync::atomic::AtomicU64::new(1),
+            playlist_generation: std::sync::atomic::AtomicU64::new(1),
             library_cache: dir.join("old-songs.json"),
             cache_folder: Some(dir.into()),
             favorites: Mutex::default(),
