@@ -30,7 +30,7 @@ pub(in crate::desktop) fn toggle_overlay_lock(player: &mut Player) {
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum HotkeySource {
     InApp,
-    #[cfg(all(windows, not(test)))]
+    #[cfg(windows)]
     Global,
 }
 
@@ -40,7 +40,7 @@ struct HotkeyDebounce {
 }
 
 impl HotkeyDebounce {
-    const WINDOW: Duration = Duration::from_millis(250);
+    const WINDOW: Duration = Duration::from_millis(80);
 
     fn accept(&mut self, action: hotkeys::Action, source: HotkeySource, now: Instant) -> bool {
         if let Some((last_action, last_source, at)) = self.last
@@ -100,14 +100,18 @@ mod platform {
             .and_then(|result| result.as_ref().ok())
             .map(std::sync::Arc::as_ref);
         let is_playing = player.state.status == Playback::Playing;
-        let snapshot = project(
-            lyrics,
-            player.position(),
-            player.lyrics_offset_ms(),
-            player.duration(),
-            &settings,
-            is_playing,
-        );
+        let snapshot = if settings.enabled {
+            project(
+                lyrics,
+                player.position(),
+                player.lyrics_offset_ms(),
+                player.duration(),
+                &settings,
+                is_playing,
+            )
+        } else {
+            Default::default()
+        };
         let placeholder = player
             .settings
             .queue
@@ -130,6 +134,7 @@ mod platform {
             player.settings.accent
         };
         RenderFrame {
+            animate: settings.enabled && super::super::motion_allowed(&player.settings),
             snapshot,
             settings,
             accent,
@@ -137,114 +142,159 @@ mod platform {
         }
     }
 
-    fn resolved_hotkeys(player: &Player) -> (Option<Win32Hotkey>, Option<Win32Hotkey>) {
+    fn resolved_hotkeys(player: &Player) -> [Option<Win32Hotkey>; 3] {
         // Suspend global hotkeys while Settings is capturing a new shortcut so rebinding works cleanly.
         if player.hotkey_capture.is_some() {
-            return (None, None);
+            return [None; 3];
         }
-        let toggle = hotkeys::binding(&player.settings, hotkeys::Action::LyricsOverlay)
-            .and_then(|hk| hotkey_to_win32(&hk));
-        let lock = hotkeys::binding(&player.settings, hotkeys::Action::LyricsOverlayLock)
-            .and_then(|hk| hotkey_to_win32(&hk));
-        (toggle, lock)
+        [hotkeys::Action::LyricsOverlay, hotkeys::Action::LyricsOverlayLock, hotkeys::Action::QuickSearch]
+            .map(|action| hotkeys::binding(&player.settings, action).and_then(|hk| hotkey_to_win32(&hk)))
+    }
+
+    pub(super) fn toggle_search() {
+        if let Ok(slot) = ACTIVE_HOST.lock() && let Some(host) = slot.as_ref() {
+            host.send(OverlayCommand::ToggleSearch);
+        }
+    }
+
+    fn search(ui: Ui, host: Arc<OverlayHost>, id: u64, term: String, library: bool) {
+        use crate::{catalog::{ApiError, ViewQuery}, engine::Command, i18n::t};
+        if term.is_empty() {
+            ui.player.peek().send(Command::QuickSearch(None));
+            return;
+        }
+        let (reply, result) = tokio::sync::oneshot::channel();
+        ui.player.peek().send(Command::QuickSearch(Some((ViewQuery::Search(term, library), reply))));
+        spawn(async move {
+            let rows = match result.await {
+                Ok(Ok(page)) => Ok(super::win32::quick_search::songs(&page)),
+                Ok(Err(ApiError::NoSession | ApiError::Authorization)) => Err(t("Подключите Apple Music в настройках.")),
+                _ => Err(t("Поиск недоступен")),
+            };
+            host.send(OverlayCommand::Results(id, rows));
+        });
     }
 
     pub(super) fn use_lyrics_overlay(ui: Ui) {
-        use_future(move || async move {
-            let (event_tx, mut event_rx) = unbounded_channel::<OverlayEvent>();
-            let Some(host) = OverlayHost::start(event_tx) else {
-                crate::journal::warn("lyrics-overlay", "failed to start Win32 lyrics overlay window");
-                return;
-            };
-            let host = Arc::new(host);
-            if let Ok(mut slot) = ACTIVE_HOST.lock() {
-                if let Some(previous) = slot.replace(host.clone()) {
-                    previous.shutdown();
-                }
-            }
-
-            let mut last_frame: Option<RenderFrame> = None;
-            let mut last_hotkeys: Option<(Option<Win32Hotkey>, Option<Win32Hotkey>)> = None;
-            let mut last_click_through: Option<bool> = None;
-            let mut hidden = true;
-
-            loop {
-                let (frame, hk_pair) = {
-                    let player = ui.player.peek();
-                    (snapshot_frame(&player), resolved_hotkeys(&player))
-                };
-
-                if last_hotkeys != Some(hk_pair) {
-                    host.send(OverlayCommand::SetHotkeys {
-                        toggle: hk_pair.0,
-                        lock: hk_pair.1,
-                    });
-                    last_hotkeys = Some(hk_pair);
-                }
-
-                let enabled = frame.settings.enabled;
-                if let Some(prev_lock) = last_click_through {
-                    if enabled && prev_lock != frame.settings.click_through {
-                        host.send(OverlayCommand::FlashLock(frame.settings.click_through));
-                    }
-                }
-                last_click_through = Some(frame.settings.click_through);
-
-                let period = if !enabled {
-                    if !hidden {
-                        host.send(OverlayCommand::Hide);
-                        hidden = true;
-                        last_frame = None;
-                    }
-                    Duration::from_millis(160)
-                } else {
-                    hidden = false;
-                    let changed = last_frame
-                        .as_ref()
-                        .is_none_or(|prev| !prev.same_visual(&frame));
-                    if changed {
-                        host.send(OverlayCommand::Render(frame.clone()));
-                        last_frame = Some(frame.clone());
-                    }
-                    if frame.snapshot.is_playing {
-                        if frame
-                            .snapshot
-                            .primary
-                            .as_ref()
-                            .is_some_and(|line| line.word_timed || line.instrumental)
-                        {
-                            Duration::from_millis(33)
-                        } else {
-                            Duration::from_millis(66)
-                        }
-                    } else {
-                        Duration::from_millis(140)
-                    }
-                };
-
-                tokio::select! {
-                    maybe_event = event_rx.recv() => {
-                        let Some(event) = maybe_event else { break };
-                        match event {
-                            OverlayEvent::Moved(pos) => {
-                                ui.settings(|s| s.lyrics_overlay.position = Some(pos));
-                            }
-                            OverlayEvent::ToggleOverlay => {
-                                if accept_global_hotkey(hotkeys::Action::LyricsOverlay) {
-                                    ui.update(Player::toggle_overlay);
-                                }
-                            }
-                            OverlayEvent::ToggleLock => {
-                                if accept_global_hotkey(hotkeys::Action::LyricsOverlayLock) {
-                                    ui.update(Player::toggle_overlay_lock);
-                                }
-                            }
-                        }
-                    }
-                    _ = tokio::time::sleep(period) => {}
-                }
-            }
+        // Wake immediately on local toggles and shortcut rebinding, even while
+        // paused or hidden. Windows global key messages already wake event_rx.
+        let wake = use_hook(|| Arc::new(tokio::sync::Notify::new()));
+        let notify = wake.clone();
+        use_effect(move || {
+            let _ = ui.structure.read();
+            notify.notify_one();
         });
+        use_future(move || run_overlay(ui, wake.clone()));
+    }
+
+    async fn run_overlay(ui: Ui, wake: Arc<tokio::sync::Notify>) {
+        let (event_tx, mut event_rx) = unbounded_channel::<OverlayEvent>();
+        let Some(host) = OverlayHost::start(event_tx) else {
+            crate::journal::warn("lyrics-overlay", "failed to start Win32 lyrics overlay window");
+            return;
+        };
+        let host = Arc::new(host);
+        if let Ok(mut slot) = ACTIVE_HOST.lock() {
+            if let Some(previous) = slot.replace(host.clone()) {
+                previous.shutdown();
+            }
+        }
+
+        let mut last_frame: Option<RenderFrame> = None;
+        let mut last_hotkeys = None;
+        let mut last_click_through: Option<bool> = None;
+        let mut hidden = true;
+
+        loop {
+            let (frame, hk_pair) = {
+                let player = ui.player.peek();
+                (snapshot_frame(&player), resolved_hotkeys(&player))
+            };
+
+            if last_hotkeys != Some(hk_pair) {
+                host.send(OverlayCommand::SetHotkeys(hk_pair));
+                last_hotkeys = Some(hk_pair);
+            }
+
+            let enabled = frame.settings.enabled;
+            if let Some(prev_lock) = last_click_through {
+                if enabled && prev_lock != frame.settings.click_through {
+                    host.send(OverlayCommand::FlashLock(frame.settings.click_through));
+                }
+            }
+            last_click_through = Some(frame.settings.click_through);
+
+            let period = if !enabled {
+                if !hidden {
+                    host.send(OverlayCommand::Hide);
+                    hidden = true;
+                    last_frame = None;
+                }
+                Duration::from_millis(160)
+            } else {
+                hidden = false;
+                let changed = last_frame
+                    .as_ref()
+                    .is_none_or(|prev| !prev.same_visual(&frame));
+                if changed {
+                    host.send(OverlayCommand::Render(frame.clone()));
+                    last_frame = Some(frame.clone());
+                }
+                if frame.snapshot.is_playing {
+                    if frame
+                        .snapshot
+                        .primary
+                        .as_ref()
+                        .is_some_and(|line| line.word_timed || line.instrumental)
+                    {
+                        Duration::from_millis(33)
+                    } else {
+                        Duration::from_millis(66)
+                    }
+                } else {
+                    Duration::from_millis(140)
+                }
+            };
+
+            tokio::select! {
+                maybe_event = event_rx.recv() => {
+                    let Some(event) = maybe_event else { break };
+                    match event {
+                        OverlayEvent::Moved(pos) => {
+                            ui.settings(|s| s.lyrics_overlay.position = Some(pos));
+                            // Acknowledge even a drag that ends at the original position.
+                            last_frame = None;
+                        }
+                        OverlayEvent::ShortcutBusy => {
+                            ui.update(|p| p.notice(crate::i18n::t("Не удалось зарегистрировать глобальное сочетание. Измените его в настройках.")));
+                        }
+                        OverlayEvent::Query(id, term, library) => search(ui, host.clone(), id, term, library),
+                        OverlayEvent::Play(track, next) => {
+                            use crate::desktop::player::TrackAction;
+                            if ui.player.peek().has_catalog() {
+                                if next {
+                                    ui.update(|p| p.track_action(&track, TrackAction::Next));
+                                } else {
+                                    ui.transport(|p| p.track_action(&track, TrackAction::Play));
+                                }
+                            }
+                        }
+                        OverlayEvent::ToggleOverlay => {
+                            if accept_global_hotkey(hotkeys::Action::LyricsOverlay) {
+                                ui.update(Player::toggle_overlay);
+                            }
+                        }
+                        OverlayEvent::ToggleLock => {
+                            if accept_global_hotkey(hotkeys::Action::LyricsOverlayLock) {
+                                ui.update(Player::toggle_overlay_lock);
+                            }
+                        }
+                    }
+                }
+                _ = wake.notified() => {}
+                _ = tokio::time::sleep(period) => {}
+            }
+        }
     }
 
     pub(super) fn shutdown() {
@@ -262,10 +312,15 @@ mod platform {
 
     pub(super) fn use_lyrics_overlay(_ui: Ui) {}
     pub(super) fn shutdown() {}
+    pub(super) fn toggle_search() {}
 }
 
 pub(super) fn use_lyrics_overlay(ui: super::Ui) {
     platform::use_lyrics_overlay(ui);
+}
+
+pub(super) fn toggle_search() {
+    platform::toggle_search();
 }
 
 pub(super) fn shutdown() {
@@ -298,6 +353,18 @@ pub(super) fn total_offset_ms(player: &Player) -> i64 {
 mod tests {
     use super::*;
     use crate::model::{Settings, Track};
+
+    #[test]
+    #[cfg(windows)]
+    fn hotkeys_ignore_duplicate_delivery_but_allow_quick_second_presses() {
+        let mut keys = HotkeyDebounce::default();
+        let now = Instant::now();
+        let action = hotkeys::Action::LyricsOverlay;
+        assert!(keys.accept(action, HotkeySource::Global, now));
+        assert!(!keys.accept(action, HotkeySource::InApp, now + Duration::from_millis(15)));
+        assert!(keys.accept(action, HotkeySource::InApp, now + Duration::from_millis(100)));
+        assert!(keys.accept(action, HotkeySource::InApp, now + Duration::from_millis(125)));
+    }
 
     #[test]
     fn total_offset_combines_global_and_per_track_offset() {

@@ -95,6 +95,8 @@ pub enum Command {
     Page(u64, Option<ViewQuery>, bool),
     /// The search window's query; a newer one replaces it, `None` cancels it.
     Search(u64, Option<ViewQuery>),
+    // A separate job so a desktop query never cancels the in-app song picker.
+    QuickSearch(Option<(ViewQuery, tokio::sync::oneshot::Sender<Result<Arc<Page>, ApiError>>)>),
     CollectionTracks(u64, Box<crate::catalog::Collection>),
     Wave(u64, crate::model::WaveMode, Track, Vec<String>),
     StationTracks(u64, Box<crate::radio::Station>),
@@ -262,6 +264,7 @@ struct Actor {
     state: State,
     events: Events,
     search_page: Option<JoinHandle<()>>,
+    quick_search: Option<JoinHandle<()>>,
     page_jobs: VecDeque<JoinHandle<()>>,
     collection_tracks: Option<JoinHandle<()>>,
     wave: Option<JoinHandle<()>>,
@@ -324,6 +327,7 @@ impl Actor {
             state: State::default(),
             events,
             search_page: None,
+            quick_search: None,
             page_jobs: VecDeque::new(),
             collection_tracks: None,
             wave: None,
@@ -430,6 +434,7 @@ impl Actor {
             | Command::CoverTone(_) => self.lyrics_command(command),
             Command::Page(..)
             | Command::Search(..)
+            | Command::QuickSearch(..)
             | Command::CollectionTracks(..)
             | Command::CheckUpdate
             | Command::InstallUpdate(_)
@@ -793,6 +798,18 @@ impl Actor {
                     }
                     self.page_jobs.push_back(job);
                 }
+            }
+            Command::QuickSearch(request) => {
+                abort(&mut self.quick_search);
+                let Some((query, reply)) = request else { return };
+                let Some(catalog) = self.catalog.clone() else {
+                    let _ = reply.send(Err(ApiError::NoSession));
+                    return;
+                };
+                self.quick_search = Some(tokio::spawn(async move {
+                    tokio::time::sleep(Duration::from_millis(180)).await;
+                    let _ = reply.send(catalog.page(query).await);
+                }));
             }
             Command::Search(id, query) => {
                 abort(&mut self.search_page);
@@ -1552,6 +1569,7 @@ impl Actor {
     fn cancel_page_loads(&mut self) {
         abort(&mut self.collection_tracks);
         abort(&mut self.search_page);
+        abort(&mut self.quick_search);
         for job in self.page_jobs.drain(..) {
             job.abort();
         }
@@ -1638,6 +1656,24 @@ fn expected_codec(id: &str, quality: Quality, codec: &str) -> bool {
 
 #[cfg(test)]
 mod tests {
+    #[tokio::test]
+    async fn quick_search_cancels_only_its_own_request_and_reports_missing_session() {
+        let (tx, _rx) = std_mpsc::channel();
+        let mut actor = Actor::new(Events { tx, wake: Arc::new(|| {}) });
+        actor.search_page = Some(tokio::spawn(std::future::pending()));
+        actor.quick_search = Some(tokio::spawn(std::future::pending()));
+        let popup = actor.quick_search.as_ref().unwrap().abort_handle();
+        actor.catalog_command(Command::QuickSearch(None));
+        tokio::task::yield_now().await;
+        assert!(popup.is_finished());
+        assert!(!actor.search_page.as_ref().unwrap().is_finished());
+
+        let (reply, result) = tokio::sync::oneshot::channel();
+        actor.catalog_command(Command::QuickSearch(Some((ViewQuery::Search("demo".into(), false), reply))));
+        assert!(matches!(result.await, Ok(Err(ApiError::NoSession))));
+        assert!(!actor.search_page.take().unwrap().is_finished());
+    }
+
     #[test]
     fn rapid_switch_keeps_the_last_play_when_an_old_request_times_out() {
         let (tx, rx) = std_mpsc::channel();

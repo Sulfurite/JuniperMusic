@@ -99,8 +99,7 @@ pub(super) fn Placeholder(text: &'static str, shown: bool) -> Element {
     }
 }
 
-#[component]
-pub(super) fn Glyph(name: &'static str) -> Element {
+fn glyph_paths(name: &str) -> (&'static str, &'static str) {
     let path = match name {
         "back" => "m14.5 5-7 7 7 7",
         "forward" => "m9.5 5 7 7-7 7",
@@ -124,9 +123,16 @@ pub(super) fn Glyph(name: &'static str) -> Element {
         "history" => "M3 10a9 9 0 1 1 1.4 7M3 5v5h5m4-3v5l3 2",
         "settings" => "M4 6h16M4 12h16M4 18h16M9 4v4m6 2v4m-5 2v4",
         "volume" => "M4 9h4l5-4v14l-5-4H4zm12 0a4 4 0 0 1 0 6m2.5-8a7 7 0 0 1 0 10",
+        // Three phase-shifted waves, drawn at 18 px on the card.
+        "lossless" => "M2 12C3 5.5 5.4 5.5 6.7 12S10.2 18.5 11.4 12M6.7 12C8 5.5 10.1 5.5 11.4 12S14.9 18.5 16.1 12M11.4 12C12.7 5.5 14.8 5.5 16.1 12S20 18.5 21.5 12",
+        "audio-wave" => "M3 10v4m4.5-8v12M12 3v18m4.5-13v8M21 10v4",
         "mute" => "M4 9h4l5-4v14l-5-4H4zm12 1 5 5m0-5-5 5",
         "lyrics" => "M4 5h16v11h-8l-5 4v-4H4zm4 5h8m-8 3h5",
-        "lyrics-overlay" => "M3 6h18v12H3zM7 11h10M9 14.5h6",
+        "lyrics-overlay" => "M4 4.5h16a1 1 0 0 1 1 1v10a1 1 0 0 1-1 1H4a1 1 0 0 1-1-1v-10a1 1 0 0 1 1-1ZM12 17v3m-4 0h8M6.5 13h4m3 0h4",
+        "queue-panel" => "M4 4h16v16H4zM11 4v16m3-12h3m-3 4h3m-3 4h3",
+        "playlist-add" => "M3 6h13M3 11h9M3 16h6m8-5v10m-5-5h10",
+        "collapse" => "M4 9h5V4m6 0v5h5M4 15h5v5m6 0v-5h5",
+        "restore-player" => "M4 12v8h16V4h-8M4 4l9 9m-7 0h7V6",
         "queue" => "M9 6h11M9 12h11M9 18h11M4 6h.2M4 12h.2M4 18h.2",
         "mini" => "M4 5h16v14H4zm9 8h5v4h-5z",
         "expand" => "M9 4H4v5m11-5h5v5M4 15v5h5m11-5v5h-5",
@@ -143,9 +149,10 @@ pub(super) fn Glyph(name: &'static str) -> Element {
         "info" => "M12 11v5M21 12a9 9 0 1 1-18 0 9 9 0 0 1 18 0Z",
         // The "i" alone, for a round button that is its own circle.
         "about" => "M10.5 10.5H12v7m-2 0h4",
-        // Bars of a chart: listening statistics (scrobbles).
+        // A broadcast note for Last.fm, a bar chart for local listening stats.
+        "scrobble" => "M10 17V5l4-1M10 17a3.5 3 0 1 1-7 0 3.5 3 0 1 1 7 0ZM14 9a5 5 0 0 1 0 7M17 6a9 9 0 0 1 0 13",
         "stats" => "M5 20V11m7 9V4m7 16v-6M3 20h18",
-        "duplicates" => "M9 9h10v10H9zM5 15H4V4h11v1",
+        "duplicates" => "M8 8h12v13H8zM5 16H3V3h12v2M12 13h4m-4 3h4",
         "radio" => "M7.8 7.8a6 6 0 0 0 0 8.4m8.4-8.4a6 6 0 0 1 0 8.4M5 5a10 10 0 0 0 0 14m14-14a10 10 0 0 1 0 14M13.5 12a1.5 1.5 0 1 1-3 0 1.5 1.5 0 0 1 3 0Z",
         _ => "",
     };
@@ -164,10 +171,30 @@ pub(super) fn Glyph(name: &'static str) -> Element {
         "favorite-cover" => "M11 3a1.05 1.05 0 0 1 2 0l1.77 5.6h5.88a1.05 1.05 0 0 1 .61 1.9l-4.77 3.44 1.84 5.6a1.05 1.05 0 0 1-1.61 1.17L12 17.22l-4.72 3.49a1.05 1.05 0 0 1-1.61-1.17l1.84-5.6-4.77-3.44a1.05 1.05 0 0 1 .61-1.9h5.88z",
         _ => "",
     };
+    (path, filled)
+}
+
+#[test]
+fn distinct_player_actions_have_distinct_glyphs() {
+    let mut paths = std::collections::HashSet::new();
+    for name in [
+        "lyrics", "lyrics-overlay", "queue", "queue-panel", "playlist", "playlist-add",
+        "duplicates", "mini", "restore-player", "expand", "collapse", "window-restore",
+        "sidebar", "settings", "lossless", "audio-wave", "stats", "scrobble", "more", "radio",
+    ] {
+        let glyph = glyph_paths(name);
+        assert_ne!(glyph, ("", ""), "empty icon: {name}");
+        assert!(paths.insert(glyph), "duplicate icon: {name}");
+    }
+}
+
+#[component]
+pub(super) fn Glyph(name: &'static str) -> Element {
+    let (path, filled) = glyph_paths(name);
     rsx! {
         svg { class: "glyph", view_box: "0 0 24 24", "aria-hidden": "true",
             if !path.is_empty() {
-                path { d: path, fill: "none", stroke: "currentColor", stroke_width: "1.65", stroke_linecap: "round", stroke_linejoin: "round" }
+                path { d: path, fill: "none", stroke: "currentColor", stroke_width: if name == "lossless" { "1.35" } else { "1.65" }, stroke_linecap: "round", stroke_linejoin: "round" }
             }
             if !filled.is_empty() { path { d: filled, fill: "currentColor" } }
         }
@@ -531,6 +558,8 @@ pub(super) fn NativePopover(
     use_context_provider(|| InPopover(Signal::new(None)));
     let [width, height] = shell::use_window().viewport();
     let (x, y, _) = origin();
+    // A title-row quality icon is higher than the bottom of the card.
+    let y = if body == "signal-path-body" { y.max(66.0) } else { y };
     let panel_width = if body == "volume-body" { 228.0 } else { 320.0 };
     let right = (width - x).clamp(8.0, (width - panel_width - 8.0).max(8.0));
     let (vertical, room) = if y > height * 0.6 {
@@ -955,6 +984,8 @@ pub(super) fn Transport() -> Element {
     } else {
         t("Свернуть меню")
     };
+    let mini_icon = if mini { "restore-player" } else { "mini" };
+    let expansion_icon = if player.mini_expanded { "collapse" } else { "expand" };
     let mini_label = if mini {
         t("Восстановить плеер")
     } else {
@@ -977,9 +1008,27 @@ pub(super) fn Transport() -> Element {
             div { class: "transport-start",
                 if !mini {
                     div { class: "title-nav",
-                        IconButton {
-                            icon: "sidebar", label: sidebar_label,
-                            action: move |_| ui.settings(|s| s.collapsed = !s.collapsed)
+                        button {
+                            class: "icon-button sidebar-toggle", title: sidebar_label, "aria-label": sidebar_label,
+                            onmousedown: stop_window_drag,
+                            onclick: move |_| ui.settings(|s| s.collapsed = !s.collapsed),
+                            onkeydown: move |event| {
+                                let key = event.key();
+                                if !event.modifiers().is_empty() || !matches!(key, Key::ArrowLeft | Key::ArrowRight) { return; }
+                                event.prevent_default();
+                                event.stop_propagation();
+                                ui.settings(|s| {
+                                    if key == Key::ArrowRight {
+                                        if s.collapsed { s.collapsed = false; }
+                                        else { s.sidebar_width = (s.sidebar_width + 16.0).min(340.0); }
+                                    } else if s.sidebar_width <= 160.0 {
+                                        s.collapsed = true;
+                                    } else if !s.collapsed {
+                                        s.sidebar_width = (s.sidebar_width - 16.0).max(160.0);
+                                    }
+                                });
+                            },
+                            Glyph { name: "sidebar" }
                         }
                         div { class: "history-buttons",
                             IconButton { icon: "back", label: t("Назад"), disabled: !player.can_go_back(), action: move |_| ui.update(Player::go_back) }
@@ -993,19 +1042,18 @@ pub(super) fn Transport() -> Element {
             if !mini && super::themes::edge_progress(player.settings.palette) { NowProgress {} }
             div { class: "title-end",
               div { class: "player-tools",
-                if !mini { super::signal_path_ui::QualityBadge {} }
                 Volume {}
                 if !mini {
                     IconButton { icon: "lyrics", label: t("Текст песни"), active: player.lyrics_open, action: move |_| ui.update(Player::toggle_lyrics) }
                     IconButton { icon: "lyrics-overlay", label: t("Текст поверх окон"), active: player.settings.lyrics_overlay.enabled, action: move |_| ui.update(Player::toggle_overlay) }
-                    IconButton { icon: "queue", label: t("Очередь"), active: player.queue_panel_open, action: move |_| ui.update(Player::toggle_queue_panel) }
+                    IconButton { icon: "queue-panel", label: t("Очередь"), active: player.queue_panel_open, action: move |_| ui.update(Player::toggle_queue_panel) }
                 }
                 IconButton {
-                    icon: "mini", label: mini_label,
+                    icon: mini_icon, label: mini_label,
                     action: move |_| shell::later(mini_window.clone(), move |window| toggle_mini(ui, window))
                 }
                 if mini && player.settings.extensions.wave_mini {
-                    IconButton { icon: "expand", active: player.mini_expanded,
+                    IconButton { icon: expansion_icon, active: player.mini_expanded,
                         label: expansion_label,
                         action: move |_| shell::later(expansion_window.clone(), move |window| {
                             let expanded = !ui.player.peek().mini_expanded;
@@ -1390,9 +1438,7 @@ fn NowPlaying() -> Element {
         .filter(|_| catalog && !artist.trim().is_empty());
     let album_window = window.clone();
     let actions = track.clone().filter(|_| !mini);
-    // One card in every palette: the artwork flush left, the favourite and the menu in
-    // equal columns either side of the centred text, the progress along the bottom edge
-    // and the release-date pill hanging below.
+    let has_actions = actions.is_some();
     rsx! {
         div { class: "now",
             Cover { art, pixels: 128, class: "now-art" }
@@ -1400,13 +1446,25 @@ fn NowPlaying() -> Element {
                 FavoriteButton { class: "now-favorite", target: FavoriteTarget::Song(track) }
             }
             div { class: "now-meta",
-                div { class: "now-heading",
+                div { class: "now-heading", class: if has_actions { "has-actions" },
                     if title_action {
                         button { class: "now-title", title: "{title}", onmousedown: stop_window_drag, onclick: move |_| {
                             if mini { shell::later(album_window.clone(), move |window| toggle_mini(ui, window)); }
                             ui.update(Player::open_current_album);
                         }, "{title}" }
                     } else { strong { class: "now-title", "{title}" } }
+                    if let Some(track) = actions {
+                        ContextMenu { label: t("Действия с треком"), class: "now-menu",
+                            if let Some(quality) = quality { div { class: "menu-note", "{quality}" } }
+                            TrackMenu { track }
+                            if player.markers_enabled() && player.duration() > 0 {
+                                Submenu { label: "Loopy Loop",
+                                    sections::Editor { generation: player.generation, at: player.position() }
+                                }
+                            }
+                            SleepMenu {}
+                        }
+                    }
                     ReleaseDate { placement: Placement::SongName }
                 }
                 div { class: "now-subtitle",
@@ -1427,17 +1485,8 @@ fn NowPlaying() -> Element {
                     ReleaseDate { placement: Placement::Artist }
                 }
             }
-            if let Some(track) = actions {
-                ContextMenu { label: t("Действия с треком"), class: "now-menu",
-                    if let Some(quality) = quality { div { class: "menu-note", "{quality}" } }
-                    TrackMenu { track }
-                    if player.markers_enabled() && player.duration() > 0 {
-                        Submenu { label: "Loopy Loop",
-                            sections::Editor { generation: player.generation, at: player.position() }
-                        }
-                    }
-                    SleepMenu {}
-                }
+            if !mini && track.is_some() {
+                super::signal_path_ui::QualityBadge {}
             }
             if !edge_progress { NowProgress {} }
             ReleaseDate { placement: Placement::Pill }
@@ -1689,6 +1738,11 @@ fn run_shortcut(ui: Ui, key: Key, modifiers: Modifiers) -> bool {
         capture_hotkey(ui, action, &key, modifiers);
         return true;
     }
+    if key == Key::Escape && ui.rail.peek().is_some() {
+        let mut rail = ui.rail;
+        rail.set(None);
+        return true;
+    }
     if key == Key::Escape && ui.menu.peek().is_some() {
         close_menu(ui);
         return true;
@@ -1792,6 +1846,12 @@ fn run_hotkey(ui: Ui, action: hotkeys::Action) {
         Action::Forward => Player::go_forward,
         Action::Settings => |p| p.navigate(View::Settings),
         Action::CurrentAlbum => Player::open_current_album,
+        Action::QuickSearch => {
+            if super::lyrics_overlay::accept_in_app_hotkey(action) {
+                super::lyrics_overlay::toggle_search();
+            }
+            return;
+        }
         Action::LyricsOverlay => {
             if super::lyrics_overlay::accept_in_app_hotkey(action) {
                 ui.update(Player::toggle_overlay);

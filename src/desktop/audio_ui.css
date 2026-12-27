@@ -1,74 +1,42 @@
-/* Stage 2-3: Signal Path quality badge, Signal Path popover, Audio Output & Equalizer UI. */
-
-/* Compact clickable quality badge inside .player-tools (never touches .titlebar > .now). */
-.signal-path-anchor {
-    display: flex;
-    align-items: center;
-    flex: none;
+/* Keep the quality control on the title baseline, clear of the seek strip. */
+.now > .signal-path-anchor {
+    grid-column: 4;
+    grid-row: 1;
+    align-self: start;
+    justify-self: center;
+    margin-top: 4px;
 }
-
-.quality-badge {
-    display: inline-flex;
-    align-items: center;
-    justify-content: center;
-    gap: 5px;
-    height: 22px;
-    padding: 0 8px;
-    border-radius: 999px;
-    border: 1px solid var(--control-border);
-    background: var(--control-fill);
-    color: var(--muted);
-    font-size: 11px;
-    line-height: 1;
-    font-weight: var(--weight-semibold);
-    letter-spacing: 0.02em;
-    white-space: nowrap;
-    flex: none;
-    cursor: pointer;
-}
-
-.quality-badge:hover,
-.signal-path-anchor[data-open="true"] > .quality-badge {
-    background: var(--hover);
+.now > .signal-path-anchor > .quality-badge {
+    width: 28px;
+    height: 24px;
     color: var(--text);
+    border-radius: 6px;
 }
-
-.quality-badge[data-tier="hires"] {
-    border-color: color-mix(in srgb, #f5a623 48%, var(--control-border));
-    color: #f5b942;
-}
-
-.quality-badge[data-tier="lossless"] {
-    border-color: color-mix(in srgb, var(--accent) 42%, var(--control-border));
+.quality-badge .glyph { width: 18px; height: 18px; }
+.now .quality-badge[disabled] { opacity: 0.55; cursor: default; }
+.now-heading > .now-menu > .icon-button {
+    width: 24px;
+    height: 20px;
     color: var(--accent-text);
-}
-
-.quality-badge[data-bit-perfect="true"] {
-    background: color-mix(in srgb, #30d158 14%, var(--control-fill));
-    border-color: color-mix(in srgb, #30d158 55%, var(--control-border));
-    color: #30d158;
-}
-
-.quality-dot {
-    width: 6px;
-    height: 6px;
-    border-radius: 50%;
-    background: #30d158;
-    flex: none;
+    border-radius: 6px;
+    outline-offset: -2px;
 }
 
 /* Signal Path popover body. */
-.native-popover.signal-path-body {
-    width: 312px;
-    padding: 12px;
+.app .native-popover.signal-path-body {
+    width: min(320px, calc(100vw - 16px));
+    padding: 0;
     display: flex;
     flex-direction: column;
 }
 
 .signal-path-panel {
+    /* Keep content inset even when glass themes style the outer scroll container. */
+    padding: 14px 16px 16px;
+    flex: none;
     display: flex;
     flex-direction: column;
-    gap: 10px;
+    gap: 12px;
     min-width: 0;
 }
 
@@ -77,7 +45,7 @@
     align-items: center;
     justify-content: space-between;
     gap: 8px;
-    padding-bottom: 8px;
+    padding-bottom: 10px;
     border-bottom: 1px solid var(--border);
 }
 
@@ -118,7 +86,7 @@
 .signal-path-stages {
     display: flex;
     flex-direction: column;
-    gap: 8px;
+    gap: 11px;
 }
 
 .signal-path-stage {

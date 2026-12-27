@@ -102,7 +102,7 @@ pub struct SignalPath {
     pub bit_perfect: bool,
 }
 
-/// Compact badge shown in the player toolbar.
+/// Audio quality shown in the Now Playing card.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum QualityBadge {
     HiRes,

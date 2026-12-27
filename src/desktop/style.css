@@ -195,7 +195,7 @@ body:has(.app[data-stars="true"]) { background: #080808; }
 .play-button { color: var(--text); }
 .play-button .glyph { width: 21px; height: 21px; }
 /* The song card (controls.rs NowPlaying), Apple Music's "LCD": one flat rounded box, the
-   artwork flush left at full height, the favourite and the menu in equal columns either side
+   artwork flush left at full height, the favourite and quality indicator in equal columns either side
    of the centred text, the progress on the bottom edge. Palettes recolour it, never reshape it. */
 .now {
     position: relative; min-width: 0; height: var(--player-height); box-sizing: border-box;
@@ -221,7 +221,10 @@ body:has(.app[data-stars="true"]) { background: #080808; }
 }
 .now-heading { display: flex; align-items: center; justify-content: center; gap: 0; max-width: 100%; min-width: 0; }
 .now-favorite { grid-column: 2; grid-row: 1; justify-self: center; margin-bottom: 3px; }
-.now-menu { grid-column: 4; grid-row: 1; justify-self: center; margin-bottom: 3px; }
+/* Balance the 24px menu and its gap so only the song title determines the centre. */
+.now-heading.has-actions { padding-left: 26px; height: 20px; box-sizing: border-box; }
+.now-heading.has-actions > .now-title { min-width: 0; }
+.now-heading > .now-menu { flex: none; margin-left: 2px; }
 /* Bare glyphs; a 28 px circle under the pointer. Active is an accent star, not a tile. */
 .now :is(.now-favorite, .now-menu > .icon-button) { width: 28px; height: 28px; border-radius: 50%; background: transparent; }
 .now :is(.now-favorite:not([disabled]), .now-menu > .icon-button):is(:hover, :focus-visible) { background: var(--hover); }

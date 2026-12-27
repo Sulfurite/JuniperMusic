@@ -40,6 +40,8 @@ pub struct OverlayLine {
 /// Complete lyric display state for a single moment in playback.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct OverlaySnapshot {
+    /// Index in the projected timeline, including instrumental gaps and repeated lines.
+    pub cue: usize,
     pub primary: Option<OverlayLine>,
     pub secondary: Option<String>,
     /// True when `secondary` is a translation or romanization of `primary`,
@@ -51,6 +53,7 @@ pub struct OverlaySnapshot {
 /// Complete state delivered to the platform renderer.
 #[derive(Clone, Debug, PartialEq)]
 pub(super) struct RenderFrame {
+    pub animate: bool,
     pub snapshot: OverlaySnapshot,
     pub settings: LyricsOverlaySettings,
     pub accent: [u8; 3],
@@ -60,10 +63,22 @@ pub(super) struct RenderFrame {
 }
 
 impl RenderFrame {
+    /// A word update, seeking backwards or skipping cues must not restart the slide.
+    pub(super) fn advances_from(&self, prev: &Self) -> bool {
+        self.animate && prev.animate
+            && self.snapshot.is_playing && prev.snapshot.is_playing
+            && self.placeholder == prev.placeholder
+            && self.settings == prev.settings
+            && self.snapshot.primary.is_some() && prev.snapshot.primary.is_some()
+            && self.snapshot.cue == prev.snapshot.cue + 1
+    }
+
     /// Compares two frames with quantized progress (~0.5% resolution) so idle
     /// ticks or sub-pixel timing jitter do not trigger redundant layered redraws.
     pub(super) fn same_visual(&self, other: &Self) -> bool {
-        if self.settings != other.settings
+        if self.animate != other.animate
+            || self.snapshot.cue != other.snapshot.cue
+            || self.settings != other.settings
             || self.accent != other.accent
             || self.placeholder != other.placeholder
             || self.snapshot.is_playing != other.snapshot.is_playing
@@ -339,6 +354,7 @@ fn project_timed(
                 next.map(|n| n.text.as_str()),
             );
             return OverlaySnapshot {
+                cue: first_idx,
                 primary: Some(primary),
                 secondary,
                 secondary_is_annotation,
@@ -360,6 +376,7 @@ fn project_timed(
                 next.map(|n| n.text.as_str()),
             );
             OverlaySnapshot {
+                cue: active_idx,
                 primary: Some(primary),
                 secondary,
                 secondary_is_annotation,
@@ -378,6 +395,7 @@ fn project_timed(
                 .flatten()
                 .and_then(|line| non_empty(Some(&line.text)));
             OverlaySnapshot {
+                cue: active_idx,
                 primary: Some(instrumental_line(progress)),
                 secondary: upcoming,
                 secondary_is_annotation: false,
@@ -421,6 +439,7 @@ fn project_plain(
         .flatten()
         .map(str::to_owned);
     OverlaySnapshot {
+        cue: idx,
         primary: Some(OverlayLine {
             segments: vec![OverlaySegment {
                 text: primary_text.clone(),
@@ -465,6 +484,7 @@ fn project_static(
         next,
     );
     OverlaySnapshot {
+        cue: idx,
         primary: Some(OverlayLine {
             segments: vec![OverlaySegment {
                 text: primary_text.clone(),
@@ -510,6 +530,7 @@ pub fn project(
             project_static(lines, position, duration_ms, &settings, is_playing)
         }
         LyricsContent::Instrumental => OverlaySnapshot {
+            cue: 0,
             primary: Some(instrumental_line(((position % 2400) as f32) / 2400.0)),
             secondary: None,
             secondary_is_annotation: false,
@@ -972,7 +993,9 @@ mod tests {
     #[test]
     fn render_frame_quantization_skips_negligible_jitter() {
         let base = RenderFrame {
+            animate: true,
             snapshot: OverlaySnapshot {
+                cue: 0,
                 primary: Some(OverlayLine {
                     text: "Hello".into(),
                     segments: vec![OverlaySegment { text: "Hello".into(), progress: 0.500 }],
@@ -992,6 +1015,18 @@ mod tests {
         tiny.snapshot.primary.as_mut().unwrap().progress = 0.5001;
         tiny.snapshot.primary.as_mut().unwrap().segments[0].progress = 0.5001;
         assert!(base.same_visual(&tiny));
+        assert!(!tiny.advances_from(&base));
+        // Consecutive identical lyrics still move up, even at identical word progress.
+        let mut next = base.clone();
+        next.snapshot.cue = 1;
+        assert!(next.advances_from(&base));
+        assert!(!base.same_visual(&next));
+        assert!(!base.advances_from(&next));
+        next.animate = false;
+        assert!(!next.advances_from(&base));
+        next.animate = true;
+        next.snapshot.is_playing = false;
+        assert!(!next.advances_from(&base));
 
         let mut noticeable = base.clone();
         noticeable.snapshot.primary.as_mut().unwrap().segments[0].progress = 0.55;

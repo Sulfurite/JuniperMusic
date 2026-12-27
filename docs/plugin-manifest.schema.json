@@ -500,7 +500,8 @@
                 "lyrics",
                 "queue",
                 "info",
-                "stats"
+                "stats",
+                "scrobble"
               ]
             },
             "view": {

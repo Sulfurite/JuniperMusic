@@ -18,6 +18,7 @@ pub(super) enum Action {
     Back,
     Forward,
     Search,
+    QuickSearch,
     Settings,
     CurrentAlbum,
     MiniPlayer,
@@ -27,7 +28,7 @@ pub(super) enum Action {
 }
 
 impl Action {
-    pub(super) const ALL: [Self; 15] = [
+    pub(super) const ALL: [Self; 16] = [
         Self::PlayPause,
         Self::Previous,
         Self::Next,
@@ -37,6 +38,7 @@ impl Action {
         Self::Back,
         Self::Forward,
         Self::Search,
+        Self::QuickSearch,
         Self::Settings,
         Self::CurrentAlbum,
         Self::MiniPlayer,
@@ -57,6 +59,7 @@ impl Action {
             Self::Back => "back",
             Self::Forward => "forward",
             Self::Search => "search",
+            Self::QuickSearch => "quick_search",
             Self::Settings => "settings",
             Self::CurrentAlbum => "current_album",
             Self::MiniPlayer => "mini_player",
@@ -77,6 +80,7 @@ impl Action {
             Self::Back => n_("Назад"),
             Self::Forward => n_("Вперёд"),
             Self::Search => n_("Поиск"),
+            Self::QuickSearch => n_("Поиск поверх окон"),
             Self::Settings => n_("Настройки"),
             Self::CurrentAlbum => n_("Альбом текущего трека"),
             Self::MiniPlayer => n_("Мини-плеер"),
@@ -97,6 +101,7 @@ impl Action {
             Self::Back => ("ArrowLeft", false, true, false),
             Self::Forward => ("ArrowRight", false, true, false),
             Self::Search => ("k", true, false, false),
+            Self::QuickSearch => ("k", true, true, false),
             Self::Settings => (",", true, false, false),
             Self::CurrentAlbum => ("l", true, false, false),
             Self::MiniPlayer => ("m", true, false, true),

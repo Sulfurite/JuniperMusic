@@ -161,7 +161,7 @@ pub(super) fn LyricsPanel(#[props(default)] stage: bool) -> Element {
     let (version, _) = lyric_version();
     let player = ui.player.peek();
     let track = player.settings.queue.current.clone();
-    let stage_icon = if stage { "mini" } else { "expand" };
+    let stage_icon = if stage { "collapse" } else { "expand" };
     let stage_label = if stage {
         t("Вернуть боковую панель")
     } else {

@@ -186,6 +186,9 @@ Apple Music временно ограничил запросы. Попробуй
 Очистить очередь?	Clear the queue?
 Подбираем треки для волны…	Picking tracks for the wave…
 Поиск	Search
+Поиск поверх окон	Search over other windows
+Не удалось зарегистрировать глобальное сочетание. Измените его в настройках.	Could not register the global shortcut. Change it in Settings.
+Введите название трека или имя артиста	Type a song title or artist name
 Поиск (Ctrl+K)	Search (Ctrl+K)
 Разделы медиатеки	Library sections
 Ширина бокового меню	Sidebar width
@@ -1038,6 +1041,7 @@ Spotify (из кэша)	Spotify (cached)
 Устройство не поддерживает эксклюзивный режим WASAPI для этого формата. Используется общий режим.	The device does not support WASAPI Exclusive mode for this format. Using Shared mode.
 Не удалось включить эксклюзивный режим WASAPI. Используется общий режим.	Could not enable WASAPI Exclusive mode. Using Shared mode.
 Путь сигнала и качество звука	Signal path and audio quality
+Формат потока станет известен после начала воспроизведения.	The stream format will be available when playback starts.
 Путь сигнала	Signal Path
 Поток передаётся на ЦАП без передискретизации и DSP-обработки.	Stream reaches the DAC without resampling or DSP alterations.
 устройство вывод wasapi exclusive эксклюзивный цап bit-perfect эквалайзер autoeq отключение наушники	device output wasapi exclusive dac bit-perfect equalizer eq autoeq disconnect headphones

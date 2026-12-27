@@ -24,7 +24,7 @@
   "contributes": {
     "page": {
       "title": "Last.fm",
-      "icon": "stats",
+      "icon": "scrobble",
       "view": {
         "type": "column",
         "children": [

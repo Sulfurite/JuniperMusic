@@ -642,7 +642,7 @@ fn Sidebar() -> Element {
                 NavButton { view: View::Settings, icon: "settings", selected: matches!(player.view, View::Settings | View::Connections) }
             }
             div {
-                id: "sidebar-grip", role: "separator", tabindex: "0",
+                id: "sidebar-grip", role: "separator",
                 onmousedown: move |event| {
                     use dioxus::html::{input_data::MouseButton, point_interaction::{InteractionLocation, PointerInteraction}};
                     if event.trigger_button() != Some(MouseButton::Primary) { return; }
@@ -656,30 +656,6 @@ fn Sidebar() -> Element {
                 "aria-orientation": "vertical", "aria-label": t("Ширина бокового меню"),
                 "aria-valuemin": "58", "aria-valuemax": "340",
                 "aria-valuenow": if collapsed { 58 } else { player.settings.sidebar_width.round() as i32 },
-                onkeydown: move |event| {
-                    let key = event.key();
-                    let mut rail = ui.rail;
-                    if key == Key::Escape && rail.peek().is_some() {
-                        rail.set(None);
-                        event.prevent_default();
-                        event.stop_propagation();
-                        return;
-                    }
-                    if matches!(key, Key::ArrowLeft | Key::ArrowRight) {
-                        event.prevent_default();
-                        event.stop_propagation();
-                        ui.settings(|settings| {
-                            if key == Key::ArrowRight {
-                                if settings.collapsed { settings.collapsed = false; }
-                                else { settings.sidebar_width = (settings.sidebar_width + 16.0).min(340.0); }
-                            } else if settings.sidebar_width <= 160.0 {
-                                settings.collapsed = true;
-                            } else {
-                                settings.sidebar_width = (settings.sidebar_width - 16.0).max(160.0);
-                            }
-                        });
-                    }
-                },
             }
             span { class: "sr-only", if collapsed { {t("Меню свёрнуто")} } }
         }

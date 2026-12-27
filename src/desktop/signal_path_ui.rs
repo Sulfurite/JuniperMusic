@@ -1,60 +1,64 @@
-//! Clickable audio quality badge (`Hi-Res` / `Lossless` / `AAC`) and compact Signal Path popover.
+//! Audio quality icon in the Now Playing card and its Signal Path popover.
 
 use super::{
     Ui,
-    controls::{NativePopover, close_menu, stop_window_drag, use_menu_scope, use_native_overlay},
+    controls::{Glyph, NativePopover, close_menu, stop_window_drag, use_menu_scope, use_native_overlay},
     shell,
 };
 use crate::{i18n::t, signal_path::SignalPath};
 use dioxus::prelude::*;
 
-/// Compact clickable quality badge inside `.player-tools`.
-/// Renders nothing until playback reports a decoded audio format, leaving `.titlebar > .now` untouched.
 #[component]
-pub(super) fn QualityBadge() -> Element {
+pub(super) fn QualityBadge(#[props(default)] radio: bool) -> Element {
     let ui = use_context::<Ui>();
     let _ = ui.playback.read();
     let scope = use_menu_scope();
     let window = shell::use_window();
 
-    let signal_path = {
-        let player = ui.player.peek();
-        if player.state.format.is_none() {
-            None
-        } else {
-            SignalPath::from_state(&player.state)
-        }
-    };
-
-    let open = signal_path.is_some() && (ui.menu)() == Some(scope.id);
-    let panel = signal_path.as_ref().filter(|_| open).map(|path| {
-        let path = path.clone();
-        rsx! {
-            NativePopover { body: "signal-path-body", origin: scope.origin,
-                SignalPathPopover { path }
-            }
+    let player = ui.player.peek();
+    let signal = SignalPath::from_state(&player.state)
+        .and_then(|path| path.badge().map(|badge| (path, badge)));
+    let open = signal.is_some() && (ui.menu)() == Some(scope.id);
+    let panel = signal.as_ref().filter(|_| open).map(|(path, _)| rsx! {
+        NativePopover { body: "signal-path-body", origin: scope.origin,
+            SignalPathPopover { path: path.clone() }
         }
     });
     use_native_overlay(scope.id, panel);
 
-    let Some(path) = signal_path else {
-        return rsx! {};
-    };
-    let Some(badge) = path.badge() else {
-        return rsx! {};
+    let Some((path, badge)) = signal else {
+        // The preferred quality is not evidence that the stream is lossless.
+        let quality = player.settings.quality;
+        let icon = if radio || quality == crate::model::Quality::Aac { "audio-wave" } else { "lossless" };
+        let hint = t("Формат потока станет известен после начала воспроизведения.");
+        let label = if radio {
+            hint.to_owned()
+        } else {
+            format!("{} · {}. {hint}", t("Качество потока"), quality.label())
+        };
+        return rsx! {
+            div { class: "popover signal-path-anchor", title: "{label}",
+                button { class: "icon-button quality-badge", disabled: true, "aria-label": "{label}",
+                    Glyph { name: icon }
+                }
+            }
+        };
     };
     let bit_perfect = path.evaluate_bit_perfect();
-    let label = t("Путь сигнала и качество звука");
+    let icon = if path.is_lossless() { "lossless" } else { "audio-wave" };
+    let quality = badge.short_label();
+    let status = if bit_perfect { " · Bit-Perfect" } else { "" };
+    let label = format!("{quality}{status} · {}", t("Путь сигнала и качество звука"));
 
     rsx! {
         div { class: "popover signal-path-anchor", "data-open": open.to_string(),
             button {
                 id: scope.anchor_id(),
-                class: "quality-badge",
+                class: "icon-button quality-badge",
                 "data-tier": badge.css_key(),
                 "data-bit-perfect": bit_perfect.to_string(),
-                "aria-label": label,
-                title: label,
+                "aria-label": "{label}",
+                title: "{label}",
                 "aria-expanded": open.to_string(),
                 onmousedown: stop_window_drag,
                 onclick: move |event| {
@@ -65,10 +69,7 @@ pub(super) fn QualityBadge() -> Element {
                         scope.open_from_trigger(ui, window.clone(), event, false);
                     }
                 },
-                if bit_perfect {
-                    span { class: "quality-dot", "aria-hidden": "true" }
-                }
-                span { class: "quality-badge-text", "{badge.short_label()}" }
+                Glyph { name: icon }
             }
         }
     }
@@ -128,7 +129,7 @@ mod tests {
     use dioxus::dioxus_core::{ScopeId, consume_context_from_scope};
 
     #[test]
-    fn quality_badge_renders_in_player_tools_and_opens_signal_path_popover() {
+    fn quality_icon_sits_beside_the_heading_and_opens_signal_path() {
         let runtime = tokio::runtime::Builder::new_current_thread()
             .enable_all()
             .build()
@@ -138,8 +139,9 @@ mod tests {
         settings.discord_enabled = false;
         settings.queue.current = Some(Track {
             id: "100".into(),
-            title: "Test Hi-Res".into(),
-            artist: "Artist".into(),
+            title: "Маленькая леди".into(),
+            artist: "Dora".into(),
+            album: "Miss".into(),
             duration: 180_000,
             ..Track::default()
         });
@@ -177,21 +179,86 @@ mod tests {
 
         super::super::plugins::tests::set_fixture(player);
         let mut doc = Headless::new(super::super::App, 1280, 800);
-        let _ui = doc
+        let ui = doc
             .update(|| consume_context_from_scope::<Ui>(ScopeId::APP))
             .expect("App provides Ui");
 
         let now = doc.rect(".titlebar > .now").expect("now card");
+        if let Some(dir) = std::env::var_os("JUNIPER_SNAPSHOTS") {
+            let dir = std::path::PathBuf::from(dir);
+            std::fs::create_dir_all(&dir).unwrap();
+            let card = image::imageops::crop_imm(
+                &doc.pixels(), now.x as u32 - 4, now.y as u32 - 4,
+                now.width as u32 + 8, now.height as u32 + 8,
+            ).to_image();
+            card.save(dir.join("now-lossless.png")).unwrap();
+        }
         assert!((now.height - 52.0).abs() <= 0.5, "now height invariant: {now:?}");
-        let badge = doc.rect(".player-tools .quality-badge").expect("quality badge");
-        assert!(badge.x >= now.x + now.width, "badge sits outside .now: {badge:?} vs {now:?}");
-        assert_eq!(doc.text(".quality-badge-text").as_deref(), Some("Hi-Res"));
+        let badge = doc.rect(".now .quality-badge").expect("quality icon");
+        let menu = doc.rect(".now-heading .now-menu .icon-button").expect("inline track menu");
+        let progress = doc.rect(".now > .now-progress").expect("seek area");
+        assert!(doc.rect(".player-tools .quality-badge").is_none());
+        assert!(doc.rect(r#".quality-badge[data-tier="hires"] .glyph"#).is_some());
+        assert!(doc.text(".quality-badge").unwrap_or_default().is_empty());
+        assert!(badge.x >= now.x + now.width - 30.0 && badge.x + badge.width <= now.x + now.width);
+        assert!(badge.y >= now.y && badge.y + badge.height <= progress.y);
+        assert!(menu.x + menu.width <= badge.x + 0.5);
+        assert!((badge.y + badge.height / 2.0 - menu.y - menu.height / 2.0).abs() <= 2.0);
+        assert!(menu.y + menu.height <= progress.y);
 
         doc.click(badge.x + badge.width / 2.0, badge.y + badge.height / 2.0);
         let panel = doc.rect(".signal-path-panel").expect("signal path popover opens");
+        let body = doc.rect(".signal-path-body").unwrap();
+        assert!(body.y >= now.y + now.height, "popup must clear the card: {body:?}");
+        let header = doc.rect(".signal-path-header").unwrap();
+        assert!(header.x - body.x >= 14.0 && header.y - body.y >= 12.0, "{header:?} {body:?}");
+        if let Some(dir) = std::env::var_os("JUNIPER_SNAPSHOTS") {
+            image::imageops::crop_imm(&doc.pixels(), body.x as u32 - 4, body.y as u32 - 4,
+                body.width as u32 + 8, body.height as u32 + 8).to_image()
+                .save(std::path::PathBuf::from(dir).join("signal-path.png")).unwrap();
+        }
         assert!(panel.width >= 200.0 && panel.height >= 80.0, "{panel:?}");
         let panel_text = doc.text(".signal-path-panel").unwrap_or_default();
         assert!(panel_text.contains("Bit-Perfect"), "{panel_text}");
         assert!(panel_text.contains("USB DAC"), "{panel_text}");
+
+        doc.click(badge.x + badge.width / 2.0, badge.y + badge.height / 2.0);
+        doc.update(|| ui.update(|player| {
+            player.state.format = None;
+        }));
+        assert!(doc.rect(".now .quality-badge").is_some());
+        doc.update(|| ui.update(|player| {
+            player.state.signal_path = None;
+            player.state.format = Some(AudioFormat { codec: "alac".into(), sample_rate: 44_100, bits: 16, channels: 2 });
+        }));
+        assert!(doc.rect(r#".now .quality-badge[data-tier="lossless"] .glyph"#).is_some());
+        doc.update(|| ui.update(|player| player.state.format = None));
+        let waiting = doc.rect(".now .quality-badge[disabled]").unwrap();
+        let idle_menu = doc.rect(".now-heading .now-menu .icon-button").unwrap();
+        assert_eq!((badge.x, badge.y), (waiting.x, waiting.y));
+        assert_eq!((menu.x, menu.y), (idle_menu.x, idle_menu.y));
+        let title = doc.rect(".now-title").unwrap();
+        let sub = doc.rect(".now-subtitle").unwrap();
+        assert!((title.x + title.width / 2.0 - sub.x - sub.width / 2.0).abs() <= 1.0, "{title:?} {sub:?}");
+        doc.resize(1100, 740);
+        doc.update(|| ui.update(|player| {
+            player.settings.queue.current.as_mut().unwrap().title = "Невероятно длинное название ".repeat(5);
+            player.state.format = Some(AudioFormat { codec: "aac".into(), sample_rate: 44_100, bits: 16, channels: 2 });
+        }));
+        let aac = doc.rect(r#".now .quality-badge[data-tier="aac"]"#).expect("AAC indicator");
+        let actions = doc.rect(".now-heading .now-menu .icon-button").unwrap();
+        assert!(actions.x + actions.width <= aac.x + 0.5, "{actions:?} {aac:?}");
+        doc.click(actions.x + actions.width / 2.0, actions.y + actions.height / 2.0);
+        assert!(doc.rect(r#".now-menu button[aria-expanded="true"]"#).is_some());
+        doc.click(1.0, 1.0);
+        doc.update(|| ui.update(|player| player.state.format = None));
+        assert!(doc.rect(".quality-badge[data-tier]").is_none());
+        assert_eq!(doc.rect(".now-menu .icon-button").unwrap().height, 20.0);
+        assert!(doc.rect("#sidebar-grip").is_some());
+        assert!(doc.rect("#sidebar-grip[tabindex]").is_none());
+        for _ in 0..40 {
+            doc.key(dioxus::html::Key::Tab, dioxus::html::Modifiers::empty());
+            assert_ne!(doc.focused().as_deref(), Some("sidebar-grip"));
+        }
     }
 }

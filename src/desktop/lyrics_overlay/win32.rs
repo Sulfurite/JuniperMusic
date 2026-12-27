@@ -28,7 +28,7 @@ use windows::{
                 },
                 D2D1_DRAW_TEXT_OPTIONS_ENABLE_COLOR_FONT, D2D1_ELLIPSE, D2D1_EXTEND_MODE_CLAMP,
                 D2D1_FACTORY_TYPE_SINGLE_THREADED, D2D1_FEATURE_LEVEL_DEFAULT,
-                D2D1_GAMMA_2_2, D2D1_LINEAR_GRADIENT_BRUSH_PROPERTIES,
+                D2D1_GAMMA_2_2, D2D1_LAYER_PARAMETERS, D2D1_LINEAR_GRADIENT_BRUSH_PROPERTIES,
                 D2D1_RENDER_TARGET_PROPERTIES, D2D1_RENDER_TARGET_TYPE_DEFAULT,
                 D2D1_RENDER_TARGET_USAGE_NONE, D2D1_ROUNDED_RECT,
                 D2D1_TEXT_ANTIALIAS_MODE_GRAYSCALE, D2D1CreateFactory, ID2D1Brush,
@@ -61,7 +61,7 @@ use windows::{
             },
             WindowsAndMessaging::{
                 CS_HREDRAW, CS_VREDRAW, CreateWindowExW, DefWindowProcW, DestroyWindow,
-                DispatchMessageW, GWL_EXSTYLE, GWL_USERDATA, GetMessageW, GetSystemMetrics,
+                DispatchMessageW, GWL_EXSTYLE, GWL_USERDATA, GetMessagePos, GetMessageW, GetSystemMetrics,
                 GetWindowLongPtrW, GetWindowRect, HCURSOR, HTCAPTION, HWND_TOPMOST, IDC_SIZEALL,
                 KillTimer, LoadCursorW, MSG, PostMessageW, PostQuitMessage, RegisterClassExW,
                 SM_CXVIRTUALSCREEN, SM_CYVIRTUALSCREEN, SM_XVIRTUALSCREEN, SM_YVIRTUALSCREEN,
@@ -69,7 +69,7 @@ use windows::{
                 SWP_NOMOVE, SWP_NOSIZE, SendMessageW, SetCursor, SetTimer, SetWindowLongPtrW,
                 SetWindowPos, ShowWindow, SystemParametersInfoW, TranslateMessage, ULW_ALPHA,
                 UpdateLayeredWindow, WM_APP, WM_CLOSE, WM_DESTROY, WM_DPICHANGED,
-                WM_EXITSIZEMOVE, WM_HOTKEY, WM_LBUTTONDOWN, WM_MOUSEMOVE,
+                WM_ENTERSIZEMOVE, WM_EXITSIZEMOVE, WM_HOTKEY, WM_LBUTTONDOWN, WM_MOUSEMOVE,
                 WM_NCLBUTTONDOWN, WM_SETCURSOR, WM_TIMER, WNDCLASSEXW, WS_EX_LAYERED,
                 WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_EX_TRANSPARENT, WS_POPUP,
             },
@@ -78,28 +78,39 @@ use windows::{
     core::{Interface, IUnknown, PCWSTR, w},
 };
 
+#[path = "quick_search.rs"]
+pub(super) mod quick_search;
+
 const WM_APP_COMMAND: u32 = WM_APP + 1;
 const WM_MOUSELEAVE: u32 = 0x02A3;
 const HOTKEY_TOGGLE_OVERLAY: i32 = 1;
 const HOTKEY_TOGGLE_LOCK: i32 = 2;
+const HOTKEY_SEARCH: i32 = 3;
+const RETRY_HOTKEY_TIMER_ID: usize = 3;
 const LOCK_FLASH_TIMER_ID: usize = 1;
+const SLIDE_TIMER_ID: usize = 2;
+const SLIDE_MS: f32 = 265.0;
 const LOCK_FLASH_MS: u32 = 1_400;
 
 /// Commands posted from the main Juniper UI runtime to the Win32 overlay thread.
 pub(super) enum OverlayCommand {
     Render(RenderFrame),
     Hide,
-    SetHotkeys {
-        toggle: Option<Win32Hotkey>,
-        lock: Option<Win32Hotkey>,
-    },
+    SetHotkeys([Option<Win32Hotkey>; 3]),
+    ToggleSearch,
+    Results(u64, Result<Vec<crate::model::Track>, &'static str>),
     FlashLock(bool),
+    #[cfg(test)]
+    Inspect(std::sync::mpsc::Sender<(bool, [i32; 2], image::RgbaImage)>),
     Shutdown,
 }
 
 /// Events emitted by the Win32 overlay thread back to the main Juniper UI runtime.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Debug, PartialEq, Eq)]
 pub(super) enum OverlayEvent {
+    Query(u64, String, bool),
+    Play(Box<crate::model::Track>, bool),
+    ShortcutBusy,
     Moved([i32; 2]),
     ToggleOverlay,
     ToggleLock,
@@ -316,7 +327,24 @@ fn rect_f(left: f32, top: f32, right: f32, bottom: f32) -> D2D_RECT_F {
     }
 }
 
+struct Slide {
+    previous: RenderFrame,
+    started: Instant,
+    height: f32,
+    preview_y: Option<f32>,
+}
+
+impl Slide {
+    fn progress(&self) -> f32 {
+        let t = (self.started.elapsed().as_secs_f32() * 1000.0 / SLIDE_MS).min(1.0);
+        1.0 - (1.0 - t).powi(3)
+    }
+}
+
 struct WindowState {
+    slide: Option<Slide>,
+    height: f32,
+    preview_y: Option<f32>,
     hwnd: HWND,
     hwnd_slot: Arc<AtomicIsize>,
     queue: Arc<Mutex<VecDeque<OverlayCommand>>>,
@@ -330,8 +358,11 @@ struct WindowState {
     win_pos: [i32; 2],
     last_saved_pos: Option<[i32; 2]>,
     positioned: bool,
+    dragging: bool,
+    pending_move: Option<[i32; 2]>,
     lock_flash: Option<(bool, Instant)>,
-    hotkeys: (Option<Win32Hotkey>, Option<Win32Hotkey>),
+    hotkeys: [Option<Win32Hotkey>; 3],
+    requested: [Option<Win32Hotkey>; 3],
 }
 
 impl WindowState {
@@ -352,9 +383,9 @@ impl WindowState {
                 OverlayCommand::Hide => {
                     self.hide();
                 }
-                OverlayCommand::SetHotkeys { toggle, lock } => {
-                    self.sync_hotkeys(toggle, lock);
-                }
+                OverlayCommand::SetHotkeys(keys) => self.sync_hotkeys(keys),
+                OverlayCommand::ToggleSearch => quick_search::toggle(&self.events),
+                OverlayCommand::Results(id, result) => quick_search::results(id, result),
                 OverlayCommand::FlashLock(locked) => {
                     self.lock_flash = Some((locked, Instant::now() + Duration::from_millis(u64::from(LOCK_FLASH_MS))));
                     // SAFETY: Timer belongs to our window on this thread.
@@ -362,6 +393,12 @@ impl WindowState {
                         let _ = SetTimer(Some(self.hwnd), LOCK_FLASH_TIMER_ID, LOCK_FLASH_MS, None);
                     }
                     self.repaint();
+                }
+                #[cfg(test)]
+                OverlayCommand::Inspect(send) => {
+                    if let Some(snapshot) = tests::snapshot(self) {
+                        let _ = send.send(snapshot);
+                    }
                 }
                 OverlayCommand::Shutdown => {
                     self.unregister_hotkeys();
@@ -372,7 +409,15 @@ impl WindowState {
         false
     }
 
-    fn apply_frame(&mut self, frame: RenderFrame) {
+    fn apply_frame(&mut self, mut frame: RenderFrame) {
+        // Frames posted before the UI handled Moved may still carry the old position.
+        if let Some(pos) = self.pending_move {
+            if frame.settings.position == Some(pos) {
+                self.pending_move = None;
+            } else {
+                frame.settings.position = Some(pos);
+            }
+        }
         if frame.settings.click_through != self.click_through {
             self.set_click_through(frame.settings.click_through);
         }
@@ -380,6 +425,30 @@ impl WindowState {
         if frame.settings.position != self.last_saved_pos {
             self.last_saved_pos = frame.settings.position;
             self.positioned = false;
+        }
+        if self.visible && !self.dragging
+            && let Some(prev) = self.last_frame.as_ref()
+            && frame.advances_from(prev)
+        {
+            // The preview becomes the primary line, unless it was a translation.
+            let promoted = !prev.snapshot.secondary_is_annotation
+                && prev.snapshot.secondary.as_deref()
+                    == frame.snapshot.primary.as_ref().map(|line| line.text.trim());
+            if unsafe { SetTimer(Some(self.hwnd), SLIDE_TIMER_ID, 16, None) } != 0 {
+                self.slide = Some(Slide {
+                    previous: prev.clone(),
+                    started: Instant::now(),
+                    height: self.height,
+                    preview_y: self.preview_y.filter(|_| promoted),
+                });
+            }
+        } else if !frame.animate || !frame.snapshot.is_playing
+            || self.last_frame.as_ref().is_some_and(|prev| {
+                frame.snapshot.cue != prev.snapshot.cue || frame.placeholder != prev.placeholder
+                    || frame.settings != prev.settings || frame.snapshot.primary.is_none()
+            })
+        {
+            self.stop_slide();
         }
         self.last_frame = Some(frame);
         self.repaint();
@@ -411,7 +480,14 @@ impl WindowState {
         }
     }
 
+    fn stop_slide(&mut self) {
+        if self.slide.take().is_some() {
+            unsafe { let _ = KillTimer(Some(self.hwnd), SLIDE_TIMER_ID); }
+        }
+    }
+
     fn hide(&mut self) {
+        self.stop_slide();
         if self.visible {
             // SAFETY: Hides our own window on its owning thread.
             unsafe {
@@ -422,40 +498,36 @@ impl WindowState {
         }
     }
 
-    fn sync_hotkeys(&mut self, toggle: Option<Win32Hotkey>, lock: Option<Win32Hotkey>) {
-        if self.hotkeys == (toggle, lock) {
-            return;
-        }
-        self.unregister_hotkeys();
-        self.hotkeys = (toggle, lock);
-        // SAFETY: Registers global hotkeys bound to our overlay HWND on its owning thread.
+    fn sync_hotkeys(&mut self, keys: [Option<Win32Hotkey>; 3]) {
+        let changed = self.requested != keys;
+        self.requested = keys;
+        // Never drop a working binding when retrying a different, busy shortcut.
         unsafe {
-            if let Some(hk) = toggle {
-                let _ = RegisterHotKey(
-                    Some(self.hwnd),
-                    HOTKEY_TOGGLE_OVERLAY,
-                    HOT_KEY_MODIFIERS(hk.modifiers),
-                    hk.vk,
-                );
+            let _ = KillTimer(Some(self.hwnd), RETRY_HOTKEY_TIMER_ID);
+            for (i, active) in self.hotkeys.iter_mut().enumerate() {
+                if active.is_some() && *active != keys[i] {
+                    let _ = UnregisterHotKey(Some(self.hwnd), i as i32 + 1);
+                    *active = None;
+                }
             }
-            if let Some(hk) = lock {
-                let _ = RegisterHotKey(
-                    Some(self.hwnd),
-                    HOTKEY_TOGGLE_LOCK,
-                    HOT_KEY_MODIFIERS(hk.modifiers),
-                    hk.vk,
-                );
+            for (i, key) in keys.into_iter().enumerate() {
+                if self.hotkeys[i].is_none() && let Some(hk) = key
+                    && RegisterHotKey(Some(self.hwnd), i as i32 + 1, HOT_KEY_MODIFIERS(hk.modifiers), hk.vk).is_ok()
+                {
+                    self.hotkeys[i] = key;
+                }
+            }
+            if self.hotkeys != keys {
+                if changed {
+                    let _ = self.events.send(OverlayEvent::ShortcutBusy);
+                }
+                let _ = SetTimer(Some(self.hwnd), RETRY_HOTKEY_TIMER_ID, 5000, None);
             }
         }
     }
 
     fn unregister_hotkeys(&mut self) {
-        // SAFETY: Unregisters our two hotkey IDs on our own HWND.
-        unsafe {
-            let _ = UnregisterHotKey(Some(self.hwnd), HOTKEY_TOGGLE_OVERLAY);
-            let _ = UnregisterHotKey(Some(self.hwnd), HOTKEY_TOGGLE_LOCK);
-        }
-        self.hotkeys = (None, None);
+        self.sync_hotkeys([None; 3]);
     }
 
     fn active_lock_flash(&mut self) -> Option<bool> {
@@ -469,6 +541,15 @@ impl WindowState {
     }
 
     fn repaint(&mut self) {
+        // UpdateLayeredWindow also moves the HWND. Let the system move loop own
+        // its coordinates until WM_EXITSIZEMOVE, retaining only the latest frame.
+        if self.dragging {
+            return;
+        }
+        let progress = self.slide.as_ref().map_or(1.0, Slide::progress);
+        if progress >= 1.0 {
+            self.stop_slide();
+        }
         let lock_flash = self.active_lock_flash();
         let Some(frame) = self.last_frame.clone() else {
             self.hide();
@@ -535,7 +616,12 @@ impl WindowState {
             pad_y * 2.0 + primary_size * 1.48
         };
         let content_h = primary_h + if secondary_pair.is_some() { gap + secondary_h } else { 0.0 };
-        let logical_h = base_h.max(pad_y * 2.0 + content_h).ceil();
+        let target_h = base_h.max(pad_y * 2.0 + content_h).ceil();
+        let logical_h = self.slide.as_ref().map_or(target_h, |slide| {
+            slide.height + (target_h - slide.height) * progress
+        });
+        self.height = logical_h;
+        self.preview_y = secondary_pair.as_ref().map(|_| (target_h - content_h) * 0.5 + primary_h + gap);
 
         let phys_w = (logical_w * scale).round().max(1.0) as i32;
         let phys_h = (logical_h * scale).round().max(1.0) as i32;
@@ -586,7 +672,9 @@ impl WindowState {
                 pad_x,
                 gap,
                 primary_h,
-                content_h,
+                (target_h - content_h) * 0.5,
+                progress,
+                primary_metrics.lineCount == 1,
                 &primary_layout,
                 secondary_pair.as_ref().map(|(layout, _)| layout),
                 lock_flash,
@@ -629,6 +717,10 @@ impl WindowState {
                 Some(&blend),
                 ULW_ALPHA,
             );
+            // Native tests exercise the real layered window without displaying it.
+            if cfg!(test) {
+                self.visible = true;
+            }
             if !self.visible {
                 let _ = ShowWindow(self.hwnd, SW_SHOWNOACTIVATE);
                 let _ = SetWindowPos(
@@ -655,7 +747,9 @@ impl WindowState {
         pad_x: f32,
         gap: f32,
         primary_h: f32,
-        content_h: f32,
+        top_y: f32,
+        progress: f32,
+        single_row: bool,
         primary_layout: &IDWriteTextLayout,
         secondary_layout: Option<&IDWriteTextLayout>,
         lock_flash: Option<bool>,
@@ -715,8 +809,96 @@ impl WindowState {
             }
         }
 
-        let top_y = ((logical_h - content_h) * 0.5).max(10.0);
+        // A Direct2D layer fades the outline, text and timed gradients together.
+        let bounds = rect_f(0.0, 9.0, logical_w, logical_h - 5.0);
+        let fade = |opacity: f32, paint: &dyn Fn()| {
+            if opacity <= 0.0 { return; }
+            if opacity >= 1.0 {
+                paint();
+                return;
+            }
+            let params = D2D1_LAYER_PARAMETERS { contentBounds: bounds, opacity, ..Default::default() };
+            // DC targets require an explicit layer prior to Direct2D 1.1.
+            let Ok(layer) = (unsafe { rt.CreateLayer(None) }) else {
+                if opacity >= 0.5 { paint(); }
+                return;
+            };
+            unsafe { rt.PushLayer(&params, &layer) };
+            paint();
+            unsafe { rt.PopLayer() };
+        };
 
+        let remaining = 1.0 - progress;
+        let mut y = top_y + settings.font_size * 0.65 * remaining;
+        let mut alpha = progress;
+        let mut promoted_layout = None;
+        if let Some(slide) = &self.slide {
+            let old = &slide.previous;
+            let width = logical_w - pad_x * 2.0;
+            let small = (settings.font_size * 0.62).clamp(13.0, 26.0);
+            let preview = slide.preview_y.filter(|_| single_row);
+            if let Some(start_y) = preview {
+                // Grow the preview in place while it moves up. Preserve the word clock.
+                y = start_y + (top_y - start_y) * progress;
+                alpha = 0.78 + 0.22 * progress;
+                if let Some(line) = &frame.snapshot.primary {
+                    let size = small + (settings.font_size - small) * progress;
+                    promoted_layout = create_text_layout(&self.renderer.dwrite, &line.text, size, width, true, false);
+                }
+            }
+            if let Some(line) = &old.snapshot.primary
+                && let Some((layout, metrics)) = create_text_layout(
+                    &self.renderer.dwrite, &line.text, settings.font_size, width, true, false,
+                )
+            {
+                let secondary = old.snapshot.secondary.as_deref().and_then(|text| {
+                    create_text_layout(&self.renderer.dwrite, text, small, width, false, old.snapshot.secondary_is_annotation)
+                });
+                let old_h = metrics.height + secondary.as_ref().map_or(0.0, |(_, m)| gap + m.height);
+                let old_y = (slide.height - old_h) * 0.5 - settings.font_size * progress;
+                fade(remaining, &|| unsafe {
+                    self.paint_primary(rt, old, logical_w, pad_x, metrics.height, old_y, &layout);
+                    if preview.is_none() && let Some((layout, _)) = &secondary {
+                        self.paint_secondary(rt, old, pad_x, old_y + metrics.height + gap, layout);
+                    }
+                });
+            }
+        }
+        let layout = promoted_layout.as_ref().map_or(primary_layout, |(layout, _)| layout);
+        fade(alpha, &|| unsafe {
+            self.paint_primary(rt, frame, logical_w, pad_x, primary_h, y, layout);
+        });
+        if let Some(layout) = secondary_layout {
+            let next_y = top_y + primary_h + gap + remaining * settings.font_size * 0.6;
+            fade(progress * progress, &|| unsafe {
+                self.paint_secondary(rt, frame, pad_x, next_y, layout);
+            });
+        }
+
+        // 4. Brief status dot in top-right when click-through lock is toggled via global hotkey.
+        if let Some(locked) = lock_flash {
+            let dot_color = if locked {
+                accent_color(frame.accent, 0.1, 0.95)
+            } else {
+                rgba(0.35, 0.92, 0.58, 0.95)
+            };
+            if let Ok(dot_brush) = unsafe { rt.CreateSolidColorBrush(&dot_color, None) } {
+                let dot = D2D1_ELLIPSE {
+                    point: vec2(logical_w - 14.0, 14.0).startPoint,
+                    radiusX: 4.0,
+                    radiusY: 4.0,
+                };
+                unsafe { rt.FillEllipse(&dot, &dot_brush) };
+            }
+        }
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    unsafe fn paint_primary(
+        &self, rt: &ID2D1DCRenderTarget, frame: &RenderFrame, logical_w: f32,
+        pad_x: f32, primary_h: f32, top_y: f32, primary_layout: &IDWriteTextLayout,
+    ) {
+        let settings = &frame.settings;
         // 2. Primary lyric line (or instrumental indicator / unlocked placeholder).
         let Some(shadow_soft) = (unsafe { rt.CreateSolidColorBrush(&rgba(0.0, 0.0, 0.0, 0.55), None) }).ok() else {
             return;
@@ -807,52 +989,43 @@ impl WindowState {
                 }
             }
         }
+    }
 
-        // 3. Optional secondary line (next lyric line, translation, or romanization).
-        if let Some(sec_layout) = secondary_layout {
-            let sec_origin = vec2(pad_x, top_y + primary_h + gap).startPoint;
-            for (dx, dy, brush) in [
-                (-0.8_f32, 0.0_f32, &shadow_soft),
-                (0.8, 0.0, &shadow_soft),
-                (0.0, 1.6, &shadow_drop),
-            ] {
-                let pt = vec2(sec_origin.X + dx, sec_origin.Y + dy).startPoint;
-                unsafe {
-                    rt.DrawTextLayout(
-                        pt,
-                        sec_layout,
-                        brush,
-                        D2D1_DRAW_TEXT_OPTIONS_ENABLE_COLOR_FONT,
-                    );
-                }
-            }
-            let sec_alpha = if frame.snapshot.secondary_is_annotation { 0.82 } else { 0.72 };
-            if let Ok(sec_brush) = unsafe { rt.CreateSolidColorBrush(&rgba(0.92, 0.94, 0.98, sec_alpha), None) } {
-                unsafe {
-                    rt.DrawTextLayout(
-                        sec_origin,
-                        sec_layout,
-                        &sec_brush,
-                        D2D1_DRAW_TEXT_OPTIONS_ENABLE_COLOR_FONT,
-                    );
-                }
+    unsafe fn paint_secondary(
+        &self, rt: &ID2D1DCRenderTarget, frame: &RenderFrame,
+        pad_x: f32, y: f32, sec_layout: &IDWriteTextLayout,
+    ) {
+        let Some(shadow_soft) = (unsafe { rt.CreateSolidColorBrush(&rgba(0.0, 0.0, 0.0, 0.55), None) }).ok() else {
+            return;
+        };
+        let Some(shadow_drop) = (unsafe { rt.CreateSolidColorBrush(&rgba(0.0, 0.0, 0.0, 0.78), None) }).ok() else {
+            return;
+        };
+        let sec_origin = vec2(pad_x, y).startPoint;
+        for (dx, dy, brush) in [
+            (-0.8_f32, 0.0_f32, &shadow_soft),
+            (0.8, 0.0, &shadow_soft),
+            (0.0, 1.6, &shadow_drop),
+        ] {
+            let pt = vec2(sec_origin.X + dx, sec_origin.Y + dy).startPoint;
+            unsafe {
+                rt.DrawTextLayout(
+                    pt,
+                    sec_layout,
+                    brush,
+                    D2D1_DRAW_TEXT_OPTIONS_ENABLE_COLOR_FONT,
+                );
             }
         }
-
-        // 4. Brief status dot in top-right when click-through lock is toggled via global hotkey.
-        if let Some(locked) = lock_flash {
-            let dot_color = if locked {
-                accent_color(frame.accent, 0.1, 0.95)
-            } else {
-                rgba(0.35, 0.92, 0.58, 0.95)
-            };
-            if let Ok(dot_brush) = unsafe { rt.CreateSolidColorBrush(&dot_color, None) } {
-                let dot = D2D1_ELLIPSE {
-                    point: vec2(logical_w - 14.0, 14.0).startPoint,
-                    radiusX: 4.0,
-                    radiusY: 4.0,
-                };
-                unsafe { rt.FillEllipse(&dot, &dot_brush) };
+        let sec_alpha = if frame.snapshot.secondary_is_annotation { 0.82 } else { 0.72 };
+        if let Ok(sec_brush) = unsafe { rt.CreateSolidColorBrush(&rgba(0.92, 0.94, 0.98, sec_alpha), None) } {
+            unsafe {
+                rt.DrawTextLayout(
+                    sec_origin,
+                    sec_layout,
+                    &sec_brush,
+                    D2D1_DRAW_TEXT_OPTIONS_ENABLE_COLOR_FONT,
+                );
             }
         }
     }
@@ -1091,7 +1264,20 @@ fn create_text_layout(
         let layout = dwrite
             .CreateTextLayout(&utf16, &format, max_width, max_height)
             .ok()?;
-        if !primary {
+        // Avoid orphaned words when a line is just a little too wide. For
+        // longer cues allow wrapping, then ellipsize at the two-row boundary
+        // instead of painting a third row across the preview.
+        if primary {
+            let mut metrics = DWRITE_TEXT_METRICS::default();
+            layout.GetMetrics(&mut metrics).ok()?;
+            if metrics.lineCount > 1 {
+                let range = DWRITE_TEXT_RANGE { startPosition: 0, length: utf16.len() as u32 };
+                let compact = if metrics.lineCount > 2 { 0.8 } else { 0.92 };
+                layout.SetFontSize(font_size * compact, range).ok()?;
+                layout.SetMaxHeight(font_size * compact * 2.9).ok()?;
+            }
+        }
+        {
             let trimming = DWRITE_TRIMMING {
                 granularity: DWRITE_TRIMMING_GRANULARITY_CHARACTER,
                 delimiter: 0,
@@ -1205,6 +1391,9 @@ fn run_thread(
             events,
             renderer,
             last_frame: None,
+            slide: None,
+            height: 0.0,
+            preview_y: None,
             visible: false,
             click_through: false,
             hovered: false,
@@ -1212,8 +1401,11 @@ fn run_thread(
             win_pos: [0, 0],
             last_saved_pos: None,
             positioned: false,
+            dragging: false,
+            pending_move: None,
             lock_flash: None,
-            hotkeys: (None, None),
+            hotkeys: [None; 3],
+            requested: [None; 3],
         }));
         let raw_state = Box::into_raw(state);
         SetWindowLongPtrW(hwnd, GWL_USERDATA, raw_state as isize);
@@ -1226,11 +1418,13 @@ fn run_thread(
         let _ = PostMessageW(Some(hwnd), WM_APP_COMMAND, WPARAM(0), LPARAM(0));
 
         let mut msg = MSG::default();
-        while GetMessageW(&mut msg, None, 0, 0).as_bool() {
+        while GetMessageW(&mut msg, None, 0, 0).0 > 0 {
+            if quick_search::key(&msg) { continue; }
             let _ = TranslateMessage(&msg);
             DispatchMessageW(&msg);
         }
 
+        quick_search::shutdown();
         hwnd_slot.store(0, Ordering::Release);
         CoUninitialize();
     }
@@ -1272,6 +1466,12 @@ unsafe extern "system" fn wnd_proc(
             let cell = unsafe { &*state_ptr };
             if let Ok(state) = cell.try_borrow() {
                 match wparam.0 as i32 {
+                    HOTKEY_SEARCH => {
+                        #[cfg(not(test))]
+                        if super::accept_global_hotkey(crate::desktop::hotkeys::Action::QuickSearch) {
+                            quick_search::toggle(&state.events);
+                        }
+                    }
                     HOTKEY_TOGGLE_OVERLAY => {
                         let _ = state.events.send(OverlayEvent::ToggleOverlay);
                     }
@@ -1280,6 +1480,9 @@ unsafe extern "system" fn wnd_proc(
                     }
                     _ => {}
                 }
+            } else {
+                // A nested Win32 call during a repaint must not swallow a press.
+                unsafe { let _ = PostMessageW(Some(hwnd), WM_HOTKEY, wparam, lparam); }
             }
             LRESULT(0)
         }
@@ -1341,17 +1544,24 @@ unsafe extern "system" fn wnd_proc(
                         hwnd,
                         WM_NCLBUTTONDOWN,
                         Some(WPARAM(HTCAPTION as usize)),
-                        Some(LPARAM(0)),
+                        Some(LPARAM(GetMessagePos() as isize)),
                     );
                 }
             }
             LRESULT(0)
         }
+        WM_ENTERSIZEMOVE => {
+            if let Ok(mut state) = unsafe { &*state_ptr }.try_borrow_mut() {
+                state.stop_slide();
+                state.dragging = true;
+            }
+            LRESULT(0)
+        }
         WM_EXITSIZEMOVE => {
             let mut rect = RECT::default();
-            if unsafe { GetWindowRect(hwnd, &mut rect) }.is_ok() {
-                let cell = unsafe { &*state_ptr };
-                if let Ok(mut state) = cell.try_borrow_mut() {
+            if let Ok(mut state) = unsafe { &*state_ptr }.try_borrow_mut() {
+                state.dragging = false;
+                if unsafe { GetWindowRect(hwnd, &mut rect) }.is_ok() {
                     let (work, virt) = screen_bounds();
                     let clamped = clamp_position(
                         Some([rect.left, rect.top]),
@@ -1362,9 +1572,14 @@ unsafe extern "system" fn wnd_proc(
                     state.win_pos = clamped;
                     state.last_saved_pos = Some(clamped);
                     state.positioned = true;
-                    let _ = state.events.send(OverlayEvent::Moved(clamped));
-                    state.repaint();
+                    if let Some(frame) = state.last_frame.as_mut() {
+                        frame.settings.position = Some(clamped);
+                    }
+                    if state.events.send(OverlayEvent::Moved(clamped)).is_ok() {
+                        state.pending_move = Some(clamped);
+                    }
                 }
+                state.repaint();
             }
             LRESULT(0)
         }
@@ -1380,14 +1595,25 @@ unsafe extern "system" fn wnd_proc(
                 } else {
                     // Re-entered while `repaint()` already holds the borrow: defer cleanly.
                     unsafe {
-                        let _ = PostMessageW(Some(hwnd), WM_DPICHANGED, wparam, lparam);
+                        let _ = PostMessageW(Some(hwnd), WM_DPICHANGED, wparam, LPARAM(0));
                     }
                 }
             }
             LRESULT(0)
         }
         WM_TIMER => {
-            if wparam.0 == LOCK_FLASH_TIMER_ID {
+            if wparam.0 == RETRY_HOTKEY_TIMER_ID {
+                if let Ok(mut state) = unsafe { &*state_ptr }.try_borrow_mut() {
+                    let keys = state.requested;
+                    state.sync_hotkeys(keys);
+                }
+            } else if wparam.0 == SLIDE_TIMER_ID {
+                if let Ok(mut state) = unsafe { &*state_ptr }.try_borrow_mut()
+                    && state.slide.is_some()
+                {
+                    state.repaint();
+                }
+            } else if wparam.0 == LOCK_FLASH_TIMER_ID {
                 unsafe {
                     let _ = KillTimer(Some(hwnd), LOCK_FLASH_TIMER_ID);
                 }
@@ -1426,5 +1652,133 @@ unsafe extern "system" fn wnd_proc(
             LRESULT(0)
         }
         _ => unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) },
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use super::super::state::OverlaySnapshot;
+    use crate::model::LyricsOverlaySettings;
+    use windows::Win32::Graphics::Gdi::GetBitmapBits;
+
+    // Read only the test window's own in-memory DIB on its owner thread.
+    pub(super) fn snapshot(state: &WindowState) -> Option<(bool, [i32; 2], image::RgbaImage)> {
+        let surface = state.renderer.surface.as_ref()?;
+        let mut rect = RECT::default();
+        let mut pixels = image::RgbaImage::new(surface.width as u32, surface.height as u32);
+        let len = pixels.len() as i32;
+        unsafe {
+            GetWindowRect(state.hwnd, &mut rect).ok()?;
+            if GetBitmapBits(surface.bitmap, len, pixels.as_mut_ptr().cast()) != len {
+                return None;
+            }
+        }
+        for pixel in pixels.pixels_mut() {
+            pixel.0.swap(0, 2);
+        }
+        Some((state.slide.is_some(), [rect.left, rect.top], pixels))
+    }
+
+    fn inspect(host: &OverlayHost) -> (bool, [i32; 2], image::RgbaImage) {
+        let (send, recv) = std::sync::mpsc::channel();
+        host.send(OverlayCommand::Inspect(send));
+        recv.recv_timeout(Duration::from_secs(5)).expect("native overlay frame")
+    }
+
+    fn frame(cue: usize, title: &str, next: &str) -> RenderFrame {
+        RenderFrame {
+            animate: true,
+            settings: LyricsOverlaySettings { enabled: true, width: 440.0, ..Default::default() },
+            snapshot: OverlaySnapshot {
+                cue,
+                primary: Some(OverlayLine {
+                    text: title.into(), segments: Vec::new(), progress: 0.5,
+                    word_timed: false, instrumental: false,
+                }),
+                secondary: Some(next.into()),
+                secondary_is_annotation: false,
+                is_playing: true,
+            },
+            accent: [210, 80, 120],
+            placeholder: None,
+        }
+    }
+
+    #[test]
+    fn native_hotkeys_recover_from_a_busy_binding_without_losing_fast_presses() {
+        let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+        let host = OverlayHost::start(tx).unwrap();
+        let hwnd = HWND(host.hwnd.load(Ordering::Acquire) as _);
+        // Reserve Ctrl+Alt+Shift+F23 on the test thread, without simulating keyboard input.
+        let key = Win32Hotkey { modifiers: 0x4007, vk: 0x86 };
+        let reserve = || unsafe { RegisterHotKey(None, 77, HOT_KEY_MODIFIERS(key.modifiers), key.vk) };
+        reserve().unwrap();
+        host.send(OverlayCommand::SetHotkeys([Some(key), None, None]));
+        unsafe {
+            SendMessageW(hwnd, WM_APP_COMMAND, None, None);
+            UnregisterHotKey(None, 77).unwrap();
+            assert_eq!(rx.try_recv().unwrap(), OverlayEvent::ShortcutBusy);
+            SendMessageW(hwnd, WM_TIMER, Some(WPARAM(RETRY_HOTKEY_TIMER_ID)), None);
+            assert!(reserve().is_err());
+            for id in [HOTKEY_TOGGLE_OVERLAY, HOTKEY_TOGGLE_OVERLAY, HOTKEY_TOGGLE_LOCK] {
+                SendMessageW(hwnd, WM_HOTKEY, Some(WPARAM(id as usize)), None);
+            }
+            assert_eq!(rx.try_recv().unwrap(), OverlayEvent::ToggleOverlay);
+            assert_eq!(rx.try_recv().unwrap(), OverlayEvent::ToggleOverlay);
+            assert_eq!(rx.try_recv().unwrap(), OverlayEvent::ToggleLock);
+            host.send(OverlayCommand::SetHotkeys([None; 3]));
+            SendMessageW(hwnd, WM_APP_COMMAND, None, None);
+            reserve().unwrap();
+            UnregisterHotKey(None, 77).unwrap();
+        }
+        host.shutdown();
+    }
+
+    #[test]
+    fn native_slide_and_move_keep_the_latest_position() {
+        let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+        let host = OverlayHost::start(tx).expect("Win32 overlay");
+        let hwnd = HWND(host.hwnd.load(Ordering::Acquire) as _);
+        host.send(OverlayCommand::Render(frame(0, "Первая строка", "Следующая строка")));
+        let (active, _, start) = inspect(&host);
+        assert!(!active);
+        let mut next = frame(1, "Следующая строка", "Ещё одна строка");
+        host.send(OverlayCommand::Render(next.clone()));
+        std::thread::sleep(Duration::from_millis(70));
+        let (active, _, mid) = inspect(&host);
+        assert!(active);
+        std::thread::sleep(Duration::from_millis(350));
+        let (active, _, end) = inspect(&host);
+        assert!(!active);
+        assert!(start != mid && mid != end);
+        if let Some(dir) = std::env::var_os("JUNIPER_SNAPSHOTS") {
+            let dir = std::path::PathBuf::from(dir);
+            std::fs::create_dir_all(&dir).unwrap();
+            for (name, image) in [("start", start), ("mid", mid), ("end", end)] {
+                image.save(dir.join(format!("overlay-{name}.png"))).unwrap();
+            }
+        }
+
+        // Send the system move-loop messages to our own hidden HWND.
+        unsafe {
+            SendMessageW(hwnd, WM_ENTERSIZEMOVE, None, None);
+            SetWindowPos(hwnd, None, 45, 80, 0, 0, SWP_NOSIZE | SWP_NOACTIVATE
+                | windows::Win32::UI::WindowsAndMessaging::SWP_NOZORDER).unwrap();
+        }
+        next.snapshot.primary.as_mut().unwrap().progress = 0.8;
+        host.send(OverlayCommand::Render(next.clone()));
+        assert_eq!(inspect(&host).1, [45, 80]);
+        unsafe { SendMessageW(hwnd, WM_EXITSIZEMOVE, None, None); }
+        assert_eq!(rx.try_recv().unwrap(), OverlayEvent::Moved([45, 80]));
+        host.send(OverlayCommand::Render(next.clone()));
+        assert_eq!(inspect(&host).1, [45, 80]);
+        next.settings.position = Some([45, 80]);
+        host.send(OverlayCommand::Render(next.clone()));
+        assert_eq!(inspect(&host).1, [45, 80]);
+        next.settings.position = None;
+        host.send(OverlayCommand::Render(next));
+        assert_ne!(inspect(&host).1, [45, 80]);
+        host.shutdown();
     }
 }

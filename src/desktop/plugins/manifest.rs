@@ -436,9 +436,9 @@ pub struct SettingTranslation {
 const RESERVED: [&str; 3] = ["juniper", "theme-", "builtin"];
 
 /// The glyphs a page may use as its sidebar icon (`controls::Glyph`).
-pub const PAGE_ICONS: [&str; 13] = [
+pub const PAGE_ICONS: [&str; 14] = [
     "note", "star", "home", "browse", "library", "album", "artist", "playlist", "history", "lyrics", "queue", "info",
-    "stats",
+    "stats", "scrobble",
 ];
 
 pub(super) fn valid_id(id: &str) -> bool {

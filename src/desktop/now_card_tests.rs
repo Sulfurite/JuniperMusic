@@ -32,7 +32,7 @@ fn close(actual: f64, expected: f64) -> bool {
 }
 
 /// The card has one shape in every palette and appearance: 52 px inside the title bar,
-/// the artwork flush left at full height, the favourite and the menu either side of the
+/// the artwork flush left at full height, the favourite and quality indicator either side of the
 /// centred text, the progress on its bottom edge across its whole width, and the date
 /// a tab as wide as its content hanging centred from the card's bottom edge.
 #[test]
@@ -67,7 +67,9 @@ fn the_song_card_keeps_its_shape_in_every_palette() {
                 assert!(close(art.x, now.x) && close(art.y, now.y), "{art:?} flush in {now:?} {case}");
                 assert!(close(art.height, now.height) && close(art.width, art.height), "{art:?} {case}");
                 assert!(favorite.x >= art.x + art.width - 0.5 && favorite.x + favorite.width <= meta.x + 0.5, "{favorite:?} {meta:?} {case}");
-                assert!(menu.x >= meta.x + meta.width - 0.5 && menu.x + menu.width <= now.x + now.width + 0.5, "{menu:?} {meta:?} {case}");
+                let quality = doc.rect(".now .quality-badge").unwrap();
+                assert!(menu.x >= title.x + title.width - 0.5 && menu.x + menu.width <= meta.x + meta.width + 0.5, "{menu:?} {meta:?} {case}");
+                assert!(quality.x >= meta.x + meta.width - 0.5 && quality.x + quality.width <= now.x + now.width + 0.5, "{quality:?} {case}");
                 assert!(title.x >= meta.x - 0.5 && title.x + title.width <= meta.x + meta.width + 0.5, "{title:?} {meta:?} {case}");
                 let centre = (art.x + art.width + now.x + now.width) / 2.0;
                 assert!((title.x + title.width / 2.0 - centre).abs() <= 1.0, "{title:?} centred {case}");

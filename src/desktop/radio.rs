@@ -387,6 +387,9 @@ pub(super) fn StationNowPlaying(station: Station) -> Element {
                     span { title: "{line}", "{line}" }
                 }
             }
+            if !mini {
+                super::signal_path_ui::QualityBadge { radio: true }
+            }
             if duration > 0 && !mini {
                 div { class: "now-progress",
                     div { class: "now-times", "aria-hidden": "true",
