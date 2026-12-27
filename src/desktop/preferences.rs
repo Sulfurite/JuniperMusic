@@ -287,8 +287,8 @@ fn GeneralSettings() -> Element {
                 change: move |checked| ui.settings(|s| s.minimize_to_tray = checked),
             }
             Switch {
-                label: t("Запускать свёрнутым в трей"),
-                hint: t("Открывать приложение скрытым в области уведомлений."),
+                label: t("Сворачивать в трей при автозапуске"),
+                hint: t("Только при входе в Windows. При запуске вручную окно откроется как обычно."),
                 checked: player.settings.start_minimized_to_tray,
                 change: move |checked| ui.settings(|s| s.start_minimized_to_tray = checked),
             }

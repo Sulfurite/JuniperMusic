@@ -80,6 +80,8 @@ pub enum Event {
     PlaylistSaved(u64, Result<Option<Box<catalog::Collection>>, ApiError>),
 }
 
+type QuickSearchReply = tokio::sync::oneshot::Sender<Result<Arc<Page>, ApiError>>;
+
 pub enum Command {
     Connect(CorePaths, f32, bool),
     RetryCatalog,
@@ -96,7 +98,7 @@ pub enum Command {
     /// The search window's query; a newer one replaces it, `None` cancels it.
     Search(u64, Option<ViewQuery>),
     // A separate job so a desktop query never cancels the in-app song picker.
-    QuickSearch(Option<(ViewQuery, tokio::sync::oneshot::Sender<Result<Arc<Page>, ApiError>>)>),
+    QuickSearch(Option<(ViewQuery, QuickSearchReply)>),
     CollectionTracks(u64, Box<crate::catalog::Collection>),
     Wave(u64, crate::model::WaveMode, Track, Vec<String>),
     StationTracks(u64, Box<crate::radio::Station>),

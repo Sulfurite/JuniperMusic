@@ -1775,11 +1775,13 @@ mod tests {
 
         let directory = tempfile::tempdir().unwrap();
         let path = directory.path().join("settings.json");
-        let mut settings = Settings::default();
-        settings.minimize_to_tray = true;
-        settings.start_minimized_to_tray = true;
-        settings.launch_at_startup = true;
-        settings.pause_on_device_disconnect = false;
+        let settings = Settings {
+            minimize_to_tray: true,
+            start_minimized_to_tray: true,
+            launch_at_startup: true,
+            pause_on_device_disconnect: false,
+            ..Settings::default()
+        };
         settings.save(&path).unwrap();
         let loaded = Settings::load(&path);
         assert!(loaded.minimize_to_tray);
@@ -1798,16 +1800,18 @@ mod tests {
         let restored = Settings::load(&path);
         assert_eq!(restored.lyrics_overlay, LyricsOverlaySettings::default());
 
-        let mut custom = Settings::default();
-        custom.lyrics_overlay = LyricsOverlaySettings {
-            enabled: true,
-            click_through: true,
-            lines: 9,
-            secondary_mode: OverlaySecondaryMode::Translation,
-            font_size: 99.0,
-            opacity: -0.5,
-            width: 120.0,
-            position: Some([120, 840]),
+        let custom = Settings {
+            lyrics_overlay: LyricsOverlaySettings {
+                enabled: true,
+                click_through: true,
+                lines: 9,
+                secondary_mode: OverlaySecondaryMode::Translation,
+                font_size: 99.0,
+                opacity: -0.5,
+                width: 120.0,
+                position: Some([120, 840]),
+            },
+            ..Settings::default()
         };
         custom.save(&path).unwrap();
         let loaded = Settings::load(&path).lyrics_overlay;

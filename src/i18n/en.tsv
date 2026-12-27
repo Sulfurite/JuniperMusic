@@ -186,6 +186,9 @@ Apple Music временно ограничил запросы. Попробуй
 Очистить очередь?	Clear the queue?
 Подбираем треки для волны…	Picking tracks for the wave…
 Поиск	Search
+Быстрые действия	Quick actions
+Поиск в Apple Music	Search Apple Music
+Поиск в медиатеке	Search library
 Поиск поверх окон	Search over other windows
 Не удалось зарегистрировать глобальное сочетание. Измените его в настройках.	Could not register the global shortcut. Change it in Settings.
 Введите название трека или имя артиста	Type a song title or artist name
@@ -1008,8 +1011,8 @@ Spotify (из кэша)	Spotify (cached)
 Системный трей	System tray
 Сворачивать в трей при закрытии окна	Minimize to tray on close
 Кнопка закрытия скрывает окно в область уведомлений вместо выхода.	Closing the window hides it to the notification area instead of quitting.
-Запускать свёрнутым в трей	Start minimized to tray
-Открывать приложение скрытым в области уведомлений.	Launch the app hidden in the notification area.
+Сворачивать в трей при автозапуске	Start in the tray at sign-in
+Только при входе в Windows. При запуске вручную окно откроется как обычно.	Only when signing in to Windows. Opening the app manually shows the window as usual.
 Запускать вместе с Windows	Launch at Windows startup
 Автоматически запускать Juniper Music при входе в систему.	Start Juniper Music automatically when you sign in.
 Не удалось обновить автозапуск Windows.	Could not update Windows startup setting.

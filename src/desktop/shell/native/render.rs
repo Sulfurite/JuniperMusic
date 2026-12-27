@@ -764,7 +764,7 @@ pub(super) fn run(app: fn() -> Element, settings: &Settings, event_loop: winit::
         app: BlitzApplication::new(proxy),
         pending: Some(config),
         window: None,
-        start_hidden: cfg!(windows) && settings.start_minimized_to_tray,
+        start_hidden: crate::desktop::tray::start_hidden(settings, crate::instance::launched_at_login()),
         scrolls: HashMap::new(),
         wheel: None,
         hover_stale: None,

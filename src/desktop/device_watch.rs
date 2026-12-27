@@ -510,10 +510,10 @@ mod platform {
                 }
                 let (notify_tx, mut notify_rx) = unbounded_channel::<()>();
                 let (raw_tx, raw_rx) = mpsc::channel::<RawEvent>();
-                if let Ok(mut slot) = CONTROL.lock() {
-                    if let Some(previous) = slot.replace(raw_tx.clone()) {
-                        let _ = previous.send(RawEvent::Shutdown);
-                    }
+                if let Ok(mut slot) = CONTROL.lock()
+                    && let Some(previous) = slot.replace(raw_tx.clone())
+                {
+                    let _ = previous.send(RawEvent::Shutdown);
                 }
                 let spawned = thread::Builder::new()
                     .name("audio-device-watch".into())

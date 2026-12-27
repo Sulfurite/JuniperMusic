@@ -508,7 +508,7 @@ impl Artwork {
 
     fn aspect_ratio(&self) -> Option<f32> {
         let (width, height) = self.width.zip(self.height)?;
-        (width > 0 && height > 0).then(|| width as f32 / height as f32)
+        (width > 0 && height > 0).then_some(width as f32 / height as f32)
     }
 
     fn landscape_portrait(&self) -> Option<String> {

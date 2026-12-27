@@ -425,12 +425,8 @@ mod tests {
     use super::*;
 
     fn sample_path(
-        codec: &str,
-        src_rate: u32,
-        src_bits: u8,
-        mode: &str,
-        out_rate: u32,
-        out_bits: u8,
+        (codec, src_rate, src_bits): (&str, u32, u8),
+        (mode, out_rate, out_bits): (&str, u32, u8),
         dsp: Vec<DspStage>,
         bit_perfect: bool,
     ) -> SignalPath {
@@ -464,26 +460,22 @@ mod tests {
 
     #[test]
     fn bit_perfect_requires_lossless_exclusive_matching_rate_and_no_dsp() {
-        let perfect = sample_path("alac", 96_000, 24, "exclusive", 96_000, 32, vec![], true);
+        let perfect = sample_path(("alac", 96_000, 24), ("exclusive", 96_000, 32), vec![], true);
         assert!(perfect.evaluate_bit_perfect());
         assert_eq!(perfect.grade(), SignalGrade::BitPerfect);
         assert_eq!(perfect.badge(), Some(QualityBadge::HiRes));
 
-        let shared = sample_path("alac", 96_000, 24, "shared", 96_000, 24, vec![], true);
+        let shared = sample_path(("alac", 96_000, 24), ("shared", 96_000, 24), vec![], true);
         assert!(!shared.evaluate_bit_perfect());
         assert_eq!(shared.grade(), SignalGrade::HighQuality);
 
-        let resampled = sample_path("alac", 96_000, 24, "exclusive", 48_000, 24, vec![], true);
+        let resampled = sample_path(("alac", 96_000, 24), ("exclusive", 48_000, 24), vec![], true);
         assert!(!resampled.evaluate_bit_perfect());
         assert!(resampled.is_resampled());
 
         let with_dsp = sample_path(
-            "alac",
-            44_100,
-            16,
-            "exclusive",
-            44_100,
-            16,
+            ("alac", 44_100, 16),
+            ("exclusive", 44_100, 16),
             vec![DspStage {
                 kind: "equalizer".into(),
                 name: "Equalizer".into(),
@@ -495,12 +487,12 @@ mod tests {
         assert_eq!(with_dsp.grade(), SignalGrade::Enhanced);
         assert_eq!(with_dsp.badge(), Some(QualityBadge::Lossless));
 
-        let aac = sample_path("aac", 44_100, 16, "exclusive", 44_100, 16, vec![], true);
+        let aac = sample_path(("aac", 44_100, 16), ("exclusive", 44_100, 16), vec![], true);
         assert!(!aac.evaluate_bit_perfect());
         assert_eq!(aac.grade(), SignalGrade::Standard);
         assert_eq!(aac.badge(), Some(QualityBadge::Aac));
 
-        let mp3 = sample_path("mp3", 44_100, 16, "exclusive", 44_100, 16, vec![], true);
+        let mp3 = sample_path(("mp3", 44_100, 16), ("exclusive", 44_100, 16), vec![], true);
         assert!(!mp3.evaluate_bit_perfect());
         assert_eq!(mp3.grade(), SignalGrade::Standard);
         assert_eq!(mp3.badge(), Some(QualityBadge::Mp3));
@@ -509,12 +501,8 @@ mod tests {
     #[test]
     fn stages_show_source_dsp_resampling_and_output() {
         let path = sample_path(
-            "alac",
-            96_000,
-            24,
-            "shared",
-            48_000,
-            24,
+            ("alac", 96_000, 24),
+            ("shared", 48_000, 24),
             vec![DspStage {
                 kind: "normalization".into(),
                 name: "LUFS Normalization".into(),
@@ -536,7 +524,7 @@ mod tests {
 
     #[test]
     fn fallback_notices_map_all_reasons() {
-        let mut path = sample_path("alac", 48_000, 24, "shared", 48_000, 24, vec![], false);
+        let mut path = sample_path(("alac", 48_000, 24), ("shared", 48_000, 24), vec![], false);
         assert!(path.fallback_notices().is_empty());
         path.output.device_fallback = true;
         path.output.exclusive_fallback = "busy".into();

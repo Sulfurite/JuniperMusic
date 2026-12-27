@@ -209,13 +209,13 @@ pub fn smart_shuffle<R: Rng + ?Sized>(
         let rem = n - step;
 
         // Lookahead: if one non-empty artist != prev_artist now holds > half of the remaining
-        // slots (count * 2 >= rem + 1), we must place one of its tracks now so we are not
+        // slots (count * 2 > rem), we must place one of its tracks now so we are not
         // forced into consecutive tracks by that artist at the tail.
         let forced_artist = artist_counts
             .iter()
             .enumerate()
             .skip(1)
-            .find_map(|(id, &count)| (id != prev_artist && count * 2 >= rem + 1).then_some(id));
+            .find_map(|(id, &count)| (id != prev_artist && count * 2 > rem).then_some(id));
 
         let chosen = if let Some(forced) = forced_artist {
             pick_uniform(&mut fresh, |e| e.artist_id == forced, rng)

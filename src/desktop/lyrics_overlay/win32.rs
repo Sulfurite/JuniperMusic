@@ -98,6 +98,7 @@ pub(super) enum OverlayCommand {
     Hide,
     SetHotkeys([Option<Win32Hotkey>; 3]),
     ToggleSearch,
+    Home(u64, quick_search::Home),
     Results(u64, Result<Vec<crate::model::Track>, &'static str>),
     FlashLock(bool),
     #[cfg(test)]
@@ -109,6 +110,8 @@ pub(super) enum OverlayCommand {
 #[derive(Debug, PartialEq, Eq)]
 pub(super) enum OverlayEvent {
     Query(u64, String, bool),
+    DismissSearch,
+    QuickAction(quick_search::Action),
     Play(Box<crate::model::Track>, bool),
     ShortcutBusy,
     Moved([i32; 2]),
@@ -385,6 +388,7 @@ impl WindowState {
                 }
                 OverlayCommand::SetHotkeys(keys) => self.sync_hotkeys(keys),
                 OverlayCommand::ToggleSearch => quick_search::toggle(&self.events),
+                OverlayCommand::Home(id, home) => quick_search::home(id, home),
                 OverlayCommand::Results(id, result) => quick_search::results(id, result),
                 OverlayCommand::FlashLock(locked) => {
                     self.lock_flash = Some((locked, Instant::now() + Duration::from_millis(u64::from(LOCK_FLASH_MS))));
@@ -770,10 +774,10 @@ impl WindowState {
             radiusX: 16.0,
             radiusY: 16.0,
         };
-        if scrim_alpha > 0.005 {
-            if let Ok(bg_brush) = unsafe { rt.CreateSolidColorBrush(&rgba(0.055, 0.065, 0.095, scrim_alpha), None) } {
-                unsafe { rt.FillRoundedRectangle(&card, &bg_brush) };
-            }
+        if scrim_alpha > 0.005
+            && let Ok(bg_brush) = unsafe { rt.CreateSolidColorBrush(&rgba(0.055, 0.065, 0.095, scrim_alpha), None) }
+        {
+            unsafe { rt.FillRoundedRectangle(&card, &bg_brush) };
         }
 
         let border_color = if unlocked && self.hovered {
@@ -785,11 +789,11 @@ impl WindowState {
         } else {
             None
         };
-        if let Some(color) = border_color {
-            if let Ok(border_brush) = unsafe { rt.CreateSolidColorBrush(&color, None) } {
-                let stroke = if unlocked && self.hovered { 1.5 } else { 1.0 };
-                unsafe { rt.DrawRoundedRectangle(&card, &border_brush, stroke, None) };
-            }
+        if let Some(color) = border_color
+            && let Ok(border_brush) = unsafe { rt.CreateSolidColorBrush(&color, None) }
+        {
+            let stroke = if unlocked && self.hovered { 1.5 } else { 1.0 };
+            unsafe { rt.DrawRoundedRectangle(&card, &border_brush, stroke, None) };
         }
 
         // Subtle drag handle pill at top center while unlocked.
@@ -1141,10 +1145,9 @@ unsafe fn apply_line_highlight(
             let _ = unsafe { layout.SetDrawingEffect(&brush, range) };
         } else if let Ok(blend_brush) = unsafe {
             rt.CreateSolidColorBrush(&accent_color(accent, 0.65, 0.46 + 0.54 * p), None)
-        } {
-            if let Ok(unk) = blend_brush.cast::<IUnknown>() {
-                let _ = unsafe { layout.SetDrawingEffect(&unk, range) };
-            }
+        } && let Ok(unk) = blend_brush.cast::<IUnknown>()
+        {
+            let _ = unsafe { layout.SetDrawingEffect(&unk, range) };
         }
     }
 }

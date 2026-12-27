@@ -150,8 +150,8 @@ pub fn compute_at(
 
     let mut track_acc: HashMap<String, (Track, u32, u64)> = HashMap::new();
     let mut artist_acc: HashMap<String, (String, u32, u64, Option<String>, Track)> = HashMap::new();
-    let mut album_acc: HashMap<(String, String), (String, String, u32, u64, Option<String>, Track)> =
-        HashMap::new();
+    type AlbumTotals = (String, String, u32, u64, Option<String>, Track);
+    let mut album_acc: HashMap<(String, String), AlbumTotals> = HashMap::new();
     let mut unique_track_keys: HashSet<String> = HashSet::new();
     let mut unique_artist_keys: HashSet<String> = HashSet::new();
 

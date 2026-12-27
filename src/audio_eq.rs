@@ -10,7 +10,7 @@ pub const STANDARD_10_FREQS: [f64; 10] = [
     31.0, 62.0, 125.0, 250.0, 500.0, 1000.0, 2000.0, 4000.0, 8000.0, 16000.0,
 ];
 pub const STANDARD_GRAPHIC_Q: f64 = 1.41;
-pub const DEFAULT_SHELF_Q: f64 = 0.7071;
+pub const DEFAULT_SHELF_Q: f64 = std::f64::consts::FRAC_1_SQRT_2;
 pub const MIN_PREAMP_DB: f64 = -24.0;
 pub const MAX_PREAMP_DB: f64 = 12.0;
 pub const MIN_BAND_GAIN_DB: f64 = -24.0;

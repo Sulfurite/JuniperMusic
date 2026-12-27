@@ -236,7 +236,7 @@ pub(crate) fn encode_tooltip_utf16(text: &str) -> [u16; 128] {
 /// Converts packed RGBA8 pixel bytes into little-endian `0xAARRGGBB` words for a 32-bit Win32 DIB.
 #[cfg_attr(not(windows), allow(dead_code))]
 pub(crate) fn rgba_to_bgra_u32(rgba: &[u8]) -> Vec<u32> {
-    rgba.chunks_exact(4)
+    rgba.as_chunks::<4>().0.iter()
         .map(|px| {
             u32::from(px[3]) << 24
                 | u32::from(px[0]) << 16
@@ -282,7 +282,13 @@ pub(crate) fn format_startup_command(exe: &Path) -> Option<String> {
         out.push('\\');
     }
     out.push('"');
+    out.push(' ');
+    out.push_str(crate::instance::AUTOSTART_ARG);
     Some(out)
+}
+
+pub(crate) fn start_hidden(settings: &crate::model::Settings, login: bool) -> bool {
+    login && settings.launch_at_startup && settings.start_minimized_to_tray
 }
 
 /// Returns whether a registry `Run` string points to `exe`.
@@ -460,7 +466,7 @@ mod platform {
         #[cfg(test)]
         {
             let _ = enabled;
-            return Ok(());
+            Ok(())
         }
         #[cfg(not(test))]
         {
@@ -1009,22 +1015,35 @@ mod tests {
     }
 
     #[test]
+    fn only_a_login_launch_can_start_hidden() {
+        for launch_at_startup in [false, true] {
+            for start_minimized_to_tray in [false, true] {
+                let mut settings = crate::model::Settings::default();
+                settings.launch_at_startup = launch_at_startup;
+                settings.start_minimized_to_tray = start_minimized_to_tray;
+                assert!(!start_hidden(&settings, false));
+                assert_eq!(start_hidden(&settings, true), launch_at_startup && start_minimized_to_tray);
+            }
+        }
+    }
+
+    #[test]
     fn startup_command_quotes_and_escapes_paths_safely() {
         assert_eq!(
             format_startup_command(Path::new(r"C:\Program Files\Juniper Music\juniper-music.exe")),
-            Some(r#""C:\Program Files\Juniper Music\juniper-music.exe""#.to_owned())
+            Some(r#""C:\Program Files\Juniper Music\juniper-music.exe" --autostart"#.to_owned())
         );
         assert_eq!(
             format_startup_command(Path::new(r"C:\Users\Иван\AppData\Local\Juniper\app.exe")),
-            Some(r#""C:\Users\Иван\AppData\Local\Juniper\app.exe""#.to_owned())
+            Some(r#""C:\Users\Иван\AppData\Local\Juniper\app.exe" --autostart"#.to_owned())
         );
         assert_eq!(
             format_startup_command(Path::new(r#"C:\Odd "Dir"\app.exe"#)),
-            Some(r#""C:\Odd \"Dir\"\app.exe""#.to_owned())
+            Some(r#""C:\Odd \"Dir\"\app.exe" --autostart"#.to_owned())
         );
         assert_eq!(
             format_startup_command(Path::new(r#"C:\Odd\"Dir\"#)),
-            Some(r#""C:\Odd\\\"Dir\\""#.to_owned())
+            Some(r#""C:\Odd\\\"Dir\\" --autostart"#.to_owned())
         );
         assert_eq!(format_startup_command(Path::new("")), None);
         assert_eq!(format_startup_command(Path::new("   ")), None);
@@ -1034,7 +1053,7 @@ mod tests {
 
         let exe = Path::new(r"C:\Program Files\Juniper Music\juniper-music.exe");
         assert!(matches_startup_command(
-            r#""c:\program files\juniper music\juniper-music.exe""#,
+            r#""c:\program files\juniper music\juniper-music.exe" --autostart"#,
             exe
         ));
         assert!(matches_startup_command(

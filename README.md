@@ -87,7 +87,7 @@ All shortcuts can be customized, disabled, or reset under **Settings → General
 | Previous or next track | `Ctrl+Left` or `Ctrl+Right` |
 | Adjust volume | `Ctrl+Up` or `Ctrl+Down` |
 | Search | `Ctrl+K` or `Ctrl+F` |
-| Search over other windows (Windows) | `Ctrl+Alt+K` opens a separate song search. `Ctrl+Tab` switches catalog/library, arrows select a song, `Enter` plays, `Ctrl+Enter` queues it next, `Esc` dismisses. |
+| Search over other windows (Windows) | `Ctrl+Alt+K` opens a separate song search with quick actions and recently played songs. `Ctrl+Tab` switches catalog/library, arrows select a song, `Enter` plays, `Ctrl+Enter` queues it next, `Esc` dismisses. |
 | Switch between Apple Music and library search | `Ctrl+Tab` in search |
 | Queue the selected song or collection next | `Ctrl+Enter` in search |
 | Move between controls / dismiss a dialog | `Tab`, `Shift+Tab` / `Esc` |

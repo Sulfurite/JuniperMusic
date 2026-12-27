@@ -160,7 +160,10 @@ mod platform {
     fn search(ui: Ui, host: Arc<OverlayHost>, id: u64, term: String, library: bool) {
         use crate::{catalog::{ApiError, ViewQuery}, engine::Command, i18n::t};
         if term.is_empty() {
-            ui.player.peek().send(Command::QuickSearch(None));
+            let player = ui.player.peek();
+            player.send(Command::QuickSearch(None));
+            let home = super::win32::quick_search::Home::from_player(&player);
+            host.send(OverlayCommand::Home(id, home));
             return;
         }
         let (reply, result) = tokio::sync::oneshot::channel();
@@ -194,10 +197,10 @@ mod platform {
             return;
         };
         let host = Arc::new(host);
-        if let Ok(mut slot) = ACTIVE_HOST.lock() {
-            if let Some(previous) = slot.replace(host.clone()) {
-                previous.shutdown();
-            }
+        if let Ok(mut slot) = ACTIVE_HOST.lock()
+            && let Some(previous) = slot.replace(host.clone())
+        {
+            previous.shutdown();
         }
 
         let mut last_frame: Option<RenderFrame> = None;
@@ -217,10 +220,10 @@ mod platform {
             }
 
             let enabled = frame.settings.enabled;
-            if let Some(prev_lock) = last_click_through {
-                if enabled && prev_lock != frame.settings.click_through {
-                    host.send(OverlayCommand::FlashLock(frame.settings.click_through));
-                }
+            if let Some(prev_lock) = last_click_through
+                && enabled && prev_lock != frame.settings.click_through
+            {
+                host.send(OverlayCommand::FlashLock(frame.settings.click_through));
             }
             last_click_through = Some(frame.settings.click_through);
 
@@ -269,6 +272,15 @@ mod platform {
                             ui.update(|p| p.notice(crate::i18n::t("Не удалось зарегистрировать глобальное сочетание. Измените его в настройках.")));
                         }
                         OverlayEvent::Query(id, term, library) => search(ui, host.clone(), id, term, library),
+                        OverlayEvent::DismissSearch => ui.player.peek().send(crate::engine::Command::QuickSearch(None)),
+                        OverlayEvent::QuickAction(action) => {
+                            use super::win32::quick_search::Action;
+                            match action {
+                                Action::Play | Action::Pause => ui.transport(Player::toggle),
+                                Action::Next => ui.transport(|p| p.next(false)),
+                                Action::Lyrics => ui.update(Player::toggle_overlay),
+                            }
+                        }
                         OverlayEvent::Play(track, next) => {
                             use crate::desktop::player::TrackAction;
                             if ui.player.peek().has_catalog() {

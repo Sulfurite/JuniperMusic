@@ -2,6 +2,13 @@
 //! failed on the session the first one holds): it brings the open window forward, which says
 //! the app is already open, and exits.
 
+/// Only the Windows Run entry passes this marker. Manual opens and restarts stay visible.
+pub(crate) const AUTOSTART_ARG: &str = "--autostart";
+
+pub(crate) fn launched_at_login() -> bool {
+    cfg!(windows) && std::env::args_os().nth(1).is_some_and(|arg| arg == AUTOSTART_ARG)
+}
+
 /// The name both launches agree on: a mutex for "is one running", and a window message the
 /// running one answers.
 #[cfg(windows)]
@@ -48,6 +55,10 @@ pub fn claim() -> bool {
             let _ = PENDING.set(event.0 as usize);
         }
         return true;
+    }
+    // A login launch that loses a race to another instance must not unhide it.
+    if launched_at_login() {
+        return false;
     }
     // SAFETY: static NUL-terminated name; broadcasting a registered message reaches only the
     // windows that registered it (the running Juniper Music); the running one may then take

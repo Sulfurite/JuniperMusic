@@ -7,18 +7,30 @@ All notable changes to Juniper Music are listed here. The format follows
 
 ## [Unreleased]
 
+## [0.2.2] - 2026-12-27
+
 ### Added
+- Press `Ctrl+Alt+K` to search Apple Music or your library over other windows.
+  The popup includes playback controls and recently played songs.
+- Desktop lyrics with animated line transitions and word highlighting.
+  Use `Ctrl+Shift+L` to show lyrics and `Ctrl+Shift+K` to lock their position.
+- Windows tray controls, optional launch at sign-in and pause on device disconnect.
+- WASAPI output selection, exclusive mode, signal path details and an equalizer with AutoEQ.
+- Listening statistics, smarter shuffle, multi-selection, duplicate removal and enlarged artwork.
+- Resume playback from the saved track position.
 - Watchdog automatically restarts Juniper if the main window stops responding for 30 seconds
   (with at least 1 GB of free memory), writing a hang minidump beside `crash.log`, flushing
   `juniper.log`, and enforcing a 3-restart / 10-minute cooldown to avoid restart loops.
-- `Ctrl+R` performs a graceful restart of Juniper (saving settings and shutting down Native Core)
-  unless rebound to another action.
 - Last.fm adds optional toggles (off by default) to send only the primary artist and strip
   ` - EP` / ` - Single` suffixes from album names.
 - Native Core is assigned to a Windows Job Object (`JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE`) so
   child processes exit cleanly even after a crash or forced restart.
 
 ### Changed
+- The player card keeps the title centered and the track menu in place while the stream
+  loads. Select the quality icon to see the signal path.
+- Last.fm has a separate scrobbling icon and can use Apple Music primary artist information.
+- Background rendering uses fewer redraws.
 - Last.fm clears "now playing" on pause or stop (ignoring unsupported-method errors quietly),
   sends remaining track duration, and scrobbles when a song finishes, loops, or is skipped
   (persisting pending scrobbles across restarts).
@@ -29,6 +41,11 @@ All notable changes to Juniper Music are listed here. The format follows
   on slow connections without excessive Hi-Res memory usage.
 - The release workflow uploads artifacts to an existing GitHub release for the tag if one
   was already created manually.
+
+### Fixed
+- Opening Juniper manually shows the window even when startup to the tray is enabled.
+- Desktop lyrics stay in place while dragging. Busy global shortcuts are retried.
+- Tab navigation skips the sidebar divider. Use the arrow keys on the sidebar toggle to resize it.
 
 ## [0.2.1] - 2026-12-23
 
@@ -126,7 +143,8 @@ Apple Music playback through Native Core, the library, search, artist pages, syn
 full-window lyrics stage, radio, themes, Liquid Glass, the plugin API with its catalogue,
 Listen Together, Discord Rich Presence, and the Russian and English interface.
 
-[Unreleased]: https://github.com/Sulfurite/JuniperMusic/compare/v0.2.1...HEAD
+[Unreleased]: https://github.com/Sulfurite/JuniperMusic/compare/v0.2.2...HEAD
+[0.2.2]: https://github.com/Sulfurite/JuniperMusic/compare/v0.2.1...v0.2.2
 [0.2.1]: https://github.com/Sulfurite/JuniperMusic/compare/v0.2.0...v0.2.1
 [0.2.0]: https://github.com/Sulfurite/JuniperMusic/compare/7af6a00...v0.2.0
 [0.1.0]: https://github.com/Sulfurite/JuniperMusic/tree/7af6a00
