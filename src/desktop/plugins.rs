@@ -296,6 +296,7 @@ pub(super) fn view_key(view: View) -> String {
         View::Favorites => "favorites".into(),
         View::Queue => "queue".into(),
         View::Recent => "recent".into(),
+        View::Stats => "stats".into(),
         View::Settings | View::Connections => "settings".into(),
         View::Collection | View::ArtistSection(_) => "collection".into(),
         View::Plugin(plugin) => format!("plugin:{}", plugin.manifest.id),
@@ -311,6 +312,7 @@ fn view_for(key: &str) -> Option<View> {
         "favorites" => View::Favorites,
         "queue" => View::Queue,
         "recent" => View::Recent,
+        "stats" => View::Stats,
         "settings" => View::Settings,
         _ => return None,
     })

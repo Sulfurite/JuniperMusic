@@ -1,7 +1,6 @@
-use rand::seq::SliceRandom;
 use serde::{Deserialize, Serialize};
 use std::{
-    collections::HashMap,
+    collections::{HashMap, HashSet},
     path::{Path, PathBuf},
 };
 
@@ -138,6 +137,14 @@ impl Repeat {
     }
 }
 
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct PlayEvent {
+    pub track: Track,
+    pub played_at: i64,
+    pub duration_ms: u64,
+}
+
 #[derive(Clone, Default, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Queue {
@@ -146,6 +153,8 @@ pub struct Queue {
     history: Vec<Track>,
     played: Vec<Track>,
     play_counts: Option<HashMap<String, HashMap<String, u32>>>,
+    #[serde(default)]
+    play_events: Vec<PlayEvent>,
 }
 
 impl Queue {
@@ -199,6 +208,11 @@ impl Queue {
     }
 
     pub fn log_playback(&mut self) {
+        let now = time::OffsetDateTime::now_utc().unix_timestamp();
+        self.log_playback_at(now);
+    }
+
+    pub fn log_playback_at(&mut self, played_at: i64) {
         self.restore_play_counts();
         if let Some(track) = &self.current {
             if track.playable() {
@@ -215,7 +229,32 @@ impl Queue {
             if self.played.len() > PLAYED_LIMIT {
                 self.played.remove(0);
             }
+            self.play_events.push(PlayEvent {
+                duration_ms: track.duration,
+                track: track.clone(),
+                played_at,
+            });
+            let excess = self.play_events.len().saturating_sub(PLAY_EVENT_LIMIT);
+            if excess > 0 {
+                self.play_events.drain(..excess);
+            }
         }
+    }
+
+    pub fn play_events(&self) -> &[PlayEvent] {
+        &self.play_events
+    }
+
+    pub fn played_history(&self) -> &[Track] {
+        &self.played
+    }
+
+    pub fn history_tracks(&self) -> &[Track] {
+        &self.history
+    }
+
+    pub fn play_counts_map(&self) -> Option<&HashMap<String, HashMap<String, u32>>> {
+        self.play_counts.as_ref()
     }
 
     fn restore_play_counts(&mut self) {
@@ -248,7 +287,12 @@ impl Queue {
     }
 
     pub fn shuffle(&mut self) {
-        self.upcoming.shuffle(&mut rand::rng());
+        crate::queue_smart::smart_shuffle(
+            &mut self.upcoming,
+            self.current.as_ref(),
+            &self.played,
+            &mut rand::rng(),
+        );
     }
 }
 
@@ -261,6 +305,7 @@ const MAX_UPCOMING_IMPORT: usize = 5_000;
 const HISTORY_LIMIT: usize = 512;
 const PLAYED_LIMIT: usize = 128;
 const PLAY_COUNT_LIMIT: usize = 50_000;
+const PLAY_EVENT_LIMIT: usize = 20_000;
 
 /// The queue and the listening history as an export file holds them: song details only, never
 /// audio or anything of the account.
@@ -279,6 +324,9 @@ pub struct QueueExport {
     pub played: Vec<Track>,
     /// How often each song played, by storefront and song id.
     pub play_counts: HashMap<String, HashMap<String, u32>>,
+    /// Timestamped playback events, oldest first.
+    #[serde(default)]
+    pub play_events: Vec<PlayEvent>,
 }
 
 /// Why an export could not be read back.
@@ -332,6 +380,7 @@ impl Queue {
             history: queue.history,
             played: queue.played,
             play_counts: queue.play_counts.unwrap_or_default(),
+            play_events: queue.play_events,
         }
     }
 
@@ -372,6 +421,33 @@ impl Queue {
                     None => {}
                 }
             }
+        }
+        if !export.play_events.is_empty() {
+            let mut seen: HashSet<(i64, String, String)> = HashSet::new();
+            let mut merged: Vec<PlayEvent> = Vec::with_capacity(
+                self.play_events.len().saturating_add(export.play_events.len()),
+            );
+            for event in export
+                .play_events
+                .into_iter()
+                .chain(std::mem::take(&mut self.play_events))
+                .filter(|event| !event.track.id.is_empty())
+            {
+                let key = (
+                    event.played_at,
+                    event.track.store.clone(),
+                    event.track.id.clone(),
+                );
+                if seen.insert(key) {
+                    merged.push(event);
+                }
+            }
+            merged.sort_by_key(|event| event.played_at);
+            let excess = merged.len().saturating_sub(PLAY_EVENT_LIMIT);
+            if excess > 0 {
+                merged.drain(..excess);
+            }
+            self.play_events = merged;
         }
         added
     }
@@ -1371,6 +1447,49 @@ mod tests {
         other.import(export);
         assert_eq!(other.play_count(&song("1")), Some(1), "counts take the larger number, not the sum");
         assert_eq!(other.play_count(&song("9")), Some(1));
+    }
+
+    #[test]
+    fn play_events_round_trip_deduplicate_on_import_and_load_from_v1_exports() {
+        let song = |id: &str| Track {
+            id: id.to_owned(),
+            store: "us".to_owned(),
+            title: format!("Song {id}"),
+            artist: "Artist".to_owned(),
+            duration: 210_000,
+            ..Track::default()
+        };
+        let mut queue = Queue::default();
+        queue.start(song("1"));
+        queue.log_playback_at(1_700_000_100);
+        queue.start(song("2"));
+        queue.log_playback_at(1_700_000_200);
+        assert_eq!(queue.play_events().len(), 2);
+        assert_eq!(queue.play_events()[0].duration_ms, 210_000);
+
+        let exported = queue.export(1_700_000_300);
+        assert_eq!(exported.play_events.len(), 2);
+
+        let mut target = Queue::default();
+        target.start(song("2"));
+        target.log_playback_at(1_700_000_200); // same (played_at, store, id) -> deduplicated
+        target.start(song("3"));
+        target.log_playback_at(1_700_000_050);
+
+        target.import(exported.clone());
+        assert_eq!(target.play_events().len(), 3);
+        assert_eq!(
+            target.play_events().iter().map(|e| (e.played_at, e.track.id.as_str())).collect::<Vec<_>>(),
+            vec![(1_700_000_050, "3"), (1_700_000_100, "1"), (1_700_000_200, "2")]
+        );
+        // Importing the same export a second time produces zero duplicates.
+        target.import(exported);
+        assert_eq!(target.play_events().len(), 3);
+
+        // Old v1 JSON without play_events still deserializes cleanly.
+        let v1_json = r#"{"format":"juniper-music-queue","version":1,"exported_at":1,"upcoming":[]}"#;
+        let v1 = QueueExport::parse(v1_json).unwrap();
+        assert!(v1.play_events.is_empty());
     }
 
     #[test]

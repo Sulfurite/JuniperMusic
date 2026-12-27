@@ -640,6 +640,7 @@ pub(super) fn add_stylesheets(doc: &mut DioxusDocument) {
         include_str!("../../artist.css"),
         include_str!("../../cosmic.css"),
         include_str!("../../audio_ui.css"),
+        include_str!("../../stats.css"),
     ] {
         doc.create_head_element("style", &[], &Some(css.into()));
     }

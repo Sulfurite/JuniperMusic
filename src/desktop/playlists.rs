@@ -28,6 +28,7 @@ enum Step {
     Create,
     Info,
     Remove,
+    Duplicates,
     Duplicate,
     Append,
 }
@@ -38,6 +39,10 @@ struct Draft {
     tracks: Vec<Track>,
     // Positions refer to the unmodified snapshot, including repeated songs.
     order: Vec<usize>,
+    /// Number of tracks being removed in `Step::Remove` (1 for single track, >1 for bulk).
+    remove_count: usize,
+    /// Preview report for `Step::Duplicates`.
+    duplicates: Option<crate::queue_smart::DuplicateReport>,
     name: String,
     description: String,
     filter: String,
@@ -72,6 +77,13 @@ impl Draft {
                     })
             }
             Step::Remove | Step::Duplicate | Step::Append | Step::Recover => self.target.is_some(),
+            Step::Duplicates => {
+                self.target.is_some()
+                    && self
+                        .duplicates
+                        .as_ref()
+                        .is_some_and(|report| !report.is_empty())
+            }
         }
     }
 }
@@ -300,8 +312,55 @@ impl Player {
             step: Step::Remove,
             target: Some(item.clone()),
             name: track.title.clone(),
+            remove_count: 1,
             order: (0..tracks.len()).filter(|&i| i != index).collect(),
             tracks: tracks.to_vec(),
+            ..Default::default()
+        });
+    }
+
+    pub(super) fn remove_playlist_songs(&mut self, indices: &[usize]) {
+        let Some((item, tracks)) = self.editable_playlist() else {
+            return;
+        };
+        let remove: std::collections::BTreeSet<usize> = indices
+            .iter()
+            .copied()
+            .filter(|&i| i < tracks.len())
+            .collect();
+        if remove.is_empty() {
+            return;
+        }
+        if remove.len() == 1 {
+            let only = *remove.iter().next().unwrap();
+            self.remove_playlist_song(only);
+            return;
+        }
+        self.playlists.draft = Some(Draft {
+            step: Step::Remove,
+            target: Some(item.clone()),
+            remove_count: remove.len(),
+            order: (0..tracks.len()).filter(|i| !remove.contains(i)).collect(),
+            tracks: tracks.to_vec(),
+            ..Default::default()
+        });
+    }
+
+    pub(super) fn find_playlist_duplicates(&mut self) {
+        let Some((item, tracks)) = self.editable_playlist() else {
+            return;
+        };
+        let report = crate::queue_smart::find_duplicates(tracks);
+        if report.is_empty() {
+            self.notice(t("Дубликаты не найдены."));
+            return;
+        }
+        self.playlists.draft = Some(Draft {
+            step: Step::Duplicates,
+            target: Some(item.clone()),
+            order: report.kept_order.clone(),
+            tracks: tracks.to_vec(),
+            duplicates: Some(report),
             ..Default::default()
         });
     }
@@ -404,7 +463,7 @@ impl Player {
                     draft.step == Step::Duplicate,
                 ),
                 Step::Info => Command::EditPlaylistInfo(request, id, name, description),
-                Step::Remove => Command::EditPlaylistTracks(
+                Step::Remove | Step::Duplicates => Command::EditPlaylistTracks(
                     request,
                     id,
                     draft.tracks.clone(),

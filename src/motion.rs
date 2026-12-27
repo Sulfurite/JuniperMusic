@@ -5,7 +5,7 @@ use reqwest::{Client, Url};
 #[cfg_attr(not(windows), allow(dead_code))]
 const MAX_PLAYLIST: usize = 128 * 1024;
 #[cfg_attr(not(windows), allow(dead_code))]
-pub(crate) const MAX_VIDEO: usize = 3 * 1024 * 1024;
+pub(crate) const MAX_VIDEO: usize = 12 * 1024 * 1024;
 
 pub fn manifest_url(raw: &str) -> Option<Url> {
     let url = Url::parse(raw).ok()?;
@@ -45,6 +45,11 @@ pub(crate) async fn download(client: &Client, raw: &str) -> Option<Vec<u8>> {
             let (width, height) = res.split_once('x')?;
             let width = width.parse::<u32>().ok()?;
             let height = height.parse::<u32>().ok()?;
+            let bandwidth = tags
+                .split(',')
+                .find_map(|part| part.strip_prefix("BANDWIDTH="))
+                .and_then(|value| value.parse::<u64>().ok())
+                .unwrap_or(u64::MAX);
             let url = master.join(pair[1]).ok()?;
             (width >= 240
                 && height >= 240
@@ -52,10 +57,10 @@ pub(crate) async fn download(client: &Client, raw: &str) -> Option<Vec<u8>> {
                 && height <= 512
                 && is_media_url(&url)
                 && url.path().ends_with(".m3u8"))
-            .then_some((width * height, url))
+            .then_some((width * height, bandwidth, url))
         })
-        .min_by_key(|(area, _)| *area)?
-        .1;
+        .min_by_key(|(area, bandwidth, _)| (*area, *bandwidth))?
+        .2;
 
     // Apple motion playlists index a single fragmented MP4 via byte ranges.
     let text = read_playlist(client, variant.clone()).await?;

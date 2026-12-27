@@ -62,6 +62,7 @@ pub(super) enum View {
     Favorites,
     Queue,
     Recent,
+    Stats,
     /// Every item of one shelf of the home page, by its place there.
     HomeSection(u8),
     Settings,
@@ -81,6 +82,7 @@ impl View {
             Self::Favorites => t("Избранное"),
             Self::Queue => t("Очередь"),
             Self::Recent => t("Недавно слушали"),
+            Self::Stats => t("Статистика"),
             Self::Settings | Self::Connections => t("Настройки"),
             Self::Collection => t("Подборка"),
             Self::ArtistSection(section) => section.title(),
@@ -321,6 +323,8 @@ pub(super) struct Player {
     pub(super) artist_info: bool,
     /// The lyrics' settings window is open.
     pub(super) lyrics_options: bool,
+    /// Large cover lightbox `(art_template, optional_motion_manifest)`.
+    pub(super) zoomed_cover: Option<(String, Option<String>)>,
     pub(super) confirmation: Option<Confirmation>,
     pub(super) muted: bool,
     pub(super) queue_panel_open: bool,
@@ -418,6 +422,7 @@ impl Player {
             last_auto_seek: None,
             artist_info: false,
             lyrics_options: false,
+            zoomed_cover: None,
             confirmation: None,
             muted: false,
             queue_panel_open: false,
@@ -1637,6 +1642,32 @@ impl Player {
         }
     }
 
+    pub(super) fn queue_tracks_next(&mut self, tracks: Vec<Track>) {
+        if !self.playable() {
+            return;
+        }
+        let playable: Vec<Track> = tracks.into_iter().filter(Track::playable).collect();
+        if playable.is_empty() {
+            return;
+        }
+        self.settings.queue.upcoming.splice(0..0, playable);
+        self.changed();
+        self.notice(t("Треки будут следующими в очереди."));
+    }
+
+    pub(super) fn queue_tracks_append(&mut self, tracks: Vec<Track>) {
+        if !self.playable() {
+            return;
+        }
+        let playable: Vec<Track> = tracks.into_iter().filter(Track::playable).collect();
+        if playable.is_empty() {
+            return;
+        }
+        self.settings.queue.upcoming.extend(playable);
+        self.changed();
+        self.notice(t("Треки добавлены в очередь."));
+    }
+
     /// Adds the item to the Apple Music favorites, or removes it when it is one. The control
     /// shows the new state at once and returns to the old one if Apple Music refuses.
     pub(super) fn toggle_favorite(&mut self, target: FavoriteTarget) {
@@ -1865,8 +1896,12 @@ impl Player {
             .map(|(_, track)| track.clone())
             .collect::<Vec<_>>();
         if shuffle {
-            use rand::seq::SliceRandom;
-            tracks.shuffle(&mut rand::rng());
+            crate::queue_smart::smart_shuffle(
+                &mut tracks,
+                Some(current),
+                self.settings.queue.played_history(),
+                &mut rand::rng(),
+            );
         }
         tracks.insert(0, current.clone());
         if self.settings.confirm_queue && !self.settings.queue.upcoming.is_empty() {

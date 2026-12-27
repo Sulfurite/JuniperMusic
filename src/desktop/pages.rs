@@ -27,14 +27,17 @@ mod cards;
 mod collection;
 mod queue;
 mod stage;
+mod stats;
 mod tracks;
 
 pub(super) use artist::ArtistInfo;
+pub(super) use collection::ZoomedCover;
 pub(super) use collection::localized_release_date;
 pub(super) use collection::shelf_title;
 pub(super) use queue::ListeningPanel;
 pub(super) use stage::LyricsStage;
-use self::{artist::*, cards::*, collection::*, queue::*, stage::*, tracks::*};
+pub(super) use tracks::provide_selection;
+use self::{artist::*, cards::*, collection::*, queue::*, stage::*, stats::*, tracks::*};
 
 
 #[component]
@@ -97,6 +100,8 @@ pub(super) fn Content() -> Element {
                 super::plugins::ui::Page { plugin }
             } else if view == View::Queue {
                 Queue {}
+            } else if view == View::Stats {
+                Stats {}
             } else if view == View::ForYou && matches!(player.connection, Connection::SignedOut { embedded_auth: true }) {
                 section { class: "welcome",
                     div { class: "welcome-art", "aria-hidden": "true",

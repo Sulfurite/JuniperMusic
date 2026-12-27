@@ -145,6 +145,7 @@ pub(super) fn Glyph(name: &'static str) -> Element {
         "about" => "M10.5 10.5H12v7m-2 0h4",
         // Bars of a chart: listening statistics (scrobbles).
         "stats" => "M5 20V11m7 9V4m7 16v-6M3 20h18",
+        "duplicates" => "M9 9h10v10H9zM5 15H4V4h11v1",
         "radio" => "M7.8 7.8a6 6 0 0 0 0 8.4m8.4-8.4a6 6 0 0 1 0 8.4M5 5a10 10 0 0 0 0 14m14-14a10 10 0 0 1 0 14M13.5 12a1.5 1.5 0 1 1-3 0 1.5 1.5 0 0 1 3 0Z",
         _ => "",
     };
@@ -853,6 +854,10 @@ pub(super) fn CollectionMenu(item: Collection) -> Element {
                 onclick: move |_| ui.update(|p| p.edit_playlist_info(&edit)), {t("Изменить…")} }
             button { disabled: player.playlists.busy(),
                 onclick: move |_| super::search::add_songs(ui, add_to.clone()), {t("Добавить песни")} }
+            if current_playlist {
+                button { class: "playlist-duplicates-menu", disabled: player.playlists.busy(),
+                    onclick: move |_| ui.update(Player::find_playlist_duplicates), {t("Найти дубликаты")} }
+            }
         }
         if playback {
             if !current_playlist || editable { hr {} }
@@ -1674,8 +1679,8 @@ fn toggle_mini(ui: Ui, window: &shell::Window) {
 }
 
 /// A letter shortcut names its physical key on layouts without Latin letters.
-pub(super) fn native_shortcut(ui: Ui, key: Key, modifiers: Modifiers) {
-    run_shortcut(ui, key, modifiers);
+pub(super) fn native_shortcut(ui: Ui, key: Key, modifiers: Modifiers) -> bool {
+    run_shortcut(ui, key, modifiers)
 }
 
 fn run_shortcut(ui: Ui, key: Key, modifiers: Modifiers) -> bool {
@@ -1710,6 +1715,10 @@ fn run_shortcut(ui: Ui, key: Key, modifiers: Modifiers) -> bool {
         }
         if ui.player.peek().lyrics_options {
             ui.update(|p| p.lyrics_options = false);
+            return true;
+        }
+        if ui.player.peek().zoomed_cover.is_some() {
+            ui.update(|p| p.zoomed_cover = None);
             return true;
         }
     }

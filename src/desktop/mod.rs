@@ -249,6 +249,7 @@ fn App() -> Element {
     });
     controls::use_overlay();
     let drag = playlists::drag::provide();
+    let selection = pages::provide_selection();
     system_media::use_system_media(ui);
     tray::use_tray(ui);
     device_watch::use_device_watch(ui);
@@ -374,7 +375,9 @@ fn App() -> Element {
                     dump_layout();
                     return;
                 }
-                controls::native_shortcut(ui, key, modifiers);
+                if !controls::native_shortcut(ui, key.clone(), modifiers) && key == Key::Escape {
+                    selection.clear();
+                }
                 return;
             }
             shell::WindowEvent::PointerCancelled => { drag.cancel(); }
@@ -492,7 +495,8 @@ fn App() -> Element {
             },
             onkeydown: move |event| {
                 if event.key() == Key::Escape && drag.cancel() { event.prevent_default(); }
-                else { root_key(event, ui); }
+                else if root_key(event.clone(), ui) {}
+                else if event.key() == Key::Escape && selection.clear() { event.prevent_default(); }
             },
             onmousemove: move |event| {
                 playlists::drag::outside(&event, false);
@@ -540,14 +544,20 @@ fn dump_layout() -> bool {
     true
 }
 
-fn root_key(event: KeyboardEvent, ui: Ui) {
+fn root_key(event: KeyboardEvent, ui: Ui) -> bool {
     if event.key() == Key::F9 && dump_layout() {
-        return;
+        return true;
     }
-    if event.key() == Key::Escape && (ui.menu.peek().is_some() || ui.player.peek().lyrics_options) {
+    if event.key() == Key::Escape
+        && (ui.menu.peek().is_some()
+            || ui.player.peek().lyrics_options
+            || ui.player.peek().zoomed_cover.is_some())
+    {
         controls::native_shortcut(ui, Key::Escape, event.modifiers());
         event.prevent_default();
+        return true;
     }
+    false
 }
 
 #[component]
@@ -572,6 +582,7 @@ fn PlaybackFeedback() -> Element {
             div { class: "toast", controls::Loading { label: t("Подбираем треки для волны…"), inline: true } }
         }
         if player.lyrics_options && player.lyrics_open { preferences::LyricsOptions {} }
+        if let Some((art, motion)) = player.zoomed_cover.clone() { pages::ZoomedCover { art, motion } }
         if player.confirmation.is_some() { Confirm {} }
     }
 }
@@ -623,6 +634,7 @@ fn Sidebar() -> Element {
                 div { class: "nav-group",
                     NavButton { view: View::Recent, icon: "history", selected: player.view == View::Recent }
                     NavButton { view: View::Queue, icon: "queue", selected: player.view == View::Queue }
+                    NavButton { view: View::Stats, icon: "stats", selected: player.view == View::Stats }
                 }
                 plugins::ui::NavItems {}
             }

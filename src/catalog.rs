@@ -419,6 +419,8 @@ impl Attributes {
 #[serde(default, rename_all = "camelCase")]
 struct EditorialVideo {
     motion_detail_square: Option<MotionAsset>,
+    #[serde(rename = "motionSquareVideo1x1")]
+    motion_square_video: Option<MotionAsset>,
     #[serde(rename = "motionTallVideo3x4")]
     motion_tall_video: Option<MotionAsset>,
     #[serde(alias = "motionArtistFullScreen", alias = "motionDetailWide", alias = "motionArtist16x9")]
@@ -678,8 +680,18 @@ impl Resource {
             motion_square: attributes
                 .editorial_video
                 .as_ref()
-                .and_then(|video| video.motion_detail_square.as_ref())
-                .and_then(MotionAsset::manifest),
+                .and_then(|video| {
+                    video
+                        .motion_detail_square
+                        .as_ref()
+                        .and_then(MotionAsset::manifest)
+                        .or_else(|| {
+                            video
+                                .motion_square_video
+                                .as_ref()
+                                .and_then(MotionAsset::manifest)
+                        })
+                }),
             motion_tall: attributes
                 .editorial_video
                 .as_ref()
@@ -1091,5 +1103,28 @@ mod tests {
         .await;
         core.shutdown().await;
         result.expect("live catalog");
+    }
+
+    #[test]
+    fn editorial_video_reads_square_motion_video_fallback() {
+        let resource: Resource = serde_json::from_value(serde_json::json!({
+            "id": "123",
+            "type": "albums",
+            "attributes": {
+                "name": "Motion Album",
+                "artistName": "Artist",
+                "editorialVideo": {
+                    "motionSquareVideo1x1": {
+                        "video": "https://mvod.itunes.apple.com/itunes-assets/HLSVideo/v4/1/2/3/master.m3u8"
+                    }
+                }
+            }
+        }))
+        .unwrap();
+        let collection = resource.collection("us").unwrap();
+        assert_eq!(
+            collection.motion_square.as_deref(),
+            Some("https://mvod.itunes.apple.com/itunes-assets/HLSVideo/v4/1/2/3/master.m3u8")
+        );
     }
 }

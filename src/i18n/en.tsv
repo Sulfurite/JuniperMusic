@@ -1116,3 +1116,50 @@ Spotify (из кэша)	Spotify (cached)
 Позиция окна	Window position
 Вернуть окно вниз по центру экрана.	Return the overlay to the bottom center of the screen.
 Сбросить позицию	Reset position
+# Stage 5: Statistics & Queue
+7 дней	7 days
+30 дней	30 days
+Год	Year
+Всё время	All time
+Пн	Mon
+Вт	Tue
+Ср	Wed
+Чт	Thu
+Пт	Fri
+Сб	Sat
+Вс	Sun
+{} мин	{} min
+{} ч	{} h
+{} ч {} мин	{} h {} min
+Статистика	Statistics
+Треки будут следующими в очереди.	Tracks will play next in the queue.
+Период статистики	Statistics period
+Статистика пока пуста	No listening statistics yet
+Нет прослушиваний за этот период	No plays in this period
+Слушайте музыку в Juniper Music — здесь появятся любимые треки, артисты, альбомы и графики активности.	Listen to music in Juniper Music to see your top tracks, artists, albums, and activity charts here.
+Попробуйте выбрать более длинный период или послушайте что-нибудь прямо сейчас.	Try choosing a longer period or play some music now.
+Сводка прослушиваний	Listening summary
+Время прослушивания	Listening time
+Уникальные треки	Unique tracks
+Уникальные артисты	Unique artists
+По дням недели	By day of week
+Заполнится по мере новых прослушиваний	Fills in as new plays are logged
+{n} прослушивание|{n} прослушивания|{n} прослушиваний	{n} play|{n} plays
+По часам дня	By hour of day
+Топ треков	Top tracks
+Топ артистов	Top artists
+Топ альбомов	Top albums
+Данных пока нет.	No data yet.
+Действия с выбранными треками	Selected track actions
+Выбрано: {}	Selected: {}
+Воспроизвести далее	Play next
+В очередь	Add to queue
+В плейлист	Add to playlist
+Снять выделение	Clear selection
+Найти дубликаты	Find duplicates
+Дубликаты не найдены.	No duplicates found.
+Дубликаты в плейлисте	Playlist duplicates
+Удалить дубликаты	Remove duplicates
+Убрать {n} трек из «{}»? Песни останутся в медиатеке.|Убрать {n} трека из «{}»? Песни останутся в медиатеке.|Убрать {n} треков из «{}»? Песни останутся в медиатеке.	Remove {n} track from “{}”? The songs will remain in your library.|Remove {n} tracks from “{}”? The songs will remain in your library.
+Найден {n} дубликат в «{}». Первая копия каждой песни останется в плейлисте.|Найдено {n} дубликата в «{}». Первая копия каждой песни останется в плейлисте.|Найдено {n} дубликатов в «{}». Первая копия каждой песни останется в плейлисте.	Found {n} duplicate in “{}”. The first copy of each song will remain in the playlist.|Found {n} duplicates in “{}”. The first copy of each song will remain in the playlist.
+Увеличить обложку	Enlarge cover

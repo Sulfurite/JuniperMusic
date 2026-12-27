@@ -33,6 +33,7 @@ pub(in crate::desktop) fn Dialog() -> Element {
         Step::Create => (t("Создать плейлист"), t("Создать")),
         Step::Info => (t("Название и описание"), t("Сохранить")),
         Step::Remove => (t("Удалить из плейлиста?"), t("Удалить")),
+        Step::Duplicates => (t("Дубликаты в плейлисте"), t("Удалить дубликаты")),
         Step::Duplicate => (t("Добавить повторно?"), t("Добавить повторно")),
         Step::Append => (t("Добавить в плейлист"), t("Повторить")),
     };
@@ -105,7 +106,43 @@ pub(in crate::desktop) fn Dialog() -> Element {
                             p { {t("В Apple Music будет создан новый приватный плейлист с песнями в сохранённом порядке. Старая ссылка и подписчики не восстановятся.")} }
                         }
                     } else if draft.step == Step::Remove {
-                        p { class: "playlist-summary", {tf("Убрать «{}» из «{}»? Песня останется в медиатеке.", &[&draft.name, &target])} }
+                        if draft.remove_count > 1 {
+                            p { class: "playlist-summary",
+                                {crate::i18n::tnf(
+                                    draft.remove_count as u64,
+                                    "Убрать {n} трек из «{}»? Песни останутся в медиатеке.|Убрать {n} трека из «{}»? Песни останутся в медиатеке.|Убрать {n} треков из «{}»? Песни останутся в медиатеке.",
+                                    &[&target],
+                                )}
+                            }
+                        } else {
+                            p { class: "playlist-summary", {tf("Убрать «{}» из «{}»? Песня останется в медиатеке.", &[&draft.name, &target])} }
+                        }
+                    } else if draft.step == Step::Duplicates {
+                        if let Some(report) = &draft.duplicates {
+                            p { class: "playlist-summary",
+                                {crate::i18n::tnf(
+                                    report.duplicate_count() as u64,
+                                    "Найден {n} дубликат в «{}». Первая копия каждой песни останется в плейлисте.|Найдено {n} дубликата в «{}». Первая копия каждой песни останется в плейлисте.|Найдено {n} дубликатов в «{}». Первая копия каждой песни останется в плейлисте.",
+                                    &[&target],
+                                )}
+                            }
+                            div { class: "duplicates-list",
+                                for group in &report.groups {
+                                    for entry in &group.duplicates {
+                                        div { key: "{entry.index}-{entry.track.id}", class: "duplicate-row",
+                                            Cover { art: entry.track.art.clone(), pixels: 96 }
+                                            div { class: "duplicate-meta",
+                                                span { class: "duplicate-title", "{entry.track.title}" }
+                                                span { class: "duplicate-sub", "{entry.track.artist}" }
+                                            }
+                                            span { class: "duplicate-badge",
+                                                "#{entry.index + 1}"
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
                     } else if draft.step == Step::Duplicate {
                         p { class: "playlist-summary", "{target}" }
                         p { {ApiError::PlaylistDuplicate.message()} }

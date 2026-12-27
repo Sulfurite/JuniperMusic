@@ -2,6 +2,85 @@
 
 use super::*;
 use crate::desktop::playlists::drag;
+use std::collections::BTreeSet;
+use std::sync::atomic::{AtomicU64, Ordering};
+
+fn next_list_id() -> u64 {
+    static NEXT: AtomicU64 = AtomicU64::new(1);
+    NEXT.fetch_add(1, Ordering::Relaxed)
+}
+
+#[derive(Clone, Default, PartialEq, Eq)]
+struct TrackSelectionState {
+    owner: u64,
+    /// Selected original indices in the owning `Tracks`'s `tracks` vec.
+    indices: BTreeSet<usize>,
+    /// Anchor display position (in `order`) for Shift-click range selection.
+    anchor: Option<usize>,
+}
+
+#[derive(Clone, Copy)]
+pub(in crate::desktop) struct TrackSelection(Signal<TrackSelectionState>);
+
+impl TrackSelection {
+    /// Clears any active multi-track selection. Returns `true` if something was selected.
+    pub(in crate::desktop) fn clear(mut self) -> bool {
+        if self.0.peek().indices.is_empty() {
+            return false;
+        }
+        self.0.set(TrackSelectionState::default());
+        true
+    }
+}
+
+pub(in crate::desktop) fn provide_selection() -> TrackSelection {
+    use_context_provider(|| TrackSelection(Signal::new(TrackSelectionState::default())))
+}
+
+fn apply_selection_click(
+    selection: Option<TrackSelection>,
+    list_id: u64,
+    index: usize,
+    position: usize,
+    order_indices: &[usize],
+    ctrl: bool,
+    shift: bool,
+) {
+    let Some(TrackSelection(mut signal)) = selection else {
+        return;
+    };
+    let mut next = signal.peek().clone();
+    if next.owner != list_id {
+        next = TrackSelectionState {
+            owner: list_id,
+            indices: BTreeSet::new(),
+            anchor: None,
+        };
+    }
+    if shift {
+        let max_pos = order_indices.len().saturating_sub(1);
+        let anchor = next.anchor.unwrap_or(position).min(max_pos);
+        let pos = position.min(max_pos);
+        let (start, end) = (anchor.min(pos), anchor.max(pos));
+        if !ctrl {
+            next.indices.clear();
+        }
+        for &orig_idx in &order_indices[start..=end] {
+            next.indices.insert(orig_idx);
+        }
+        next.anchor = Some(anchor);
+    } else if ctrl {
+        if !next.indices.remove(&index) {
+            next.indices.insert(index);
+        }
+        if next.indices.is_empty() {
+            next.anchor = None;
+        } else {
+            next.anchor = Some(position);
+        }
+    }
+    signal.set(next);
+}
 
 #[component]
 pub(super) fn Tracks(
@@ -12,9 +91,20 @@ pub(super) fn Tracks(
     #[props(default)] album_artist: Option<String>,
 ) -> Element {
     let album = album_artist.is_some();
+    let selectable = !queue;
+    let list_id = use_hook(next_list_id);
+    let selection = try_consume_context::<TrackSelection>();
+    let ui = use_context::<Ui>();
+    use_drop(move || {
+        if let Some(TrackSelection(mut signal)) = selection
+            && signal.peek().owner == list_id
+        {
+            signal.set(TrackSelectionState::default());
+        }
+    });
+
     let mut limit = use_signal(|| 90);
     let mut sort = use_signal(|| None::<(usize, bool)>);
-    let ui = use_context::<Ui>();
     let sorting = sort();
     if matches!(sorting, Some((6, _))) {
         let _ = ui.queue.read();
@@ -66,7 +156,111 @@ pub(super) fn Tracks(
                 .collect::<Vec<_>>(),
         )
     });
+    let order_indices = Arc::new(order.iter().map(|(index, _)| *index).collect::<Vec<_>>());
+
+    let selected_set: BTreeSet<usize> = if selectable {
+        selection
+            .map(|TrackSelection(signal)| {
+                let state = signal.read();
+                if state.owner == list_id {
+                    state
+                        .indices
+                        .iter()
+                        .copied()
+                        .filter(|&i| i < total)
+                        .collect()
+                } else {
+                    BTreeSet::new()
+                }
+            })
+            .unwrap_or_default()
+    } else {
+        BTreeSet::new()
+    };
+
+    let selected_tracks: Vec<Track> = if selected_set.is_empty() {
+        Vec::new()
+    } else {
+        order
+            .iter()
+            .filter(|(index, _)| selected_set.contains(index))
+            .map(|(_, track)| (*track).clone())
+            .collect()
+    };
+    let playable_selected: Vec<Track> = selected_tracks
+        .iter()
+        .filter(|track| track.playable())
+        .cloned()
+        .collect();
+    let selected_count = selected_tracks.len();
+    let remove_indices: Vec<usize> = selected_set.iter().copied().collect();
+    let editable_list = playlist
+        && player.view == View::Collection
+        && player
+            .page
+            .as_ref()
+            .and_then(|p| p.as_ref().ok())
+            .and_then(|page| page.collection.as_ref())
+            .is_some_and(|item| item.can_edit && item.kind == "library-playlists");
+    let can_queue = player.playable() && !playable_selected.is_empty();
+    let can_playlist =
+        player.has_catalog() && !player.playlists.busy() && !playable_selected.is_empty();
+    let playlists_busy = player.playlists.busy();
+    let next_tracks = playable_selected.clone();
+    let append_tracks = playable_selected.clone();
+    let playlist_tracks = playable_selected;
+
     rsx! {
+        if selectable && selected_count > 0 {
+            div { class: "selection-bar", role: "toolbar", "aria-label": t("Действия с выбранными треками"),
+                span { class: "selection-count", {tf("Выбрано: {}", &[&selected_count])} }
+                div { class: "selection-actions",
+                    button {
+                        class: "button selection-next",
+                        disabled: !can_queue,
+                        onclick: move |_| {
+                            ui.update(|p| p.queue_tracks_next(next_tracks.clone()));
+                            if let Some(sel) = selection { sel.clear(); }
+                        },
+                        {t("Воспроизвести далее")}
+                    }
+                    button {
+                        class: "button selection-queue",
+                        disabled: !can_queue,
+                        onclick: move |_| {
+                            ui.update(|p| p.queue_tracks_append(append_tracks.clone()));
+                            if let Some(sel) = selection { sel.clear(); }
+                        },
+                        {t("В очередь")}
+                    }
+                    button {
+                        class: "button selection-playlist",
+                        disabled: !can_playlist,
+                        onclick: move |_| {
+                            ui.update(|p| p.choose_playlist(playlist_tracks.clone()));
+                            if let Some(sel) = selection { sel.clear(); }
+                        },
+                        {t("В плейлист")}
+                    }
+                    if editable_list {
+                        button {
+                            class: "button selection-remove",
+                            disabled: playlists_busy,
+                            onclick: move |_| {
+                                ui.update(|p| p.remove_playlist_songs(&remove_indices));
+                                if let Some(sel) = selection { sel.clear(); }
+                            },
+                            {t("Удалить из плейлиста")}
+                        }
+                    }
+                    button {
+                        class: "button ghost selection-clear",
+                        onclick: move |_| { if let Some(sel) = selection { sel.clear(); } },
+                        {t("Снять выделение")}
+                    }
+                }
+            }
+        }
         div { class: "track-list", class: if table { "song-table" }, class: if album { "album-tracks" }, class: if playlist { "playlist-tracks" },
             if playlist {
                 div { class: "track-columns track-grid",
@@ -109,6 +303,10 @@ pub(super) fn Tracks(
                         !track.artist.trim().is_empty() && track.artist.trim() != artist.trim()
                     }),
                     library_order: library_order.clone(),
+                    selectable,
+                    selected: selected_set.contains(&index),
+                    list_id,
+                    order_indices: order_indices.clone(),
                 }
             }
         }
@@ -144,8 +342,13 @@ pub(super) fn TrackRow(
     album: bool,
     show_credit: bool,
     library_order: Option<Arc<Vec<Track>>>,
+    selectable: bool,
+    selected: bool,
+    list_id: u64,
+    order_indices: Arc<Vec<usize>>,
 ) -> Element {
     let ui = use_context::<Ui>();
+    let selection = try_consume_context::<TrackSelection>();
     let menu = super::super::controls::use_menu_scope();
     let _ = ui.structure.read();
     let playback_row = use_memo(use_reactive!(|track| {
@@ -187,15 +390,35 @@ pub(super) fn TrackRow(
     let draggable = editable && !player.playlists.busy();
     let marker = use_memo(move || playlist.then(|| drag::marker(index)).flatten());
     let mut context = menu.on_context_down(ui);
+    let row_order = order_indices.clone();
+    let name_order = order_indices;
     rsx! {
-        div { class: "track-row track-grid", "data-active": active.to_string(), "data-drop": if draggable { marker() } else { None },
+        div { class: "track-row track-grid", "data-active": active.to_string(),
+            "data-selected": selected.then_some("true"),
+            "data-drop": if draggable { marker() } else { None },
             "data-reorder": draggable.then_some("true"),
             onmousedown: move |event| {
-                if draggable { drag::start(ui, index, &event); }
+                let mods = event.modifiers();
+                let selecting = selectable
+                    && (mods.contains(Modifiers::CONTROL) || mods.contains(Modifiers::SHIFT));
+                if draggable && !selecting { drag::start(ui, index, &event); }
                 context(event);
             },
             onmousemove: move |event| if draggable { drag::over(ui, index, event); },
             onmouseup: move |event| if draggable { drag::release(ui, index, event); },
+            onclick: move |event| {
+                if !selectable {
+                    return;
+                }
+                let mods = event.modifiers();
+                let ctrl = mods.contains(Modifiers::CONTROL);
+                let shift = mods.contains(Modifiers::SHIFT);
+                if ctrl || shift {
+                    event.prevent_default();
+                    event.stop_propagation();
+                    apply_selection_click(selection, list_id, index, position, &row_order, ctrl, shift);
+                }
+            },
             oncontextmenu: menu.on_context(ui),
             span { class: "track-index", title: draggable.then(|| t("Перетащите, чтобы изменить порядок песен")),
                 if playlist {
@@ -205,11 +428,25 @@ pub(super) fn TrackRow(
                 }
                 if draggable { Glyph { name: "grip" } }
             }
-            button { class: "track-name", disabled: !enabled, onclick: move |_| ui.transport(|p| {
-                if queue { p.track_action(&play, TrackAction::Jump(index)); }
-                else if let Some(order) = &library_order { p.play_library_from(order, position); }
-                else { p.track_action(&play, TrackAction::Play); }
-            }),
+            button { class: "track-name", disabled: !enabled, onclick: move |event| {
+                let mods = event.modifiers();
+                let ctrl = mods.contains(Modifiers::CONTROL);
+                let shift = mods.contains(Modifiers::SHIFT);
+                if selectable && (ctrl || shift) {
+                    event.prevent_default();
+                    event.stop_propagation();
+                    apply_selection_click(selection, list_id, index, position, &name_order, ctrl, shift);
+                    return;
+                }
+                if selectable && let Some(sel) = selection {
+                    sel.clear();
+                }
+                ui.transport(|p| {
+                    if queue { p.track_action(&play, TrackAction::Jump(index)); }
+                    else if let Some(order) = &library_order { p.play_library_from(order, position); }
+                    else { p.track_action(&play, TrackAction::Play); }
+                });
+            },
                 if !table && !album { Cover { art: track.art.clone(), pixels: 96 } }
                 span { class: "track-copy",
                     span { class: "track-title-line",

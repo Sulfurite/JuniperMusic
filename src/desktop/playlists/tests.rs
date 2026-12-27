@@ -498,3 +498,233 @@ fn direct_drag_saves_or_rolls_back_without_playing_and_removal_can_be_cancelled(
     assert_eq!(ui.player.peek().playlists.draft.as_ref().unwrap().name, "A");
     assert!(ui.player.peek().view == View::Library);
 }
+
+#[test]
+fn multi_select_supports_ctrl_shift_escape_and_bulk_actions() {
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap();
+    let _guard = runtime.enter();
+    desktop::plugins::tests::set_fixture(player());
+    let mut doc = Headless::new(desktop::App, 1040, 750);
+    let ui = doc
+        .update(|| consume_context_from_scope::<Ui>(ScopeId::APP))
+        .unwrap();
+
+    let rows = doc.rects(".track-name");
+    assert_eq!(rows.len(), 3);
+    let center = |i: usize| (rows[i].x + 40., rows[i].y + rows[i].height * 0.5);
+
+    // Ctrl-click selects row 0 without playing or shifting track rows.
+    doc.click_with(center(0).0, center(0).1, Modifiers::CONTROL);
+    assert!(ui.player.peek().settings.queue.current.is_none());
+    assert_eq!(doc.rects(".track-row[data-selected='true']").len(), 1);
+    assert!(doc.text(".selection-count").unwrap().contains("1"));
+    assert_eq!(doc.rects(".track-name")[2].y, rows[2].y);
+
+    // Shift-click row 2 selects contiguous range 0..=2.
+    doc.click_with(center(2).0, center(2).1, Modifiers::SHIFT);
+    assert_eq!(doc.rects(".track-row[data-selected='true']").len(), 3);
+    assert!(doc.text(".selection-count").unwrap().contains("3"));
+
+    // Ctrl-click row 1 toggles it off, leaving rows 0 and 2 selected.
+    doc.click_with(center(1).0, center(1).1, Modifiers::CONTROL);
+    assert_eq!(doc.rects(".track-row[data-selected='true']").len(), 2);
+
+    // Play Next inserts selected tracks (preserving order) at front of upcoming and clears selection.
+    click(&mut doc, ".selection-next");
+    assert!(doc.rect(".selection-bar").is_none());
+    assert_eq!(
+        ui.player
+            .peek()
+            .settings
+            .queue
+            .upcoming
+            .iter()
+            .map(|t| t.title.as_str())
+            .collect::<Vec<_>>(),
+        ["Blue", "Blue"]
+    );
+
+    // Select row 1 and append to queue.
+    let rows = doc.rects(".track-name");
+    let center = |i: usize| (rows[i].x + 40., rows[i].y + rows[i].height * 0.5);
+    doc.click_with(center(1).0, center(1).1, Modifiers::CONTROL);
+    click(&mut doc, ".selection-queue");
+    assert_eq!(
+        ui.player
+            .peek()
+            .settings
+            .queue
+            .upcoming
+            .iter()
+            .map(|t| t.title.as_str())
+            .collect::<Vec<_>>(),
+        ["Blue", "Blue", "Night"]
+    );
+
+    // Select rows 0 and 2 and bulk-remove from editable playlist -> opens single confirmation modal.
+    let rows = doc.rects(".track-name");
+    let center = |i: usize| (rows[i].x + 40., rows[i].y + rows[i].height * 0.5);
+    doc.click_with(center(0).0, center(0).1, Modifiers::CONTROL);
+    doc.click_with(center(2).0, center(2).1, Modifiers::CONTROL);
+    click(&mut doc, ".selection-remove");
+    {
+        let player = ui.player.peek();
+        let draft = player.playlists.draft.as_ref().expect("bulk remove draft");
+        assert!(draft.step == Step::Remove);
+        assert_eq!(draft.remove_count, 2);
+        assert_eq!(draft.order, [1]);
+    }
+    assert!(doc.text(".modal").unwrap().contains("2 трека"));
+    click(&mut doc, ".modal-actions button"); // Cancel
+
+    // Escape clears active selection.
+    let rows = doc.rects(".track-name");
+    let center = |i: usize| (rows[i].x + 40., rows[i].y + rows[i].height * 0.5);
+    doc.click_with(center(0).0, center(0).1, Modifiers::CONTROL);
+    assert_eq!(doc.rects(".track-row[data-selected='true']").len(), 1);
+    doc.window_event(desktop::shell::WindowEvent::Shortcut {
+        key: Key::Escape,
+        modifiers: Modifiers::empty(),
+    });
+    assert!(doc.rect(".selection-bar").is_none());
+}
+
+#[test]
+fn find_and_remove_playlist_duplicates_ui_and_stats_tab() {
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap();
+    let _guard = runtime.enter();
+    let mut p = player();
+    // Pre-populate some timestamped listening history for the Stats view test.
+    let now = time::OffsetDateTime::now_utc().unix_timestamp();
+    p.settings.queue.start(songs()[0].clone());
+    p.settings.queue.log_playback_at(now - 3600);
+    p.settings.queue.start(songs()[1].clone());
+    p.settings.queue.log_playback_at(now - 1800);
+    p.settings.queue.start(songs()[0].clone());
+    p.settings.queue.log_playback_at(now - 60);
+
+    desktop::plugins::tests::set_fixture(p);
+    let mut doc = Headless::new(desktop::App, 1040, 750);
+    let ui = doc
+        .update(|| consume_context_from_scope::<Ui>(ScopeId::APP))
+        .unwrap();
+
+    // Playlist songs() has [("1", "Blue"), ("2", "Night"), ("1", "Blue")] -> 1 duplicate at index 2.
+    click(&mut doc, ".playlist-duplicates");
+    assert!(doc.rect(".duplicates-list").is_some());
+    assert_eq!(doc.rects(".duplicate-row").len(), 1);
+    {
+        let player = ui.player.peek();
+        let draft = player.playlists.draft.as_ref().expect("duplicates draft");
+        assert!(draft.step == Step::Duplicates);
+        assert_eq!(draft.order, [0, 1]);
+    }
+    // Confirm submits EditPlaylistTracks with kept_order.
+    click(&mut doc, ".playlist-submit");
+    assert!(ui.player.peek().playlists.draft.as_ref().unwrap().saving);
+    let saving = ui.player.peek().playlists.request;
+    doc.update(|| ui.update(|p| p.receive(Event::PlaylistSaved(saving, Ok(None)))));
+    assert!(!ui.player.peek().playlists.open());
+
+    // Replace playlist with unique tracks -> clicking Find duplicates shows toast and no modal.
+    doc.update(|| {
+        ui.update(|p| {
+            p.receive(Event::Page(
+                p.request,
+                Ok(Arc::new(Page {
+                    collection: Some(item()),
+                    groups: vec![Group {
+                        tracks: songs()[..2].to_vec(),
+                        ..Default::default()
+                    }],
+                })),
+            ))
+        })
+    });
+    click(&mut doc, ".playlist-duplicates");
+    assert!(!ui.player.peek().playlists.open());
+    assert!(doc.text(".toast").unwrap().contains("Дубликаты не найдены"));
+
+    // Navigate to Statistics view and verify KPI cards, charts, period tabs, and clickable top track.
+    doc.update(|| ui.update(|p| p.navigate(View::Stats)));
+    assert_eq!(doc.text(".stats-header h1").as_deref(), Some("Статистика"));
+    assert_eq!(doc.rects(".stats-periods button").len(), 4);
+    assert_eq!(doc.rects(".stats-kpi").len(), 4);
+    assert_eq!(doc.rects(".stats-bars-weekdays .stats-bar-col").len(), 7);
+    assert_eq!(doc.rects(".stats-bars-hours .stats-bar-col").len(), 24);
+    assert_eq!(doc.rects(".stats-track-row").len(), 2);
+    assert!(doc.texts(".stats-track-row .stats-rank-title")[0] == "Blue");
+    // Clicking the top track starts playback.
+    let gen_before = ui.player.peek().generation;
+    click(&mut doc, ".stats-track-row");
+    assert!(ui.player.peek().generation > gen_before);
+}
+
+#[test]
+fn album_and_playlist_cover_opens_lightbox_and_closes_on_outside_click_or_escape() {
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap();
+    let _guard = runtime.enter();
+    let mut p = player();
+    let mut with_art = item();
+    with_art.art = Some(
+        "https://is1-ssl.mzstatic.com/image/thumb/Music/v4/a/b/c/{w}x{h}bb.jpg".into(),
+    );
+    with_art.motion_square = Some(
+        "https://mvod.itunes.apple.com/itunes-assets/HLSVideo/v4/a/b/c/master.m3u8".into(),
+    );
+    p.collection = Some(with_art.clone());
+    p.receive(Event::Page(
+        p.request,
+        Ok(Arc::new(Page {
+            collection: Some(with_art),
+            groups: vec![Group {
+                tracks: songs(),
+                ..Default::default()
+            }],
+        })),
+    ));
+    desktop::plugins::tests::set_fixture(p);
+    let mut doc = Headless::new(desktop::App, 1040, 750);
+    let ui = doc
+        .update(|| consume_context_from_scope::<Ui>(ScopeId::APP))
+        .unwrap();
+
+    // Clicking the hero cover opens the large cover lightbox with motion preserved.
+    click(&mut doc, ".cover-zoom");
+    assert!(doc.rect(".cover-zoom-shade").is_some());
+    assert!(doc.rect(".cover-zoomed .cover-large").is_some());
+    assert!(
+        ui.player
+            .peek()
+            .zoomed_cover
+            .as_ref()
+            .and_then(|(_, motion)| motion.as_deref())
+            .is_some()
+    );
+
+    // Clicking inside the cover keeps the lightbox open.
+    click(&mut doc, ".cover-zoomed");
+    assert!(doc.rect(".cover-zoom-shade").is_some());
+
+    // Clicking outside the cover (on the backdrop corner) closes it.
+    doc.click(8.0, 8.0);
+    assert!(doc.rect(".cover-zoom-shade").is_none());
+
+    // Reopen and close with Escape.
+    click(&mut doc, ".cover-zoom");
+    assert!(doc.rect(".cover-zoom-shade").is_some());
+    doc.window_event(desktop::shell::WindowEvent::Shortcut {
+        key: Key::Escape,
+        modifiers: Modifiers::empty(),
+    });
+    assert!(doc.rect(".cover-zoom-shade").is_none());
+}

@@ -556,11 +556,15 @@ impl Headless {
     }
 
     pub(in crate::desktop) fn click(&mut self, x: f64, y: f64) {
-        self.mouse_click(x, y, MouseEventButton::Main);
+        self.mouse_click_with(x, y, MouseEventButton::Main, Modifiers::empty());
+    }
+
+    pub(in crate::desktop) fn click_with(&mut self, x: f64, y: f64, mods: Modifiers) {
+        self.mouse_click_with(x, y, MouseEventButton::Main, mods);
     }
 
     pub(in crate::desktop) fn right_click(&mut self, x: f64, y: f64) {
-        self.mouse_click(x, y, MouseEventButton::Secondary);
+        self.mouse_click_with(x, y, MouseEventButton::Secondary, Modifiers::empty());
     }
 
     fn held_mouse((x, y): (f64, f64)) -> BlitzMouseButtonEvent {
@@ -582,13 +586,13 @@ impl Headless {
         self.settle();
     }
 
-    fn mouse_click(&mut self, x: f64, y: f64, button: MouseEventButton) {
+    fn mouse_click_with(&mut self, x: f64, y: f64, button: MouseEventButton, mods: Modifiers) {
         let event = BlitzMouseButtonEvent {
             x: x as f32,
             y: y as f32,
             button,
             buttons: button.into(),
-            mods: Modifiers::empty(),
+            mods,
         };
         self.doc.handle_ui_event(UiEvent::MouseMove(event.clone()));
         self.doc.handle_ui_event(UiEvent::MouseDown(event.clone()));

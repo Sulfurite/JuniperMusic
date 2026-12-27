@@ -280,9 +280,23 @@ impl Catalog {
                 Ok((info, vec![Group::resources(n_("Треки").into(), tracks, store)]))
             }
             "library-albums" => {
-                let tracks = self.library_tracks(&item.kind, id).await?;
+                // The animated cover belongs to the catalog album behind the library one.
+                let catalog_path = ["me", "library", "albums", id, "catalog"];
+                let (tracks, catalog) = tokio::join!(
+                    self.library_tracks(&item.kind, id),
+                    self.with_motion(&catalog_path, &[]),
+                );
+                let tracks = tracks?;
+                let mut detail = item.clone();
+                detail.motion_square = detail.motion_square.take().or_else(|| {
+                    catalog
+                        .ok()
+                        .and_then(|response| response.data.into_iter().next())
+                        .and_then(|album| album.collection(store))
+                        .and_then(|album| album.motion_square)
+                });
                 Ok((
-                    item.clone(),
+                    detail,
                     vec![Group::resources(n_("Треки").into(), tracks, store)],
                 ))
             }
@@ -355,7 +369,7 @@ impl Catalog {
                 let album_path = ["catalog", store, "albums", id];
                 let (tracks, details) = tokio::join!(
                     self.paged(&tracks_path, &[("limit", "100")]),
-                    self.get::<Envelope>(
+                    self.with_motion(
                         &album_path,
                         &[
                             ("views", "related-albums,other-versions"),
@@ -369,7 +383,11 @@ impl Catalog {
                     .ok()
                     .and_then(|response| response.data.into_iter().next())
                 {
+                    let previous_motion = detail.motion_square.clone();
                     detail = album.collection(store).unwrap_or(detail);
+                    if detail.motion_square.is_none() {
+                        detail.motion_square = previous_motion;
+                    }
                     if let Some(artists) = album.relationships.get("artists")
                         && detail.artist_credits.len() < artists.data.len()
                     {
@@ -410,19 +428,46 @@ impl Catalog {
                 Ok((detail, groups))
             }
             "playlists" => {
-                let tracks = self
-                    .paged(
-                        &["catalog", store, "playlists", id, "tracks"],
-                        &[("limit", "100")],
-                    )
-                    .await?;
+                let tracks_path = ["catalog", store, "playlists", id, "tracks"];
+                let playlist_path = ["catalog", store, "playlists", id];
+                let mut detail = item.clone();
+                let tracks = if detail.motion_square.is_none() {
+                    let (tracks, details) = tokio::join!(
+                        self.paged(&tracks_path, &[("limit", "100")]),
+                        self.with_motion(&playlist_path, &[]),
+                    );
+                    detail.motion_square = details
+                        .ok()
+                        .and_then(|response| response.data.into_iter().next())
+                        .and_then(|playlist| playlist.collection(store))
+                        .and_then(|playlist| playlist.motion_square);
+                    tracks?
+                } else {
+                    self.paged(&tracks_path, &[("limit", "100")]).await?
+                };
                 Ok((
-                    item.clone(),
+                    detail,
                     vec![Group::resources(n_("Треки").into(), tracks, store)],
                 ))
             }
             _ => Err(ApiError::Invalid),
         }
+    }
+
+    /// An album or playlist with its animated cover. Only the media host answers with one, and
+    /// the page matters more than the animation, so any refusal falls back to the plain request.
+    async fn with_motion(&self, path: &[&str], query: &[(&str, &str)]) -> Result<Envelope, ApiError> {
+        let mut url = endpoint(path)?;
+        url.set_host(Some(MEDIA_CATALOG_HOST))
+            .map_err(|_| ApiError::Invalid)?;
+        let mut extended = query.to_vec();
+        extended.push(("extend", "editorialVideo"));
+        if let Ok(response) = self.request(Method::GET, url, &extended).await
+            && let Ok(envelope) = decode(response).await
+        {
+            return Ok(envelope);
+        }
+        self.get(path, query).await
     }
 
     pub(super) async fn song_artists(&self, item: &Collection, store: &str) -> Result<(Vec<Collection>, bool), ApiError> {
