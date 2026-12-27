@@ -56,10 +56,12 @@ pub(super) fn CollectionHeader(item: Collection, tracks: Vec<Track>) -> Element 
     let playlist = item.kind.ends_with("playlists");
     let editable = item.kind == "library-playlists" && item.can_edit;
     let saving = player.playlists.moving();
+    let uploading_art = player.artwork_uploading.as_deref() == Some(item.id.as_str());
     let share = item.url.as_deref().and_then(public_music_url);
     let favorite_target = FavoriteTarget::Collection(Box::new(item.clone()));
     let add_to = item.clone();
     let edit = item.clone();
+    let art_playlist_id = item.id.clone();
     rsx! {
         header { class: "collection-hero album-hero", class: if playlist { "playlist-hero" },
             if let Some(art) = item.art.clone() {
@@ -107,6 +109,10 @@ pub(super) fn CollectionHeader(item: Collection, tracks: Vec<Track>) -> Element 
                             IconButton { class: "playlist-duplicates", icon: "duplicates", label: t("Найти дубликаты"),
                                 disabled: saving || tracks.is_empty(),
                                 action: move |_| ui.update(Player::find_playlist_duplicates) }
+                            IconButton { class: "playlist-artwork", icon: "image", busy: uploading_art,
+                                disabled: saving || uploading_art,
+                                label: t("Загрузить обложку…"),
+                                action: move |_| super::super::controls::pick_and_upload_playlist_artwork(ui, art_playlist_id.clone()) }
                             IconButton { class: "playlist-info", icon: "pencil", label: t("Название и описание"), disabled: saving,
                                 action: move |_| ui.update(|p| p.edit_playlist_info(&edit)) }
                         }

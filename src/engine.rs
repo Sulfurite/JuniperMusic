@@ -80,7 +80,10 @@ pub enum Event {
     },
     AudioDevices(Vec<crate::signal_path::AudioDevice>),
     Playlists(u64, Result<Vec<catalog::Collection>, ApiError>),
+    SidebarPlaylists(Result<Vec<catalog::Collection>, ApiError>),
     PlaylistSaved(u64, Result<Option<Box<catalog::Collection>>, ApiError>),
+    PlaylistArtwork(String, Result<(String, bool), ApiError>),
+    Pins(Vec<crate::model::MusicPin>),
 }
 
 type QuickSearchReply = tokio::sync::oneshot::Sender<Result<Arc<Page>, ApiError>>;
@@ -152,12 +155,18 @@ pub enum Command {
     /// Every song, album and playlist in the Apple Music library.
     LibraryIds,
     Playlists(u64),
+    SidebarPlaylists,
     RecoverablePlaylists(u64),
     RestorePlaylist(u64, Box<catalog::Collection>),
     CreatePlaylist(u64, String, String, Vec<Track>),
     AppendPlaylist(u64, String, Vec<Track>, bool),
     EditPlaylistInfo(u64, String, String, String),
     EditPlaylistTracks(u64, String, Vec<Track>, Vec<usize>),
+    UploadPlaylistArtwork(String, Vec<u8>),
+    Pins,
+    PinAdd(String),
+    PinRemove(String),
+    PinAction(String, crate::model::PinClickAction),
     Lyrics(u64, Option<Track>, lyrics::SpicyMode),
     /// Dominant colour of an artwork template, answered with `Event::CoverTone`.
     CoverTone(String),
@@ -469,12 +478,18 @@ impl Actor {
             | Command::CheckUpdate
             | Command::InstallUpdate(_)
             | Command::Playlists(_)
+            | Command::SidebarPlaylists
             | Command::RecoverablePlaylists(_)
             | Command::RestorePlaylist(..)
             | Command::CreatePlaylist(..)
             | Command::AppendPlaylist(..)
             | Command::EditPlaylistInfo(..)
             | Command::EditPlaylistTracks(..)
+            | Command::UploadPlaylistArtwork(..)
+            | Command::Pins
+            | Command::PinAdd(_)
+            | Command::PinRemove(_)
+            | Command::PinAction(..)
             | Command::Storefronts
             | Command::Wave(..)
             | Command::StationTracks(..)
@@ -898,6 +913,82 @@ impl Actor {
                         None => Err(ApiError::NoSession),
                     };
                     events.send(Event::Playlists(id, result));
+                }));
+            }
+            Command::SidebarPlaylists => {
+                let catalog = self.catalog.clone();
+                let events = self.events.clone();
+                self.library_adds.retain(|task| !task.is_finished());
+                self.library_adds.push(tokio::spawn(async move {
+                    let result = match catalog {
+                        Some(catalog) => {
+                            let preview_events = events.clone();
+                            catalog
+                                .editable_playlists(move |items| {
+                                    preview_events.send(Event::SidebarPlaylists(Ok(items)));
+                                })
+                                .await
+                        }
+                        None => Err(ApiError::NoSession),
+                    };
+                    events.send(Event::SidebarPlaylists(result));
+                }));
+            }
+            Command::UploadPlaylistArtwork(playlist_id, bytes) => {
+                self.library_adds.retain(|task| !task.is_finished());
+                let catalog = self.catalog.clone();
+                let events = self.events.clone();
+                self.library_adds.push(tokio::spawn(async move {
+                    let result = match catalog {
+                        Some(catalog) => catalog.upload_playlist_artwork(&playlist_id, bytes).await,
+                        None => Err(ApiError::NoSession),
+                    };
+                    events.send(Event::PlaylistArtwork(playlist_id, result));
+                }));
+            }
+            Command::Pins => {
+                let catalog = self.catalog.clone();
+                let events = self.events.clone();
+                self.library_adds.retain(|task| !task.is_finished());
+                self.library_adds.push(tokio::spawn(async move {
+                    if let Some(catalog) = catalog
+                        && let Ok(pins) = catalog.fetch_pins().await
+                    {
+                        events.send(Event::Pins(pins));
+                    }
+                }));
+            }
+            Command::PinAdd(id) => {
+                let catalog = self.catalog.clone();
+                self.library_adds.retain(|task| !task.is_finished());
+                self.library_adds.push(tokio::spawn(async move {
+                    if let Some(catalog) = catalog
+                        && let Err(error) = catalog.add_pin(&id).await
+                    {
+                        crate::journal::info("pins", format!("remote pin add failed for {id}: {error:?}"));
+                    }
+                }));
+            }
+            Command::PinRemove(id) => {
+                let catalog = self.catalog.clone();
+                self.library_adds.retain(|task| !task.is_finished());
+                self.library_adds.push(tokio::spawn(async move {
+                    if let Some(catalog) = catalog
+                        && let Err(error) = catalog.remove_pin(&id).await
+                    {
+                        crate::journal::info("pins", format!("remote pin remove failed for {id}: {error:?}"));
+                    }
+                }));
+            }
+            Command::PinAction(id, action) => {
+                let catalog = self.catalog.clone();
+                self.library_adds.retain(|task| !task.is_finished());
+                self.library_adds.push(tokio::spawn(async move {
+                    if let Some(catalog) = catalog
+                        && let Err(error) = catalog.set_pin_action(&id, action).await
+                    {
+                        crate::journal::info("pins", format!("remote pin action failed for {id}: {error:?}"));
+                    }
                 }));
             }
             Command::CreatePlaylist(id, ..) | Command::AppendPlaylist(id, ..)

@@ -276,6 +276,9 @@ impl Catalog {
                 let tracks = self.collect_pages(first, None).await?;
                 let mut info = current.and_then(|entry| entry.collection(store))
                     .unwrap_or_else(|| item.clone());
+                if let Some(local_art) = playlists::existing_custom_art(&info.id) {
+                    info.art = Some(local_art);
+                }
                 info.track_count = u32::try_from(tracks.len()).ok();
                 Ok((info, vec![Group::resources(n_("Треки").into(), tracks, store)]))
             }

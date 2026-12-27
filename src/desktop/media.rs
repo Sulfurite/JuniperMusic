@@ -40,6 +40,14 @@ pub(super) fn source(path: &str, raw: &str, size: u32) -> String {
     } else {
         "juniper-media://localhost"
     };
+    if let Some(id) = catalog::custom_art_id(raw) {
+        let mut url = reqwest::Url::parse(&format!("{base}/custom-art")).unwrap();
+        url.query_pairs_mut().append_pair("id", id);
+        if let Some(version) = raw.split("?v=").nth(1) {
+            url.query_pairs_mut().append_pair("v", version);
+        }
+        return url.into();
+    }
     let mut url = reqwest::Url::parse(&format!("{base}/{path}")).unwrap();
     url.query_pairs_mut()
         .append_pair("url", raw)
@@ -56,7 +64,9 @@ pub(super) fn Cover(
     #[props(default)] motion: Option<String>,
     #[props(default)] eager: bool,
 ) -> Element {
-    let art = art.filter(|url| catalog::artwork_url(url, pixels).is_some());
+    let art = art.filter(|url| {
+        catalog::custom_art_id(url).is_some() || catalog::artwork_url(url, pixels).is_some()
+    });
     let motion = motion.filter(|url| crate::motion::manifest_url(url).is_some());
     if let Some(fallback) = playlist.filter(|_| art.is_none() && motion.is_none()) {
         return match fallback {

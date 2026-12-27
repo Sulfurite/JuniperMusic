@@ -58,6 +58,8 @@ impl Assets {
 enum Route {
     Font,
     Art(art::Key),
+    /// A locally stored custom cover image (`app_data()/custom-art/{id}.jpg`).
+    CustomArt(String),
     /// A picture bundled with the app, such as an extension preview.
     Embedded(&'static [u8]),
 }
@@ -102,6 +104,19 @@ fn route(url: &Url) -> Option<Route> {
                 return None;
             }
             super::super::marketplace::preview(&value).map(Route::Embedded)
+        }
+        "/custom-art" => {
+            let mut id = None;
+            for (name, value) in url.query_pairs() {
+                match name.as_ref() {
+                    "id" if id.is_none() => id = Some(value.into_owned()),
+                    "v" => {}
+                    _ => return None,
+                }
+            }
+            let id = id?;
+            catalog::custom_art_file(&id)?;
+            Some(Route::CustomArt(id))
         }
         "/art" => {
             let mut template = None;
@@ -182,6 +197,17 @@ impl NetProvider<Resource> for Assets {
                     "../../../assets/Inter.ttf"
                 ))),
                 Route::Art(key) => fetches.artwork(key).await,
+                Route::CustomArt(id) => {
+                    if let Some(path) = catalog::custom_art_file(&id) {
+                        tokio::task::spawn_blocking(move || std::fs::read(path).ok())
+                            .await
+                            .ok()
+                            .flatten()
+                            .map(Bytes::from)
+                    } else {
+                        None
+                    }
+                }
                 Route::Embedded(bytes) => Some(Bytes::from_static(bytes)),
             };
             if let Some(bytes) = bytes {

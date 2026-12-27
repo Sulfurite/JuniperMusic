@@ -153,6 +153,9 @@ fn glyph_paths(name: &str) -> (&'static str, &'static str) {
         "scrobble" => "M10 17V5l4-1M10 17a3.5 3 0 1 1-7 0 3.5 3 0 1 1 7 0ZM14 9a5 5 0 0 1 0 7M17 6a9 9 0 0 1 0 13",
         "stats" => "M5 20V11m7 9V4m7 16v-6M3 20h18",
         "duplicates" => "M8 8h12v13H8zM5 16H3V3h12v2M12 13h4m-4 3h4",
+        "pin" => "M15 4.5 19.5 9l-2 2-3.5-1-3 3 1 3.5-1.5 1.5-3-3-3.5 3.5-1-1L6.5 14l-3-3L5 9.5l3.5 1 3-3-1-3.5z",
+        "folder" => "M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2Z",
+        "image" => "M4 5h16a1 1 0 0 1 1 1v12a1 1 0 0 1-1 1H4a1 1 0 0 1-1-1V6a1 1 0 0 1 1-1Zm1 11 4.5-4.5 3.5 3.5 2.5-2.5L19 16M9 9.5a1 1 0 1 1-2 0 1 1 0 0 1 2 0Z",
         "radio" => "M7.8 7.8a6 6 0 0 0 0 8.4m8.4-8.4a6 6 0 0 1 0 8.4M5 5a10 10 0 0 0 0 14m14-14a10 10 0 0 1 0 14M13.5 12a1.5 1.5 0 1 1-3 0 1.5 1.5 0 0 1 3 0Z",
         _ => "",
     };
@@ -834,6 +837,27 @@ pub(super) fn activation_key(event: &KeyboardEvent) -> bool {
     active
 }
 
+pub(super) fn pick_and_upload_playlist_artwork(ui: Ui, playlist_id: String) {
+    let title = t("Выберите обложку плейлиста").to_owned();
+    spawn(async move {
+        let picked = tokio::task::spawn_blocking(move || crate::file_dialog::pick_image_file(&title))
+            .await
+            .ok()
+            .flatten();
+        let Some(path) = picked else {
+            return;
+        };
+        let bytes = tokio::task::spawn_blocking(move || std::fs::read(&path))
+            .await
+            .ok()
+            .and_then(Result::ok);
+        match bytes {
+            Some(bytes) => ui.update(|p| p.upload_playlist_artwork(playlist_id, bytes)),
+            None => ui.update(|p| p.notice(crate::catalog::ApiError::ArtworkInvalid.message())),
+        }
+    });
+}
+
 #[component]
 pub(super) fn CollectionMenu(item: Collection) -> Element {
     let ui = use_context::<Ui>();
@@ -859,6 +883,13 @@ pub(super) fn CollectionMenu(item: Collection) -> Element {
     let edit = item.clone();
     let add_to = item.clone();
     let open = item.clone();
+    let pin_item = item.clone();
+    let art_playlist_id = item.id.clone();
+    let pinned = player.is_pinned(&item.id);
+    let can_pin = matches!(
+        item.kind.as_str(),
+        "albums" | "library-albums" | "playlists" | "library-playlists" | "artists" | "library-artists"
+    );
     let search = item.name.clone();
     let target = FavoriteTarget::Collection(Box::new(item.clone()));
     let favorite = target.key().is_some().then(|| player.favorite_control(&target));
@@ -885,11 +916,22 @@ pub(super) fn CollectionMenu(item: Collection) -> Element {
         if editable {
             button { class: "playlist-edit", disabled: player.playlists.busy(),
                 onclick: move |_| ui.update(|p| p.edit_playlist_info(&edit)), {t("Изменить…")} }
+            button { class: "playlist-artwork-menu",
+                disabled: player.playlists.busy() || player.artwork_uploading.is_some(),
+                onclick: move |_| pick_and_upload_playlist_artwork(ui, art_playlist_id.clone()),
+                {t("Загрузить обложку…")}
+            }
             button { disabled: player.playlists.busy(),
                 onclick: move |_| super::search::add_songs(ui, add_to.clone()), {t("Добавить песни")} }
             if current_playlist {
                 button { class: "playlist-duplicates-menu", disabled: player.playlists.busy(),
                     onclick: move |_| ui.update(Player::find_playlist_duplicates), {t("Найти дубликаты")} }
+            }
+        }
+        if can_pin {
+            button { class: "pin-toggle-item", "data-active": pinned.to_string(),
+                onclick: move |_| ui.update(|p| p.toggle_pin_collection(&pin_item)),
+                {if pinned { t("Открепить") } else { t("Закрепить") }}
             }
         }
         if playback {
@@ -1652,12 +1694,15 @@ pub(super) fn TrackMenu(
     let favorite = player.favorite_control(&song_target);
     let suggest_less = player.suggest_less_control(&song_target);
     let in_library = player.library_control(&song_target);
+    let pinned = player.is_pinned(&track.id);
+    let pin_label = if pinned { t("Открепить") } else { t("Закрепить") };
     let play = queue_index.map_or(TrackAction::Play, TrackAction::Jump);
     let mut options = vec![
         (play, t("Воспроизвести"), available),
         (TrackAction::Next, t("Воспроизвести следующим"), available),
         (TrackAction::Queue, t("Добавить в очередь"), available),
         (TrackAction::Playlist, t("Добавить в плейлист"), in_catalog && catalog && !player.playlists.moving()),
+        (TrackAction::Pin, pin_label, !track.id.is_empty()),
         (TrackAction::Library, in_library.label, in_library.enabled),
         (TrackAction::Favorite, favorite.label, favorite.enabled),
         (TrackAction::SuggestLess, suggest_less.label, suggest_less.enabled),

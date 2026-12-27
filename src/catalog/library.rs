@@ -26,6 +26,28 @@ impl Catalog {
         }
         let resources = self.paged(&["me", "library", "playlists"], &[("limit", "100")]).await?;
         let mut group = Group::resources(n_("Плейлисты").into(), resources, &self.store);
+        // Attach Apple Music playlist folder hierarchy (best-effort; flat list if unsupported).
+        let (folders, folder_map) = self.fetch_playlist_folders().await;
+        for item in &mut group.collections {
+            if let Some((fid, fname)) = folder_map.get(&item.id) {
+                item.folder_id = Some(fid.clone());
+                item.folder_name = Some(fname.clone());
+            }
+            if let Some(local_art) = playlists::existing_custom_art(&item.id) {
+                item.art = Some(local_art);
+            }
+        }
+        // Keep empty folders visible by appending folder descriptors.
+        for folder in folders {
+            group.collections.push(Collection {
+                id: folder.id,
+                kind: "library-playlist-folders".into(),
+                name: folder.name,
+                store: self.store.clone(),
+                folder_id: folder.parent_id,
+                ..Collection::default()
+            });
+        }
         // Keep the gradients visible while checking for changes on other devices.
         if let Some(old) = cached.as_ref().and_then(|page| page.groups.first()) {
             let counts: HashMap<_, _> = old.collections.iter()
@@ -375,6 +397,101 @@ impl Catalog {
             }
         }).await;
     }
+
+    /// Recursively loads Apple Music library playlist folders (up to depth 4) and maps
+    /// child playlist IDs to `(folder_id, folder_name)`.
+    async fn fetch_playlist_folders(
+        &self,
+    ) -> (Vec<PlaylistFolder>, HashMap<String, (String, String)>) {
+        const MAX_DEPTH: usize = 4;
+        let mut folders = Vec::new();
+        let mut playlist_to_folder = HashMap::new();
+        let mut queue: Vec<(String, Option<String>, Option<String>, usize)> =
+            vec![("p.playlistsroot".into(), None, None, 0)];
+        let mut visited = std::collections::HashSet::new();
+        while let Some((folder_id, parent_id, folder_name, depth)) = queue.pop() {
+            if depth > MAX_DEPTH || !visited.insert(folder_id.clone()) {
+                continue;
+            }
+            let Ok(mut url) = endpoint(&["me", "library", "playlist-folders", &folder_id, "children"])
+            else {
+                continue;
+            };
+            let _ = url.set_host(Some(MEDIA_CATALOG_HOST));
+            let resp = match self
+                .request(Method::GET, url, &[("limit", "100"), ("omit[resource]", "autos")])
+                .await
+            {
+                Ok(resp) => resp,
+                Err(_) => {
+                    // Root or folder endpoint not available on this account; stop gracefully.
+                    if depth == 0 {
+                        break;
+                    }
+                    continue;
+                }
+            };
+            let Ok(first) = decode::<Envelope>(resp).await else {
+                continue;
+            };
+            let Ok(children) = self.collect_pages(first, Some(MEDIA_CATALOG_HOST)).await else {
+                continue;
+            };
+            let _ = parent_id;
+            collect_folder_children(
+                &folder_id,
+                folder_name.as_deref(),
+                depth,
+                children,
+                &mut folders,
+                &mut playlist_to_folder,
+                &mut queue,
+            );
+        }
+        (folders, playlist_to_folder)
+    }
+}
+
+fn collect_folder_children(
+    current_id: &str,
+    current_name: Option<&str>,
+    depth: usize,
+    children: Vec<Resource>,
+    folders: &mut Vec<PlaylistFolder>,
+    playlist_to_folder: &mut HashMap<String, (String, String)>,
+    queue: &mut Vec<(String, Option<String>, Option<String>, usize)>,
+) {
+    for child in children {
+        if child.id.is_empty() {
+            continue;
+        }
+        match child.kind.as_str() {
+            "library-playlist-folders" if playlists::valid_resource_id(&child.id) => {
+                let name = child.attributes.name.trim();
+                if name.is_empty() {
+                    continue;
+                }
+                let parent = (depth > 0).then(|| current_id.to_owned());
+                let full_name = match current_name {
+                    Some(parent_name) => format!("{parent_name} / {name}"),
+                    None => name.to_owned(),
+                };
+                folders.push(PlaylistFolder {
+                    id: child.id.clone(),
+                    name: full_name.clone(),
+                    parent_id: parent.clone(),
+                });
+                queue.push((child.id, parent, Some(full_name), depth + 1));
+            }
+            "library-playlists" => {
+                if let Some(fname) = current_name {
+                    playlist_to_folder
+                        .insert(child.id, (current_id.to_owned(), fname.to_owned()));
+                }
+            }
+            _ => {}
+        }
+    }
 }
 
 pub(super) fn library_song_page(tracks: Vec<Track>) -> Arc<Page> {
@@ -386,4 +503,69 @@ pub(super) fn library_song_page(tracks: Vec<Track>) -> Arc<Page> {
         }],
         collection: None,
     })
+}
+
+#[cfg(test)]
+mod folder_tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn collects_nested_playlist_folders_and_playlist_mappings() {
+        let root_children: Vec<Resource> = serde_json::from_value(json!([
+            {
+                "id": "p.folder1",
+                "type": "library-playlist-folders",
+                "attributes": { "name": "Workout" }
+            },
+            {
+                "id": "p.rootlist",
+                "type": "library-playlists",
+                "attributes": { "name": "Root Mix" }
+            }
+        ]))
+        .unwrap();
+        let nested_children: Vec<Resource> = serde_json::from_value(json!([
+            {
+                "id": "p.pl1",
+                "type": "library-playlists",
+                "attributes": { "name": "Running" }
+            },
+            {
+                "id": "p.subfolder",
+                "type": "library-playlist-folders",
+                "attributes": { "name": "Hi-Intensity" }
+            }
+        ]))
+        .unwrap();
+        let deep_children: Vec<Resource> = serde_json::from_value(json!([
+            {
+                "id": "p.pl2",
+                "type": "library-playlists",
+                "attributes": { "name": "Sprints" }
+            }
+        ]))
+        .unwrap();
+
+        let mut folders = Vec::new();
+        let mut map = HashMap::new();
+        let mut queue = Vec::new();
+        collect_folder_children("p.playlistsroot", None, 0, root_children, &mut folders, &mut map, &mut queue);
+        assert_eq!(folders.len(), 1);
+        assert_eq!(folders[0].name, "Workout");
+        assert!(!map.contains_key("p.rootlist"));
+
+        let (fid, _, fname, depth) = queue.pop().unwrap();
+        collect_folder_children(&fid, fname.as_deref(), depth, nested_children, &mut folders, &mut map, &mut queue);
+        assert_eq!(map.get("p.pl1"), Some(&("p.folder1".into(), "Workout".into())));
+        assert_eq!(folders.len(), 2);
+        assert_eq!(folders[1].name, "Workout / Hi-Intensity");
+
+        let (fid2, _, fname2, depth2) = queue.pop().unwrap();
+        collect_folder_children(&fid2, fname2.as_deref(), depth2, deep_children, &mut folders, &mut map, &mut queue);
+        assert_eq!(
+            map.get("p.pl2"),
+            Some(&("p.subfolder".into(), "Workout / Hi-Intensity".into()))
+        );
+    }
 }

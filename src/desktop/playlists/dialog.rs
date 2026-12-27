@@ -100,6 +100,21 @@ pub(in crate::desktop) fn Dialog() -> Element {
                             input { r#type: "text", value: "{draft.description}",
                                 "aria-label": t("Описание"), oninput: move |e| change(ui, |d| d.description = e.value()) }
                         }
+                        if draft.step == Step::Info && let Some(item) = &draft.target {
+                            {
+                                let playlist_id = item.id.clone();
+                                let uploading = player.artwork_uploading.as_deref() == Some(playlist_id.as_str());
+                                rsx! {
+                                    button {
+                                        class: "button playlist-cover-upload",
+                                        disabled: uploading,
+                                        onclick: move |_| super::super::controls::pick_and_upload_playlist_artwork(ui, playlist_id.clone()),
+                                        Glyph { name: "image" }
+                                        {if uploading { t("Загружаем обложку…") } else { t("Загрузить обложку…") }}
+                                    }
+                                }
+                            }
+                        }
                     } else if recover {
                         if let Some(item) = &draft.target {
                             p { class: "playlist-summary", strong { "{item.name}" } " · " {recovery_count(item)} }

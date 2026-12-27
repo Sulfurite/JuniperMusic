@@ -36,7 +36,7 @@ pub(super) use collection::localized_release_date;
 pub(super) use collection::shelf_title;
 pub(super) use queue::ListeningPanel;
 pub(super) use stage::LyricsStage;
-pub(super) use tracks::provide_selection;
+pub(super) use tracks::{TrackSelection, provide_selection};
 use self::{artist::*, cards::*, collection::*, queue::*, stage::*, stats::*, tracks::*};
 
 
@@ -141,6 +141,9 @@ pub(super) fn Content() -> Element {
                     }
                 } else if view != View::Collection {
                     h1 { "{title}" }
+                }
+                if active_tab.is_some() && !player.settings.music_pins.is_empty() {
+                    PinsStrip {}
                 }
                 if split_artist {
                     ArtistBrowser {}

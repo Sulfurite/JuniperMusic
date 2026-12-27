@@ -114,6 +114,8 @@ impl Station {
             url: self.url.clone(),
             live: self.live,
             can_edit: false,
+            folder_id: None,
+            folder_name: None,
         }
     }
 

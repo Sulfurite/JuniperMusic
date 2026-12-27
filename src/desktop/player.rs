@@ -144,6 +144,7 @@ pub(super) enum TrackAction {
     Playlist,
     Favorite,
     SuggestLess,
+    Pin,
     Library,
     Artist,
     Album,
@@ -319,6 +320,8 @@ pub(super) struct Player {
     pub(super) audio_devices: Vec<crate::signal_path::AudioDevice>,
     last_fallback_notice: Option<(u64, bool, String)>,
     pub(super) playlists: super::playlists::Playlists,
+    pub(super) sidebar_playlists: Vec<Collection>,
+    pub(super) artwork_uploading: Option<String>,
     pub(super) generation: u64,
     pub(super) end_gate: EndGate,
     /// The generation whose ending is fading out for a crossfade.
@@ -432,6 +435,8 @@ impl Player {
             audio_devices: vec![crate::signal_path::AudioDevice::system_default()],
             last_fallback_notice: None,
             playlists: Default::default(),
+            sidebar_playlists: Vec::new(),
+            artwork_uploading: None,
             generation: 0,
             end_gate: EndGate::default(),
             fade_out: None,
@@ -619,6 +624,8 @@ impl Player {
                     self.send(Command::FavoriteIds(self.settings.favorites_playlist.clone()));
                     self.send(Command::SuggestLessIds);
                     self.send(Command::LibraryIds);
+                    self.send(Command::Pins);
+                    self.send(Command::SidebarPlaylists);
                     self.refresh();
                     if self.recovery.resume_until.take().is_some_and(|until| now < until) {
                         self.restart_interrupted();
@@ -647,6 +654,13 @@ impl Player {
             Event::Page(id, mut result) if id == self.request => {
                 if matches!(self.page_query, Some(ViewQuery::LibraryPlaylists)) && let Ok(page) = &mut result {
                     self.playlists.library(page);
+                    self.sidebar_playlists = page
+                        .groups
+                        .iter()
+                        .flat_map(|g| &g.collections)
+                        .filter(|item| item.kind == "library-playlists" && item.can_edit)
+                        .cloned()
+                        .collect();
                 }
                 if let Err(error) = result
                     && self.page.as_ref().is_some_and(Result::is_ok)
@@ -708,7 +722,90 @@ impl Player {
                     devices
                 };
             }
-            Event::Playlists(id, result) => self.playlists.receive(id, result),
+            Event::Playlists(id, result) => {
+                if let Ok(items) = &result
+                    && items.iter().all(|i| i.kind == "library-playlists" && i.can_edit)
+                    && !items.is_empty()
+                {
+                    self.sidebar_playlists = items.clone();
+                }
+                self.playlists.receive(id, result);
+            }
+            Event::SidebarPlaylists(Ok(items)) => {
+                self.sidebar_playlists = items;
+            }
+            Event::Pins(remote_pins) => {
+                if !remote_pins.is_empty() {
+                    // Merge remote pins first, preserving any local-only pins up to the cap.
+                    let mut merged = remote_pins;
+                    for local in &self.settings.music_pins {
+                        if merged.len() >= crate::model::MAX_MUSIC_PINS {
+                            break;
+                        }
+                        if !merged.iter().any(|p| p.id == local.id) {
+                            merged.push(local.clone());
+                        }
+                    }
+                    if self.settings.music_pins != merged {
+                        self.settings.music_pins = merged;
+                        self.changed();
+                    }
+                }
+            }
+            Event::PlaylistArtwork(playlist_id, result) => {
+                if self.artwork_uploading.as_deref() == Some(playlist_id.as_str()) {
+                    self.artwork_uploading = None;
+                }
+                match result {
+                    Ok((art_url, remote_synced)) => {
+                        if let Some(current) = self.collection.as_mut()
+                            && current.id == playlist_id
+                        {
+                            current.art = Some(art_url.clone());
+                        }
+                        if let Some(Ok(page)) = self.page.as_mut() {
+                            let page_mut = Arc::make_mut(page);
+                            if let Some(col) = page_mut.collection.as_mut()
+                                && col.id == playlist_id
+                            {
+                                col.art = Some(art_url.clone());
+                            }
+                            for group in &mut page_mut.groups {
+                                for item in &mut group.collections {
+                                    if item.id == playlist_id {
+                                        item.art = Some(art_url.clone());
+                                    }
+                                }
+                            }
+                        }
+                        for item in &mut self.sidebar_playlists {
+                            if item.id == playlist_id {
+                                item.art = Some(art_url.clone());
+                            }
+                        }
+                        let mut pins_changed = false;
+                        for pin in &mut self.settings.music_pins {
+                            if pin.id == playlist_id {
+                                pin.art = Some(art_url.clone());
+                                pins_changed = true;
+                            }
+                        }
+                        if pins_changed {
+                            self.changed();
+                        }
+                        self.pages.retain(|(query, _)| {
+                            !matches!(query, ViewQuery::LibraryPlaylists)
+                                && !matches!(query, ViewQuery::Collection(item) if item.id == playlist_id)
+                        });
+                        self.notice(if remote_synced {
+                            t("Обложка плейлиста загружена в Apple Music.")
+                        } else {
+                            t("Обложка плейлиста сохранена.")
+                        });
+                    }
+                    Err(error) => self.notice(error.message()),
+                }
+            }
             Event::PlaylistSaved(id, result) => {
                 if self.playlists.moving() {
                     self.pages.retain(|(query, _)| !matches!(query, ViewQuery::Collection(item) if item.kind == "library-playlists"));
@@ -720,6 +817,7 @@ impl Player {
                     self.pages.retain(|(query, _)| !matches!(query, ViewQuery::LibraryPlaylists)
                         && !matches!(query, ViewQuery::Collection(item) if item.kind == "library-playlists"));
                     if new_playlist { self.send(Command::LibraryIds); }
+                    self.send(Command::SidebarPlaylists);
                     let active = self.view == View::Collection && self.collection.as_ref()
                         .is_some_and(|current| current.kind == item.kind && current.id == item.id);
                     for location in self.navigation.iter_mut().chain(self.forward.iter_mut()) {
@@ -1096,6 +1194,8 @@ impl Player {
             url: None,
             live: false,
             can_edit: false,
+            folder_id: None,
+            folder_name: None,
         });
     }
 
@@ -1383,6 +1483,8 @@ impl Player {
 
     pub(super) fn clear_catalog(&mut self) {
         self.playlists.disconnect();
+        self.sidebar_playlists.clear();
+        self.artwork_uploading = None;
         if matches!(self.confirmation, Some(Confirmation::RemovePlaylist(_))) { self.confirmation = None; }
         self.wave_pending = false;
         self.request += 1;
@@ -1730,6 +1832,7 @@ impl Player {
             }
             TrackAction::Favorite => self.toggle_favorite(FavoriteTarget::Song(track.clone())),
             TrackAction::SuggestLess => self.toggle_suggest_less(FavoriteTarget::Song(track.clone())),
+            TrackAction::Pin => self.toggle_pin_track(track),
             TrackAction::Library => self.toggle_library(FavoriteTarget::Song(track.clone())),
             TrackAction::Artist => self.open_artist_for(track),
             TrackAction::Album => self.open_track_collection(track, "album-of-song", &track.album),
@@ -1864,6 +1967,128 @@ impl Player {
             label
         };
         FavoriteControl { active, busy, enabled: self.has_catalog() && key.is_some() && !busy, label, tooltip }
+    }
+
+    pub(super) fn is_pinned(&self, id: &str) -> bool {
+        !id.is_empty() && self.settings.music_pins.iter().any(|pin| pin.id == id)
+    }
+
+    pub(super) fn toggle_pin_track(&mut self, track: &Track) {
+        if track.id.is_empty() {
+            return;
+        }
+        if self.is_pinned(&track.id) {
+            self.remove_pin(&track.id.clone());
+            return;
+        }
+        if self.settings.music_pins.len() >= crate::model::MAX_MUSIC_PINS {
+            self.notice(ApiError::PinLimitReached.message());
+            return;
+        }
+        let pin = crate::catalog::pin_from_track(track);
+        let id = pin.id.clone();
+        self.settings.music_pins.push(pin);
+        self.changed();
+        if self.has_catalog() {
+            self.send(Command::PinAdd(id));
+        }
+        self.notice(t("Закреплено вверху медиатеки."));
+    }
+
+    pub(super) fn toggle_pin_collection(&mut self, item: &Collection) {
+        if item.id.is_empty() {
+            return;
+        }
+        if self.is_pinned(&item.id) {
+            self.remove_pin(&item.id.clone());
+            return;
+        }
+        let Some(pin) = crate::catalog::pin_from_collection(item) else {
+            return;
+        };
+        if self.settings.music_pins.len() >= crate::model::MAX_MUSIC_PINS {
+            self.notice(ApiError::PinLimitReached.message());
+            return;
+        }
+        let id = pin.id.clone();
+        self.settings.music_pins.push(pin);
+        self.changed();
+        if self.has_catalog() {
+            self.send(Command::PinAdd(id));
+        }
+        self.notice(t("Закреплено вверху медиатеки."));
+    }
+
+    pub(super) fn remove_pin(&mut self, id: &str) {
+        let before = self.settings.music_pins.len();
+        self.settings.music_pins.retain(|pin| pin.id != id);
+        if self.settings.music_pins.len() != before {
+            self.changed();
+            if self.has_catalog() {
+                self.send(Command::PinRemove(id.to_owned()));
+            }
+            self.notice(t("Откреплено."));
+        }
+    }
+
+    pub(super) fn set_pin_action(&mut self, id: &str, action: Option<crate::model::PinClickAction>) {
+        if let Some(pin) = self.settings.music_pins.iter_mut().find(|p| p.id == id) {
+            pin.action = action;
+            self.changed();
+            if let Some(effective) = action
+                && self.has_catalog()
+            {
+                self.send(Command::PinAction(id.to_owned(), effective));
+            }
+        }
+    }
+
+    pub(super) fn activate_pin(&mut self, pin: &crate::model::MusicPin) {
+        let action = pin.action.unwrap_or(self.settings.pin_click_action);
+        match pin.kind {
+            crate::model::PinKind::Track => {
+                if let Some(track) = &pin.track {
+                    match action {
+                        crate::model::PinClickAction::Open if track.in_catalog() && !track.album.is_empty() => {
+                            self.open_track_collection(track, "album-of-song", &track.album);
+                        }
+                        crate::model::PinClickAction::Shuffle => {
+                            self.settings.shuffle = true;
+                            self.changed();
+                            self.play(track.clone());
+                        }
+                        _ => self.play(track.clone()),
+                    }
+                }
+            }
+            crate::model::PinKind::Album
+            | crate::model::PinKind::Playlist
+            | crate::model::PinKind::Artist => {
+                if let Some(item) = crate::catalog::pin_to_collection(pin) {
+                    match action {
+                        crate::model::PinClickAction::Open => self.open_collection(item),
+                        crate::model::PinClickAction::Play => {
+                            self.collection_action(item, CollectionAction::Play)
+                        }
+                        crate::model::PinClickAction::Shuffle => {
+                            self.collection_action(item, CollectionAction::Shuffle)
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    pub(super) fn upload_playlist_artwork(&mut self, playlist_id: String, bytes: Vec<u8>) {
+        if !self.has_catalog() || self.artwork_uploading.is_some() {
+            return;
+        }
+        if bytes.len() > crate::catalog::MAX_ARTWORK_BYTES {
+            self.notice(ApiError::ArtworkTooLarge.message());
+            return;
+        }
+        self.artwork_uploading = Some(playlist_id.clone());
+        self.send(Command::UploadPlaylistArtwork(playlist_id, bytes));
     }
 
     pub(super) fn toggle_suggest_less(&mut self, target: FavoriteTarget) {

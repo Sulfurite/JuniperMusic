@@ -5,8 +5,75 @@ use serde_json::{Value, json};
 use std::collections::HashSet;
 
 const PLAYLISTS: &[&str] = &["me", "library", "playlists"];
+const PLAYLIST_FOLDERS: &[&str] = &["me", "library", "playlist-folders"];
+const CUSTOM_ART_SCHEME: &str = "juniper-custom-art://";
+/// Maximum custom playlist artwork file size (25 MiB).
+pub const MAX_ARTWORK_BYTES: usize = 25 * 1024 * 1024;
+const MAX_ARTWORK_DIM: u32 = 1500;
 
-fn valid_resource_id(id: &str) -> bool {
+pub fn custom_art_url(id: &str, version: u64) -> String {
+    format!("{CUSTOM_ART_SCHEME}{id}?v={version}")
+}
+
+/// Extracts the validated resource ID from a `juniper-custom-art://<id>` URL.
+pub fn custom_art_id(raw: &str) -> Option<&str> {
+    let rest = raw.strip_prefix(CUSTOM_ART_SCHEME)?;
+    let id = rest.split('?').next()?;
+    valid_resource_id(id).then_some(id)
+}
+
+/// On-disk path for a locally cached custom playlist cover image.
+pub fn custom_art_file(id: &str) -> Option<std::path::PathBuf> {
+    valid_resource_id(id).then(|| crate::model::app_data().join("custom-art").join(format!("{id}.jpg")))
+}
+
+/// Returns the local custom cover URL for `id` if one has been saved on disk.
+pub(super) fn existing_custom_art(id: &str) -> Option<String> {
+    let path = custom_art_file(id)?;
+    let meta = std::fs::metadata(&path).ok()?;
+    if meta.len() == 0 {
+        return None;
+    }
+    let version = meta
+        .modified()
+        .ok()
+        .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+        .map_or(1, |d| d.as_secs());
+    Some(custom_art_url(id, version))
+}
+
+/// Validates and normalizes a user-chosen cover image into a clean JPEG (`<= 1500x1500`).
+pub fn prepare_custom_artwork(raw: &[u8]) -> Result<Vec<u8>, ApiError> {
+    if raw.is_empty() {
+        return Err(ApiError::ArtworkInvalid);
+    }
+    if raw.len() > MAX_ARTWORK_BYTES {
+        return Err(ApiError::ArtworkTooLarge);
+    }
+    let img = image::load_from_memory(raw).map_err(|_| ApiError::ArtworkInvalid)?;
+    let (w, h) = (img.width(), img.height());
+    if w == 0 || h == 0 {
+        return Err(ApiError::ArtworkInvalid);
+    }
+    let resized = if w > MAX_ARTWORK_DIM || h > MAX_ARTWORK_DIM {
+        img.resize(
+            MAX_ARTWORK_DIM,
+            MAX_ARTWORK_DIM,
+            image::imageops::FilterType::Lanczos3,
+        )
+    } else {
+        img
+    };
+    let rgb = resized.to_rgb8();
+    let mut out = Vec::new();
+    let mut encoder = image::codecs::jpeg::JpegEncoder::new_with_quality(&mut out, 90);
+    encoder
+        .encode_image(&rgb)
+        .map_err(|_| ApiError::ArtworkInvalid)?;
+    Ok(out)
+}
+
+pub(super) fn valid_resource_id(id: &str) -> bool {
     !matches!(id, "" | "." | "..")
         && id
             .bytes()
@@ -356,6 +423,151 @@ impl Catalog {
             TrackChange::Replace(body) => self.authorized(Method::PUT, url).json(&body),
         };
         self.write_playlist(Some(id), request).await?;
+        Ok(())
+    }
+
+    /// Uploads a custom cover image for an editable library playlist.
+    ///
+    /// Validates and normalizes the image to JPEG (`<= 1500px`, `<= 25 MiB`),
+    /// persists a local custom cover copy for immediate rendering, and attempts
+    /// to upload it to Apple Music's library playlist artwork endpoint.
+    pub async fn upload_playlist_artwork(
+        &self,
+        id: &str,
+        raw_bytes: Vec<u8>,
+    ) -> Result<(String, bool), ApiError> {
+        if !valid_resource_id(id) {
+            return Err(ApiError::Invalid);
+        }
+        let jpeg = tokio::task::spawn_blocking(move || prepare_custom_artwork(&raw_bytes))
+            .await
+            .map_err(|_| ApiError::ArtworkInvalid)??;
+
+        let url = edit_url(id)?;
+        let _guard = self.playlist_write.lock().await;
+        self.editable_playlist(id, url.clone()).await?;
+
+        // Attempt remote upload to Apple Music's playlist artwork endpoint.
+        let mut art_url = url;
+        art_url
+            .path_segments_mut()
+            .map_err(|_| ApiError::Invalid)?
+            .push("artwork");
+        let mut remote_synced = false;
+        let mut remote_artwork: Option<String> = None;
+        if self.check_rate_limit().await.is_ok() {
+            let send = self
+                .authorized(Method::PUT, art_url)
+                .header(reqwest::header::CONTENT_TYPE, "image/jpeg")
+                .body(jpeg.clone())
+                .send()
+                .await;
+            match send {
+                Ok(response) if response.status().is_success() => {
+                    remote_synced = true;
+                    if let Ok(parsed) = decode::<Envelope>(response).await {
+                        remote_artwork = parsed
+                            .data
+                            .first()
+                            .and_then(|res| res.attributes.artwork.as_ref())
+                            .and_then(|art| artwork_template(&art.url));
+                    }
+                }
+                Ok(response) if response.status() == StatusCode::TOO_MANY_REQUESTS => {
+                    self.record_rate_limit(response.headers());
+                }
+                Ok(response) => {
+                    crate::journal::info(
+                        "playlists",
+                        format!(
+                            "remote playlist artwork upload returned HTTP {}; keeping local custom cover",
+                            response.status().as_u16()
+                        ),
+                    );
+                }
+                Err(error) => {
+                    crate::journal::warn(
+                        "playlists",
+                        format!("remote playlist artwork upload failed: {}", format_error_chain(&error)),
+                    );
+                }
+            }
+        }
+
+        // Persist local custom cover so the UI updates immediately and survives restarts.
+        let file = custom_art_file(id).ok_or(ApiError::Invalid)?;
+        let saved_jpeg = jpeg;
+        tokio::task::spawn_blocking(move || -> std::io::Result<()> {
+            if let Some(parent) = file.parent() {
+                std::fs::create_dir_all(parent)?;
+            }
+            let mut tmp = tempfile::NamedTempFile::new_in(file.parent().unwrap())?;
+            std::io::Write::write_all(&mut tmp, &saved_jpeg)?;
+            tmp.as_file().sync_all()?;
+            tmp.persist(&file).map_err(|e| e.error)?;
+            Ok(())
+        })
+        .await
+        .map_err(|_| ApiError::Unavailable)?
+        .map_err(|_| ApiError::Unavailable)?;
+
+        self.forget_library(FavoriteKind::Playlist, Some(id)).await;
+        let version = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(1, |d| d.as_secs());
+        let display_url = remote_artwork.unwrap_or_else(|| custom_art_url(id, version));
+        Ok((display_url, remote_synced))
+    }
+
+    /// Creates a new playlist folder in the user's Apple Music Library.
+    #[allow(dead_code)]
+    pub async fn create_playlist_folder(&self, name: &str) -> Result<PlaylistFolder, ApiError> {
+        let name = name.trim();
+        if name.is_empty() {
+            return Err(ApiError::Invalid);
+        }
+        let mut url = endpoint(PLAYLIST_FOLDERS)?;
+        url.set_host(Some(MEDIA_CATALOG_HOST))
+            .map_err(|_| ApiError::Invalid)?;
+        let request = self
+            .authorized(Method::POST, url)
+            .json(&json!({"attributes": {"name": name}}));
+        let response = self.write_playlist(None, request).await?;
+        let created: Envelope = decode(response).await.map_err(|_| ApiError::Invalid)?;
+        let folder = created
+            .data
+            .into_iter()
+            .find(|item| item.kind == "library-playlist-folders" && valid_resource_id(&item.id))
+            .ok_or(ApiError::Invalid)?;
+        Ok(PlaylistFolder {
+            id: folder.id,
+            name: if folder.attributes.name.is_empty() {
+                name.to_owned()
+            } else {
+                folder.attributes.name
+            },
+            parent_id: None,
+        })
+    }
+
+    /// Moves a library playlist into a playlist folder.
+    #[allow(dead_code)]
+    pub async fn move_playlist_to_folder(
+        &self,
+        playlist_id: &str,
+        folder_id: &str,
+    ) -> Result<(), ApiError> {
+        if !valid_resource_id(playlist_id) || !valid_resource_id(folder_id) {
+            return Err(ApiError::Invalid);
+        }
+        let mut url = endpoint(&["me", "library", "playlists", playlist_id, "parent"])?;
+        url.set_host(Some(MEDIA_CATALOG_HOST))
+            .map_err(|_| ApiError::Invalid)?;
+        let body = json!({
+            "data": [{ "id": folder_id, "type": "library-playlist-folders" }]
+        });
+        let request = self.authorized(Method::PUT, url).json(&body);
+        self.write_playlist(Some(playlist_id), request).await?;
         Ok(())
     }
 
@@ -798,5 +1010,25 @@ mod tests {
                 .await,
             Err(ApiError::Region)
         );
+    }
+
+    #[test]
+    fn custom_artwork_validation_resizes_and_rejects_bad_inputs() {
+        assert_eq!(prepare_custom_artwork(&[]), Err(ApiError::ArtworkInvalid));
+        assert_eq!(
+            prepare_custom_artwork(b"not an image"),
+            Err(ApiError::ArtworkInvalid)
+        );
+        // Create a valid 2x2 PNG in memory.
+        let mut png = Vec::new();
+        let img = image::RgbImage::from_pixel(2, 2, image::Rgb([10, 120, 240]));
+        img.write_to(&mut std::io::Cursor::new(&mut png), image::ImageFormat::Png)
+            .unwrap();
+        let jpeg = prepare_custom_artwork(&png).unwrap();
+        assert_eq!(&jpeg[..2], &[0xFF, 0xD8], "output must be valid JPEG");
+
+        assert_eq!(custom_art_id("juniper-custom-art://p.abc-1?v=42"), Some("p.abc-1"));
+        assert_eq!(custom_art_id("juniper-custom-art://../secret"), None);
+        assert_eq!(custom_art_id("https://example.com/a.jpg"), None);
     }
 }

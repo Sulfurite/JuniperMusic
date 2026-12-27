@@ -517,6 +517,20 @@ fn AppearanceSettings() -> Element {
                 checked: player.settings.collapsed, change: move |checked| ui.settings(|s| s.collapsed = checked) }
             Switch { label: t("Компактные списки"), hint: t("Меньше отступов в списках треков."),
                 checked: player.settings.compact, change: move |checked| ui.settings(|s| s.compact = checked) }
+            SettingRow { label: t("Клик по закреплённому"), hint: t("Действие при нажатии на закреплённый трек, альбом, плейлист или артиста."), dropdown: true,
+                Dropdown { label: t("Клик по закреплённому"),
+                    value: player.settings.pin_click_action.key(),
+                    change: move |value: String| {
+                        if let Some(action) = crate::model::PinClickAction::from_key(&value) {
+                            ui.settings(|s| s.pin_click_action = action);
+                        }
+                    },
+                    options: crate::model::PinClickAction::ALL
+                        .into_iter()
+                        .map(|mode| DropdownOption::new(mode.key(), mode.label()))
+                        .collect(),
+                }
+            }
             Switch { label: t("Анимации"), hint: t("Плавные переходы и движение интерфейса."),
                 checked: player.settings.animations, change: move |checked| ui.settings(|s| s.animations = checked) }
         }

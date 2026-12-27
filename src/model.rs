@@ -606,6 +606,90 @@ pub enum StartPage {
     Library,
 }
 
+/// Maximum number of pinned items (matches Apple Music's 6-pin cap).
+pub const MAX_MUSIC_PINS: usize = 6;
+
+/// What happens when the user clicks a pinned item in the sidebar or library header.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum PinClickAction {
+    #[default]
+    Open,
+    Play,
+    Shuffle,
+}
+
+impl PinClickAction {
+    pub const ALL: [Self; 3] = [Self::Open, Self::Play, Self::Shuffle];
+
+    pub fn key(self) -> &'static str {
+        match self {
+            Self::Open => "open",
+            Self::Play => "play",
+            Self::Shuffle => "shuffle",
+        }
+    }
+
+    pub fn from_key(key: &str) -> Option<Self> {
+        match key {
+            "open" => Some(Self::Open),
+            "play" => Some(Self::Play),
+            "shuffle" => Some(Self::Shuffle),
+            _ => None,
+        }
+    }
+
+    pub fn label(self) -> &'static str {
+        use crate::i18n::t;
+        match self {
+            Self::Open => t("Открыть"),
+            Self::Play => t("Воспроизвести"),
+            Self::Shuffle => t("Перемешать"),
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum PinKind {
+    Track,
+    Album,
+    Playlist,
+    Artist,
+}
+
+/// One pinned track, album, playlist, or artist shown at the top of the library and sidebar.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct MusicPin {
+    pub id: String,
+    pub kind: PinKind,
+    pub resource_kind: String,
+    pub name: String,
+    pub subtitle: String,
+    pub art: Option<String>,
+    pub store: String,
+    pub track: Option<Track>,
+    /// Optional per-pin click behavior override; `None` follows `Settings::pin_click_action`.
+    pub action: Option<PinClickAction>,
+    pub can_edit: bool,
+}
+
+impl Default for MusicPin {
+    fn default() -> Self {
+        Self {
+            id: String::new(),
+            kind: PinKind::Playlist,
+            resource_kind: String::new(),
+            name: String::new(),
+            subtitle: String::new(),
+            art: None,
+            store: String::new(),
+            track: None,
+            action: None,
+            can_edit: false,
+        }
+    }
+}
+
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub enum WaveMode {
     #[default]
@@ -1123,6 +1207,10 @@ pub struct Settings {
     pub favorites_playlist: String,
     /// Report playback activity to Apple Music (Replay, Recently Played, recommendations).
     pub apple_play_activity: bool,
+    /// Pinned tracks, albums, playlists, and artists shown at the top of Library and sidebar.
+    pub music_pins: Vec<MusicPin>,
+    /// Default action when clicking a pinned item.
+    pub pin_click_action: PinClickAction,
     pub recent_searches: Vec<String>,
     /// Hotkeys the user changed, by action name; the others keep their defaults. A hotkey
     /// with an empty key turns its action's hotkey off.
@@ -1186,6 +1274,8 @@ impl Default for Settings {
             queue: Queue::default(),
             favorites_playlist: String::new(),
             apple_play_activity: true,
+            music_pins: Vec::new(),
+            pin_click_action: PinClickAction::default(),
             recent_searches: vec![],
             hotkeys: std::collections::BTreeMap::new(),
             check_updates: true,

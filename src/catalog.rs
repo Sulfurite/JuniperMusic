@@ -15,6 +15,7 @@ mod favorites;
 mod library;
 mod lyrics;
 mod pages;
+mod pins;
 mod playlists;
 mod ratings;
 mod recovery;
@@ -29,6 +30,8 @@ pub use activity::{
 pub use api::{TokenRefresher, http_client, limited_body};
 pub(crate) use api::public_music_url;
 pub use artwork::{artwork_identity, artwork_url, private_artwork};
+pub use pins::{pin_from_collection, pin_from_track, pin_to_collection};
+pub use playlists::{MAX_ARTWORK_BYTES, custom_art_file, custom_art_id};
 pub use ratings::{suggest_less_key, supports_suggest_less};
 use self::{api::*, artwork::*, library::*, snapshot::*};
 #[cfg(test)]
@@ -55,6 +58,9 @@ pub enum ApiError {
     PlaylistUnconfirmed,
     PlaylistChanged,
     PlaylistUnsupported,
+    PinLimitReached,
+    ArtworkTooLarge,
+    ArtworkInvalid,
 }
 
 impl ApiError {
@@ -89,6 +95,15 @@ impl ApiError {
             Self::PlaylistChanged => t("Плейлист изменился. Обновите его и повторите правку."),
             Self::PlaylistUnsupported => {
                 t("Состав этого плейлиста нельзя безопасно изменить в Juniper. Откройте его в Apple Music.")
+            }
+            Self::PinLimitReached => {
+                t("Можно закрепить не более 6 элементов. Открепите один, чтобы добавить новый.")
+            }
+            Self::ArtworkTooLarge => {
+                t("Файл обложки слишком большой (максимум 25 МБ).")
+            }
+            Self::ArtworkInvalid => {
+                t("Не удалось прочитать изображение обложки. Выберите файл JPEG, PNG или WebP.")
             }
         }
     }
@@ -149,6 +164,21 @@ pub struct Collection {
     /// Apple explicitly grants editing rights for this library playlist.
     #[serde(default)]
     pub can_edit: bool,
+    /// Parent playlist folder ID in Apple Music Library, if inside a folder.
+    #[serde(default)]
+    pub folder_id: Option<String>,
+    /// Parent playlist folder display name.
+    #[serde(default)]
+    pub folder_name: Option<String>,
+}
+
+/// A playlist folder in the user's Apple Music Library.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Hash, Deserialize, Serialize)]
+pub struct PlaylistFolder {
+    pub id: String,
+    pub name: String,
+    #[serde(default)]
+    pub parent_id: Option<String>,
 }
 
 /// What an Apple Music favorite refers to: the `ids[…]` type of `/v1/me/favorites`.
@@ -710,6 +740,8 @@ impl Resource {
                 .and_then(MotionAsset::manifest),
             live: false,
             can_edit: playlists::editable(self),
+            folder_id: None,
+            folder_name: None,
             wide_art: artwork.and_then(Artwork::aspect_ratio)
                 .is_some_and(|ratio| ratio >= 1.25),
             small_art: artwork.and_then(|artwork| artwork.width)
@@ -1099,6 +1131,7 @@ mod tests {
                 copyright: String::new(), track_count: None, editorial_summary: None, wide_art: false, small_art: false,
                 portrait_art: None, biography: None, origin: None, born_or_formed: None, url: None,
                 motion_square: None, motion_tall: None, motion_wide: None, name_logo: None, live: false, can_edit: false,
+                folder_id: None, folder_name: None,
             };
             let artist_from_song = catalog.page(ViewQuery::Collection(Box::new(from_song))).await?;
             assert!(artist_from_song.collection.as_ref().is_some_and(|entry|

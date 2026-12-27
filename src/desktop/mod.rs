@@ -499,11 +499,11 @@ fn App() -> Element {
                 else if event.key() == Key::Escape && selection.clear() { event.prevent_default(); }
             },
             onmousemove: move |event| {
-                playlists::drag::outside(&event, false);
+                playlists::drag::outside(ui, &event, false);
                 controls::native_slider_move(event);
             },
             onmouseup: move |event| {
-                playlists::drag::outside(&event, true);
+                playlists::drag::outside(ui, &event, true);
                 controls::native_slider_end(event);
             },
             if lyric_stage {
@@ -629,7 +629,13 @@ fn Sidebar() -> Element {
                         }
                     }
                     controls::PlaylistNav { selected: playlists_selected }
+                    if !collapsed && !player.sidebar_playlists.is_empty() {
+                        SidebarPlaylists {}
+                    }
                     NavButton { view: View::Favorites, icon: "star", selected: player.view == View::Favorites }
+                }
+                if !collapsed && !player.settings.music_pins.is_empty() {
+                    SidebarPins {}
                 }
                 div { class: "nav-group",
                     NavButton { view: View::Recent, icon: "history", selected: player.view == View::Recent }
@@ -709,6 +715,98 @@ fn LibraryLinks(active_tab: Option<LibraryTab>) -> Element {
                 "aria-current": if active_tab == Some(tab) { "page" } else { "false" },
                 onclick: move |_| ui.update(|p| p.select_library_tab(tab)),
                 Glyph { name: tab.icon() } span { "{tab.label()}" }
+            }
+        }
+    }
+}
+
+#[component]
+fn SidebarPlaylists() -> Element {
+    let ui = use_context::<Ui>();
+    let _ = ui.structure.read();
+    let player = ui.player.peek();
+    let active_id = (player.view == View::Collection)
+        .then(|| player.collection.as_ref().map(|c| c.id.clone()))
+        .flatten();
+    let playlists = player.sidebar_playlists.clone();
+    if playlists.is_empty() {
+        return rsx! {};
+    }
+    rsx! {
+        div { class: "sidebar-playlists", role: "list", "aria-label": t("Плейлисты"),
+            for item in playlists {
+                {
+                    let id = item.id.clone();
+                    let over_id = item.id.clone();
+                    let drop_item = item.clone();
+                    let open_item = item.clone();
+                    let active = active_id.as_deref() == Some(id.as_str());
+                    let targeted = playlists::drag::is_sidebar_target(&id);
+                    rsx! {
+                        button {
+                            key: "sb-pl-{id}",
+                            class: "sidebar-playlist-item",
+                            title: "{item.name}",
+                            "aria-current": if active { "page" } else { "false" },
+                            "data-drop-target": targeted.then_some("true"),
+                            onmousemove: move |event| playlists::drag::over_sidebar_playlist(ui, &over_id, &event),
+                            onmouseup: move |event| {
+                                let _ = playlists::drag::drop_on_sidebar_playlist(ui, drop_item.clone(), &event);
+                            },
+                            onclick: move |_| ui.update(|p| p.open_collection(open_item.clone())),
+                            media::Cover { art: item.art.clone(), playlist: media::playlist_art(&item), pixels: 96, class: "sidebar-mini-art" }
+                            span { "{item.name}" }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+#[component]
+fn SidebarPins() -> Element {
+    let ui = use_context::<Ui>();
+    let _ = ui.structure.read();
+    let pins = ui.player.peek().settings.music_pins.clone();
+    if pins.is_empty() {
+        return rsx! {};
+    }
+    rsx! {
+        div { class: "nav-group sidebar-pins", "aria-label": t("Закреплённые"),
+            div { class: "sidebar-section-label",
+                Glyph { name: "pin" }
+                span { {t("Закреплённые")} }
+            }
+            for pin in pins {
+                SidebarPinRow { key: "sb-pin-{pin.id}", pin }
+            }
+        }
+    }
+}
+
+#[component]
+fn SidebarPinRow(pin: crate::model::MusicPin) -> Element {
+    let ui = use_context::<Ui>();
+    let menu = controls::use_menu_scope();
+    let click_pin = pin.clone();
+    let unpin_id = pin.id.clone();
+    rsx! {
+        div {
+            class: "sidebar-pin-row",
+            onmousedown: menu.on_context_down(ui),
+            oncontextmenu: menu.on_context(ui),
+            button {
+                class: "sidebar-pin-item",
+                title: "{pin.name}",
+                onclick: move |_| ui.update(|p| p.activate_pin(&click_pin)),
+                media::Cover { art: pin.art.clone(), pixels: 96, class: "sidebar-mini-art" }
+                span { "{pin.name}" }
+            }
+            ContextMenu { scope: menu, label: t("Действия с закреплённым"), class: "sidebar-pin-menu",
+                button { onclick: move |_| ui.update(|p| p.remove_pin(&unpin_id)),
+                    {t("Открепить")}
+                }
             }
         }
     }

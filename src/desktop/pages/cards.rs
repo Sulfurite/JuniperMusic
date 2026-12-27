@@ -10,6 +10,97 @@ enum PlaylistSort {
 }
 
 #[component]
+pub(super) fn PinsStrip() -> Element {
+    let ui = use_context::<Ui>();
+    let _ = ui.structure.read();
+    let pins = ui.player.peek().settings.music_pins.clone();
+    if pins.is_empty() {
+        return rsx! {};
+    }
+    rsx! {
+        section { class: "shelf pins-strip", "aria-label": t("Закреплённые"),
+            div { class: "pins-header",
+                h2 { Glyph { name: "pin" } span { {t("Закреплённые")} } }
+            }
+            div { class: "pins-row",
+                for pin in pins {
+                    PinTile { key: "{pin.id}", pin }
+                }
+            }
+        }
+    }
+}
+
+#[component]
+fn PinTile(pin: crate::model::MusicPin) -> Element {
+    let ui = use_context::<Ui>();
+    let menu = super::super::controls::use_menu_scope();
+    let click_pin = pin.clone();
+    let unpin_id = pin.id.clone();
+    let artist = pin.kind == crate::model::PinKind::Artist;
+    let action_override = pin.action;
+    let pin_id_actions = pin.id.clone();
+    let open_pin = pin.clone();
+    rsx! {
+        div {
+            class: "pin-tile",
+            class: if artist { "artist-pin" },
+            onmousedown: menu.on_context_down(ui),
+            oncontextmenu: menu.on_context(ui),
+            button {
+                class: "pin-card",
+                title: "{pin.name}",
+                onclick: move |_| ui.update(|p| p.activate_pin(&click_pin)),
+                Cover { art: pin.art.clone(), pixels: 128 }
+                span { class: "pin-copy",
+                    strong { "{pin.name}" }
+                    if !pin.subtitle.is_empty() {
+                        span { "{pin.subtitle}" }
+                    }
+                }
+            }
+            ContextMenu { scope: menu, label: t("Действия с закреплённым"), class: "pin-menu",
+                button { onclick: move |_| ui.update(|p| p.activate_pin(&open_pin)),
+                    {t("Открыть")}
+                }
+                hr {}
+                for mode in crate::model::PinClickAction::ALL {
+                    {
+                        let pid = pin_id_actions.clone();
+                        let selected = action_override == Some(mode);
+                        rsx! {
+                            button {
+                                key: "{mode.key()}",
+                                role: "menuitemradio",
+                                "aria-checked": selected.to_string(),
+                                onclick: move |_| ui.update(|p| p.set_pin_action(&pid, Some(mode))),
+                                if selected { Glyph { name: "check" } } else { span { class: "glyph" } }
+                                "{mode.label()}"
+                            }
+                        }
+                    }
+                }
+                if action_override.is_some() {
+                    {
+                        let pid = pin_id_actions.clone();
+                        rsx! {
+                            button { onclick: move |_| ui.update(|p| p.set_pin_action(&pid, None)),
+                                {t("По умолчанию")}
+                            }
+                        }
+                    }
+                }
+                hr {}
+                button { class: "pin-remove-item",
+                    onclick: move |_| ui.update(|p| p.remove_pin(&unpin_id)),
+                    {t("Открепить")}
+                }
+            }
+        }
+    }
+}
+
+#[component]
 pub(super) fn PlaylistLibrary(page: VisiblePage) -> Element {
     use super::super::shell;
     let ui = use_context::<Ui>();
@@ -18,14 +109,28 @@ pub(super) fn PlaylistLibrary(page: VisiblePage) -> Element {
     let mut searching = use_signal(|| false);
     let mut filter = use_signal(String::new);
     let mut sort = use_signal(|| PlaylistSort::Title);
+    let mut collapsed_folders = use_signal(std::collections::HashSet::<String>::new);
     use_effect(move || {
         if searching() {
             shell::focus("playlist-filter");
         }
     });
     let query = filter.read().trim().to_lowercase();
-    let mut items: Vec<_> = page.0.groups.first().into_iter()
+    let all_entries: Vec<&Collection> = page
+        .0
+        .groups
+        .first()
+        .into_iter()
         .flat_map(|group| &group.collections)
+        .collect();
+    let folder_descriptors: Vec<(String, String)> = all_entries
+        .iter()
+        .filter(|item| item.kind == "library-playlist-folders")
+        .map(|item| (item.id.clone(), item.name.clone()))
+        .collect();
+    let mut items: Vec<_> = all_entries
+        .into_iter()
+        .filter(|item| item.kind != "library-playlist-folders")
         .filter(|item| !player.removed_from_library(FavoriteKey::collection(item)))
         .filter(|item| query.is_empty() || item.name.to_lowercase().contains(&query))
         .collect();
@@ -44,6 +149,28 @@ pub(super) fn PlaylistLibrary(page: VisiblePage) -> Element {
         if order == PlaylistSort::Reverse { items.reverse(); }
         items.sort_by_key(|item| !item.is_favorite_songs());
     }
+
+    // Build folder list if any playlist belongs to a folder or folder descriptors exist.
+    let mut folder_order: Vec<(String, String)> = Vec::new();
+    let mut seen_folders = std::collections::HashSet::new();
+    for (fid, fname) in folder_descriptors {
+        if seen_folders.insert(fid.clone()) {
+            folder_order.push((fid, fname));
+        }
+    }
+    for item in &items {
+        if let (Some(fid), Some(fname)) = (&item.folder_id, &item.folder_name)
+            && seen_folders.insert(fid.clone())
+        {
+            folder_order.push((fid.clone(), fname.clone()));
+        }
+    }
+    let has_folders = !folder_order.is_empty();
+    let root_items: Vec<&Collection> = if has_folders {
+        items.iter().copied().filter(|item| item.folder_id.is_none()).collect()
+    } else {
+        items.clone()
+    };
     let search_icon = if searching() { "close" } else { "search" };
     rsx! {
         div { class: "playlist-heading",
@@ -82,16 +209,64 @@ pub(super) fn PlaylistLibrary(page: VisiblePage) -> Element {
                 }
             }
         }
+        if has_folders {
+            div { class: "playlist-folders",
+                for (fid, fname) in folder_order {
+                    {
+                        let folder_items: Vec<Collection> = items
+                            .iter()
+                            .filter(|item| item.folder_id.as_deref() == Some(fid.as_str()))
+                            .map(|item| (*item).clone())
+                            .collect();
+                        let expanded = !collapsed_folders.read().contains(&fid);
+                        let toggle_id = fid.clone();
+                        let show_folder = query.is_empty() || !folder_items.is_empty() || fname.to_lowercase().contains(&query);
+                        let count = folder_items.len();
+                        let chevron = if expanded { "down" } else { "forward" };
+                        let expanded_attr = if expanded { "true" } else { "false" };
+                        rsx! {
+                            if show_folder {
+                                section { key: "folder-{fid}", class: "playlist-folder", "data-expanded": expanded_attr,
+                                    button {
+                                        class: "playlist-folder-toggle",
+                                        "aria-expanded": expanded_attr,
+                                        onclick: move |_| {
+                                            let mut set = collapsed_folders.write();
+                                            if !set.remove(&toggle_id) {
+                                                set.insert(toggle_id.clone());
+                                            }
+                                        },
+                                        Glyph { name: chevron }
+                                        Glyph { name: "folder" }
+                                        span { class: "playlist-folder-name", "{fname}" }
+                                        span { class: "playlist-folder-count", "{count}" }
+                                    }
+                                    if expanded {
+                                        if folder_items.is_empty() {
+                                            p { class: "subtle playlist-folder-empty", {t("Папка пуста")} }
+                                        } else {
+                                            div { class: "cards",
+                                                for item in folder_items { Card { key: "{item.kind}-{item.id}", item } }
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
         section { class: "shelf playlist-grid",
             h2 { {t("Мои плейлисты")} }
-            if items.is_empty() {
+            if root_items.is_empty() && (!has_folders || !query.is_empty()) {
                 p { class: "subtle", role: "status",
                     if query.is_empty() { {t("Чтобы создать плейлист, нажмите правой кнопкой на «Плейлисты» в боковой панели.")} }
                     else { {t("Ничего не найдено")} }
                 }
-            } else {
+            } else if !root_items.is_empty() {
                 div { class: "cards",
-                    for item in items { Card { key: "{item.kind}-{item.id}", item: item.clone() } }
+                    for item in root_items { Card { key: "{item.kind}-{item.id}", item: item.clone() } }
                 }
             }
         }

@@ -1183,3 +1183,21 @@ Apple Music будет реже предлагать похожее.	Apple Music
 Отметка «Предлагать меньше» снята.	Suggest Less removed.
 Apple Music не сохранил оценку. Состояние восстановлено.	Apple Music didn't save the rating. State restored.
 Этого нет в каталоге Apple Music, поэтому оценку сохранить нельзя.	This isn't in the Apple Music catalog, so the rating can't be saved.
+# Music Pins, Sidebar Drag & Drop, Playlist Folders & Custom Artwork
+Можно закрепить не более 6 элементов. Открепите один, чтобы добавить новый.	You can pin up to 6 items. Unpin one to add another.
+Файл обложки слишком большой (максимум 25 МБ).	The cover image file is too large (25 MB maximum).
+Не удалось прочитать изображение обложки. Выберите файл JPEG, PNG или WebP.	Could not read the cover image. Choose a JPEG, PNG, or WebP file.
+Закрепить	Pin
+Открепить	Unpin
+Закреплённые	Pinned
+Закреплено вверху медиатеки.	Pinned to the top of your library.
+Откреплено.	Unpinned.
+Действия с закреплённым	Pinned item actions
+Клик по закреплённому	Pinned item click
+Действие при нажатии на закреплённый трек, альбом, плейлист или артиста.	Action when clicking a pinned track, album, playlist, or artist.
+Загрузить обложку…	Upload artwork…
+Загружаем обложку…	Uploading artwork…
+Выберите обложку плейлиста	Choose playlist artwork
+Обложка плейлиста загружена в Apple Music.	Playlist artwork uploaded to Apple Music.
+Обложка плейлиста сохранена.	Playlist artwork saved.
+Папка пуста	Empty folder

@@ -9,6 +9,7 @@ mod credentials;
 mod desktop;
 mod discord;
 mod engine;
+mod file_dialog;
 mod listen_together;
 mod i18n;
 mod instance;
