@@ -6,6 +6,7 @@ pub(super) struct Launcher {
     pub(super) app: BlitzApplication<DioxusNativeWindowRenderer>,
     pub(super) pending: Option<WindowConfig<DioxusNativeWindowRenderer>>,
     pub(super) window: Option<Window>,
+    pub(super) start_hidden: bool,
     pub(super) scrolls: HashMap<String, Scroll>,
     pub(super) wheel: Option<WheelScroll>,
     /// When content last moved under a resting pointer, whose `:hover` is then out of date.
@@ -302,6 +303,30 @@ impl Launcher {
                     }
                 }
             }
+            Action::Visibility(visible) => {
+                view.is_visible = *visible;
+                if *visible {
+                    view.request_redraw();
+                }
+                #[cfg(windows)]
+                {
+                    let covers_visible = animated_covers_visible(
+                        self.pace.background,
+                        self.window.as_ref().is_some_and(Window::is_visible),
+                    );
+                    if super::super::super::artwork::refresh_visibility(
+                        view.downcast_doc_mut::<DioxusDocument>(),
+                        covers_visible,
+                    ) {
+                        view.poll();
+                    }
+                }
+                if *visible {
+                    super::super::super::system_media::on_window_shown();
+                } else {
+                    super::super::super::system_media::on_window_hidden();
+                }
+            }
             Action::Close => unreachable!(),
         }
     }
@@ -313,12 +338,16 @@ impl ApplicationHandler<BlitzShellEvent> for Launcher {
             let mut view = View::init(config, event_loop, &self.app.proxy);
             let id = view.window_id();
             let renderer = view.renderer.clone();
+            let notifications = Rc::new(Notifications::default());
+            if self.start_hidden {
+                notifications.hidden.set(true);
+            }
             // Tests build `Window` from stand-in types; here the conversions are the identity.
             #[allow(clippy::useless_conversion)]
             let shell = Window {
                 native: view.window.clone().into(),
                 proxy: self.app.proxy.clone().into(),
-                notifications: Rc::new(Notifications::default()),
+                notifications,
             };
             self.window = Some(shell.clone());
             let head = HeadDocument {
@@ -339,10 +368,13 @@ impl ApplicationHandler<BlitzShellEvent> for Launcher {
         }
         self.app.resumed(event_loop);
         if let Some(window) = &self.window {
-            window.native.set_visible(true);
+            let visible = !window.is_hidden();
+            window.native.set_visible(visible);
             if let Some(view) = self.app.windows.get_mut(&window.native.id()) {
-                view.is_visible = true;
-                view.request_redraw();
+                view.is_visible = visible;
+                if visible {
+                    view.request_redraw();
+                }
             }
         }
     }
@@ -730,6 +762,7 @@ pub(super) fn run(app: fn() -> Element, settings: &Settings, event_loop: winit::
         app: BlitzApplication::new(proxy),
         pending: Some(config),
         window: None,
+        start_hidden: cfg!(windows) && settings.start_minimized_to_tray,
         scrolls: HashMap::new(),
         wheel: None,
         hover_stale: None,

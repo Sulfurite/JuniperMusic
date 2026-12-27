@@ -129,6 +129,12 @@ impl NativeWindow {
         }
     }
 
+    pub(super) fn focus_window(&self) {
+        if let Some(window) = &self.window {
+            window.focus_window();
+        }
+    }
+
     pub(super) fn request_redraw(&self) {
         if let Some(window) = &self.window {
             window.request_redraw();
@@ -474,6 +480,7 @@ impl Headless {
             for action in SENT.take() {
                 match &action {
                     Action::Close => self.closed = true,
+                    Action::Visibility(_) => {}
                     Action::Center { container, target, .. } => {
                         if let Some((id, from, to)) = center_target(&self.doc, container, target) {
                             scroll_node(&mut self.doc, id, 0.0, to - from);
@@ -523,6 +530,11 @@ impl Headless {
     /// The app asked the window to close.
     pub(in crate::desktop) fn closed(&self) -> bool {
         self.closed
+    }
+
+    /// Whether the window is currently hidden (for example, minimized to the system tray).
+    pub(in crate::desktop) fn is_hidden(&self) -> bool {
+        self.window.is_hidden()
     }
 
     pub(in crate::desktop) fn key(&mut self, key: Key, modifiers: Modifiers) {

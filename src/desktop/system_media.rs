@@ -241,6 +241,97 @@ enum Glyph {
 }
 
 #[cfg_attr(not(windows), allow(dead_code))]
+const PREVIOUS: u32 = 1;
+#[cfg_attr(not(windows), allow(dead_code))]
+const TOGGLE: u32 = 2;
+#[cfg_attr(not(windows), allow(dead_code))]
+const NEXT: u32 = 3;
+
+/// Pure description of one taskbar thumbnail toolbar button.
+#[cfg_attr(not(windows), allow(dead_code))]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct ButtonSpec {
+    id: u32,
+    glyph: Glyph,
+    tooltip: &'static str,
+    enabled: bool,
+}
+
+/// Snapshot of everything the taskbar thumbnail buttons depend on, including the active
+/// interface language so RU <-> EN switches immediately refresh button tooltips.
+#[cfg_attr(not(windows), allow(dead_code))]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct TaskbarState {
+    playing: bool,
+    can_previous: bool,
+    can_toggle: bool,
+    can_next: bool,
+    language: crate::i18n::Language,
+}
+
+#[cfg_attr(not(windows), allow(dead_code))]
+impl TaskbarState {
+    fn from_now_playing(now: &NowPlaying, language: crate::i18n::Language) -> Self {
+        Self {
+            playing: now.status == Status::Playing,
+            can_previous: now.can_previous,
+            can_toggle: now.can_toggle,
+            can_next: now.can_next,
+            language,
+        }
+    }
+
+    fn specs(self) -> [ButtonSpec; 3] {
+        [
+            ButtonSpec {
+                id: PREVIOUS,
+                glyph: Glyph::Previous,
+                tooltip: crate::i18n::t("Предыдущий"),
+                enabled: self.can_previous,
+            },
+            if self.playing {
+                ButtonSpec {
+                    id: TOGGLE,
+                    glyph: Glyph::Pause,
+                    tooltip: crate::i18n::t("Пауза"),
+                    enabled: self.can_toggle,
+                }
+            } else {
+                ButtonSpec {
+                    id: TOGGLE,
+                    glyph: Glyph::Play,
+                    tooltip: crate::i18n::t("Воспроизвести"),
+                    enabled: self.can_toggle,
+                }
+            },
+            ButtonSpec {
+                id: NEXT,
+                glyph: Glyph::Next,
+                tooltip: crate::i18n::t("Следующий"),
+                enabled: self.can_next,
+            },
+        ]
+    }
+}
+
+#[cfg_attr(not(windows), allow(dead_code))]
+fn encode_taskbar_tooltip(text: &str) -> [u16; 260] {
+    let mut tip = [0_u16; 260];
+    let mut pos = 0usize;
+    for ch in text.chars() {
+        let len = ch.len_utf16();
+        if pos + len > 259 {
+            break;
+        }
+        let mut buf = [0_u16; 2];
+        let encoded = ch.encode_utf16(&mut buf);
+        tip[pos..pos + encoded.len()].copy_from_slice(encoded);
+        pos += encoded.len();
+    }
+    tip
+}
+
+#[cfg_attr(not(windows), allow(dead_code))]
 impl Glyph {
     fn covers(self, x: f32, y: f32) -> bool {
         let triangle = |[ax, ay]: [f32; 2], [bx, by]: [f32; 2], [cx, cy]: [f32; 2]| {
@@ -290,11 +381,16 @@ impl Glyph {
     }
 }
 
-pub(super) use platform::{set_app_id, update, use_system_media};
+pub(super) use platform::{
+    on_window_hidden, on_window_shown, set_app_id, update, use_system_media,
+};
 
 #[cfg(windows)]
 mod platform {
-    use super::{Debounce, Glyph, MediaCommand, NowPlaying, Source, Status, Timeline};
+    use super::{
+        Debounce, Glyph, MediaCommand, NEXT, NowPlaying, PREVIOUS, Source, Status, TOGGLE,
+        TaskbarState, Timeline, encode_taskbar_tooltip,
+    };
     use crate::desktop::{Ui, player::Player, shell};
     use dioxus::prelude::*;
     use std::{
@@ -333,9 +429,9 @@ mod platform {
                     THUMBBUTTON,
                 },
                 WindowsAndMessaging::{
-                    CreateIconIndirect, DestroyIcon, GetSystemMetrics, HICON, ICONINFO, IsIconic,
-                    RegisterWindowMessageW, SM_CXSMICON, SW_RESTORE, SW_SHOW, SetForegroundWindow,
-                    ShowWindow, WM_COMMAND, WM_KEYDOWN, WM_KEYUP, WM_NCDESTROY,
+                    CreateIconIndirect, DestroyIcon, GetSystemMetrics, HICON, ICONINFO,
+                    IsWindowVisible, RegisterWindowMessageW, SM_CXSMICON, WM_COMMAND, WM_KEYDOWN,
+                    WM_KEYUP, WM_NCDESTROY,
                 },
             },
         },
@@ -351,10 +447,6 @@ mod platform {
     /// The message a second launch broadcasts (`crate::instance`).
     static REOPEN: AtomicU32 = AtomicU32::new(0);
     const SUBCLASS_ID: usize = 0x4a4d_5443;
-
-    const PREVIOUS: u32 = 1;
-    const TOGGLE: u32 = 2;
-    const NEXT: u32 = 3;
 
     thread_local! {
         /// Lives on the window's thread; the window procedure only ever tries to borrow it.
@@ -393,42 +485,59 @@ mod platform {
 
     pub(in crate::desktop) fn use_system_media(ui: Ui) {
         let window = shell::use_window();
+        let attach_window = window.clone();
         use_hook(move || {
-            if let Some(hwnd) = window.hwnd() {
+            if let Some(hwnd) = attach_window.hwnd() {
                 attach(HWND(hwnd as _));
             }
         });
-        use_future(move || async move {
-            let (sender, mut receiver) = unbounded_channel::<Message>();
-            if let Ok(mut slot) = SENDER.lock() {
-                *slot = Some(sender);
-            }
-            // A launch before the subclass was attached cannot have reached its procedure.
-            if crate::instance::take_reopen() {
-                send(MediaCommand::Reopened, Source::System);
-            }
-            let mut debounce = Debounce::default();
-            while let Some((command, source, at)) = receiver.recv().await {
-                if debounce.accept(command, source, at) {
-                    if command == MediaCommand::Reopened {
-                        activate();
+        use_future(move || {
+            let window = window.clone();
+            async move {
+                let (sender, mut receiver) = unbounded_channel::<Message>();
+                if let Ok(mut slot) = SENDER.lock() {
+                    *slot = Some(sender);
+                }
+                // A launch before the subclass was attached cannot have reached its procedure.
+                if crate::instance::take_reopen() {
+                    send(MediaCommand::Reopened, Source::System);
+                }
+                let mut debounce = Debounce::default();
+                while let Some((command, source, at)) = receiver.recv().await {
+                    if debounce.accept(command, source, at) {
+                        if command == MediaCommand::Reopened {
+                            window.show_and_focus();
+                            crate::desktop::tray::update(&ui.player.peek(), false);
+                        }
+                        ui.transport(|player| super::apply(player, command));
+                        update(&ui.player.peek());
+                        crate::desktop::tray::update(&ui.player.peek(), window.is_hidden());
                     }
-                    ui.transport(|player| super::apply(player, command));
-                    update(&ui.player.peek());
                 }
             }
         });
     }
 
-    fn activate() {
-        if let Some(raw) = shell::window().hwnd() {
-            let hwnd = HWND(raw as _);
-            // SAFETY: this is the main window on its owning thread.
-            unsafe {
-                let _ = ShowWindow(hwnd, if IsIconic(hwnd).as_bool() { SW_RESTORE } else { SW_SHOW });
-                let _ = SetForegroundWindow(hwnd);
+    /// Re-attaches or refreshes taskbar thumbnail buttons after the window returns from tray.
+    pub(in crate::desktop) fn on_window_shown() {
+        BACKEND.with(|backend| {
+            if let Ok(mut backend) = backend.try_borrow_mut()
+                && let Some(backend) = backend.as_mut()
+            {
+                backend.reattach_buttons();
             }
-        }
+        });
+    }
+
+    /// Marks taskbar buttons as needing re-attachment after hiding the window to tray.
+    pub(in crate::desktop) fn on_window_hidden() {
+        BACKEND.with(|backend| {
+            if let Ok(mut backend) = backend.try_borrow_mut()
+                && let Some(backend) = backend.as_mut()
+            {
+                backend.buttons_added = false;
+            }
+        });
     }
 
     /// Shows the player's current state in Windows. Cheap when nothing changed.
@@ -773,14 +882,6 @@ mod platform {
         icon.flatten()
     }
 
-    fn tooltip(text: &str) -> [u16; 260] {
-        let mut tip = [0_u16; 260];
-        for (slot, unit) in tip.iter_mut().take(259).zip(text.encode_utf16()) {
-            *slot = unit;
-        }
-        tip
-    }
-
     struct Backend {
         hwnd: HWND,
         controls: Option<Controls>,
@@ -788,6 +889,7 @@ mod platform {
         icons: Option<Icons>,
         buttons_added: bool,
         shown: Option<NowPlaying>,
+        last_taskbar: Option<TaskbarState>,
         timeline: Timeline,
     }
 
@@ -811,37 +913,48 @@ mod platform {
                 icons: Icons::new(),
                 buttons_added: false,
                 shown: None,
+                last_taskbar: None,
                 timeline: Timeline::default(),
             }
         }
 
-        fn buttons(&self) -> Option<[THUMBBUTTON; 3]> {
-            let icons = self.icons.as_ref()?;
-            let state = self.shown.clone().unwrap_or_default();
-            let playing = state.status == Status::Playing;
-            let button = |id, icon, tip: &str, enabled: bool| THUMBBUTTON {
-                dwMask: THB_ICON | THB_TOOLTIP | THB_FLAGS,
-                iId: id,
-                hIcon: icon,
-                szTip: tooltip(tip),
-                dwFlags: if enabled { THBF_ENABLED } else { THBF_DISABLED },
-                ..Default::default()
-            };
-            Some([
-                button(PREVIOUS, icons.previous, crate::i18n::t("Предыдущий"), state.can_previous),
-                if playing {
-                    button(TOGGLE, icons.pause, crate::i18n::t("Пауза"), state.can_toggle)
-                } else {
-                    button(TOGGLE, icons.play, crate::i18n::t("Воспроизвести"), state.can_toggle)
-                },
-                button(NEXT, icons.next, crate::i18n::t("Следующий"), state.can_next),
-            ])
+        fn current_taskbar_state(&self) -> TaskbarState {
+            let now = self.shown.clone().unwrap_or_default();
+            TaskbarState::from_now_playing(&now, crate::i18n::current())
         }
 
-        /// Adds the buttons once the taskbar button exists; after Explorer restarts it is
-        /// created again and they are added again.
+        fn buttons(&self, state: TaskbarState) -> Option<[THUMBBUTTON; 3]> {
+            let icons = self.icons.as_ref()?;
+            let specs = state.specs();
+            let to_thumb = |spec: super::ButtonSpec| {
+                let hicon = match spec.glyph {
+                    Glyph::Previous => icons.previous,
+                    Glyph::Play => icons.play,
+                    Glyph::Pause => icons.pause,
+                    Glyph::Next => icons.next,
+                };
+                THUMBBUTTON {
+                    dwMask: THB_ICON | THB_TOOLTIP | THB_FLAGS,
+                    iId: spec.id,
+                    hIcon: hicon,
+                    szTip: encode_taskbar_tooltip(spec.tooltip),
+                    dwFlags: if spec.enabled { THBF_ENABLED } else { THBF_DISABLED },
+                    ..Default::default()
+                }
+            };
+            Some([to_thumb(specs[0]), to_thumb(specs[1]), to_thumb(specs[2])])
+        }
+
+        /// Adds the buttons once the taskbar button exists; after Explorer restarts or the
+        /// window returns from tray it is created again and they are added again.
         fn add_buttons(&mut self) {
-            let (Some(taskbar), Some(buttons)) = (self.taskbar.as_ref(), self.buttons()) else {
+            // SAFETY: checks whether our live window currently has a visible taskbar entry.
+            if !unsafe { IsWindowVisible(self.hwnd).as_bool() } {
+                return;
+            }
+            let state = self.current_taskbar_state();
+            let (Some(taskbar), Some(buttons)) = (self.taskbar.as_ref(), self.buttons(state))
+            else {
                 return;
             };
             if self.buttons_added {
@@ -852,16 +965,35 @@ mod platform {
                 // The buttons survive while the taskbar button does; only refresh them then.
                 .or_else(|_| unsafe { taskbar.ThumbBarUpdateButtons(self.hwnd, &buttons) });
             self.buttons_added = added.is_ok();
+            if self.buttons_added {
+                self.last_taskbar = Some(state);
+            }
         }
 
-        fn update_buttons(&mut self) {
+        fn reattach_buttons(&mut self) {
+            self.buttons_added = false;
+            self.add_buttons();
+        }
+
+        fn update_buttons(&mut self, state: TaskbarState) {
             if !self.buttons_added {
                 self.add_buttons();
                 return;
             }
-            if let (Some(taskbar), Some(buttons)) = (self.taskbar.as_ref(), self.buttons()) {
+            // SAFETY: avoid failing COM calls while hidden in the tray; `on_window_shown` will
+            // re-attach with the latest state when restored.
+            if !unsafe { IsWindowVisible(self.hwnd).as_bool() } {
+                self.buttons_added = false;
+                return;
+            }
+            if let (Some(taskbar), Some(buttons)) = (self.taskbar.as_ref(), self.buttons(state)) {
                 // SAFETY: as in `add_buttons`.
-                let _ = unsafe { taskbar.ThumbBarUpdateButtons(self.hwnd, &buttons) };
+                if unsafe { taskbar.ThumbBarUpdateButtons(self.hwnd, &buttons) }.is_ok() {
+                    self.last_taskbar = Some(state);
+                } else {
+                    self.buttons_added = false;
+                    self.add_buttons();
+                }
             }
         }
 
@@ -873,17 +1005,14 @@ mod platform {
                 {
                     crate::journal::warn("media", format!("system media update failed: {error}"));
                 }
-                let buttons = self.shown.as_ref().is_none_or(|shown| {
-                    (shown.status == Status::Playing, shown.can_previous, shown.can_toggle, shown.can_next)
-                        != (now.status == Status::Playing, now.can_previous, now.can_toggle, now.can_next)
-                });
                 if self.shown.as_ref().is_none_or(|shown| shown.id != now.id) {
                     self.timeline.reset();
                 }
                 self.shown = Some(now);
-                if buttons {
-                    self.update_buttons();
-                }
+            }
+            let desired = self.current_taskbar_state();
+            if self.last_taskbar != Some(desired) || !self.buttons_added {
+                self.update_buttons(desired);
             }
             let Some(shown) = &self.shown else { return };
             if shown.status != Status::Closed
@@ -905,6 +1034,10 @@ mod platform {
     pub(in crate::desktop) fn use_system_media(_ui: Ui) {}
 
     pub(in crate::desktop) fn update(_player: &Player) {}
+
+    pub(in crate::desktop) fn on_window_shown() {}
+
+    pub(in crate::desktop) fn on_window_hidden() {}
 }
 
 #[cfg(test)]
@@ -969,5 +1102,102 @@ mod tests {
                 assert_eq!(next[row * 20 + column], previous[row * 20 + 19 - column]);
             }
         }
+    }
+
+    #[test]
+    fn taskbar_buttons_sync_tooltips_with_language_and_playback_transitions() {
+        use crate::{
+            engine::Connection,
+            i18n::{Language, tests::with as with_language},
+            model::{Settings, Track},
+        };
+
+        let mut settings = Settings::default();
+        settings.queue.start(Track {
+            id: "100".into(),
+            store: "us".into(),
+            title: "Track One".into(),
+            artist: "Artist".into(),
+            duration: 180_000,
+            ..Track::default()
+        });
+        settings.queue.upcoming.push(Track {
+            id: "101".into(),
+            store: "us".into(),
+            title: "Track Two".into(),
+            artist: "Artist".into(),
+            duration: 200_000,
+            ..Track::default()
+        });
+        let mut player = Player::from_settings(settings, Default::default(), None);
+
+        // Disconnected: all buttons disabled, Play glyph shown.
+        let disconnected = NowPlaying::changed(&player, None).expect("initial state");
+        let state_off = TaskbarState::from_now_playing(&disconnected, Language::Russian);
+        assert!(!state_off.playing);
+        assert!(!state_off.can_previous && !state_off.can_toggle && !state_off.can_next);
+        assert_eq!(
+            state_off.specs().map(|s| (s.glyph, s.tooltip, s.enabled)),
+            [
+                (Glyph::Previous, "Предыдущий", false),
+                (Glyph::Play, "Воспроизвести", false),
+                (Glyph::Next, "Следующий", false),
+            ]
+        );
+
+        // Connected and playing: Pause glyph + Russian tooltips + all buttons enabled.
+        player.connection = Connection::Ready {
+            store: Some("us".into()),
+            aac: true,
+            embedded_auth: true,
+            catalog_error: None,
+        };
+        player.state.status = Playback::Playing;
+        let playing = NowPlaying::changed(&player, Some(&disconnected)).expect("playing state");
+        let state_ru = TaskbarState::from_now_playing(&playing, Language::Russian);
+        assert_eq!(
+            state_ru.specs().map(|s| (s.glyph, s.tooltip, s.enabled)),
+            [
+                (Glyph::Previous, "Предыдущий", true),
+                (Glyph::Pause, "Пауза", true),
+                (Glyph::Next, "Следующий", true),
+            ]
+        );
+
+        // Switching interface language produces a distinct TaskbarState even when NowPlaying is unchanged.
+        assert!(NowPlaying::changed(&player, Some(&playing)).is_none());
+        with_language(Language::English, || {
+            let state_en = TaskbarState::from_now_playing(&playing, crate::i18n::current());
+            assert_ne!(state_en, state_ru);
+            assert_eq!(
+                state_en.specs().map(|s| (s.glyph, s.tooltip, s.enabled)),
+                [
+                    (Glyph::Previous, "Previous", true),
+                    (Glyph::Pause, "Pause", true),
+                    (Glyph::Next, "Next", true),
+                ]
+            );
+        });
+
+        // Paused with empty upcoming queue: Next disables, toggle switches back to Play.
+        player.settings.queue.upcoming.clear();
+        player.state.status = Playback::Paused;
+        let paused = NowPlaying::changed(&player, Some(&playing)).expect("paused state");
+        with_language(Language::English, || {
+            let state_paused = TaskbarState::from_now_playing(&paused, crate::i18n::current());
+            assert_eq!(
+                state_paused.specs().map(|s| (s.glyph, s.tooltip, s.enabled)),
+                [
+                    (Glyph::Previous, "Previous", true),
+                    (Glyph::Play, "Play", true),
+                    (Glyph::Next, "Next", false),
+                ]
+            );
+        });
+
+        // Tooltip UTF-16 encoder stays NUL-terminated and valid.
+        let encoded = encode_taskbar_tooltip("Пауза");
+        let end = encoded.iter().position(|&c| c == 0).unwrap();
+        assert_eq!(String::from_utf16(&encoded[..end]).unwrap(), "Пауза");
     }
 }

@@ -9,6 +9,7 @@ pub(super) struct Notifications {
     pub(super) next: Cell<u64>,
     pub(super) listeners: RefCell<BTreeMap<u64, Listener>>,
     pub(super) occluded: Cell<bool>,
+    pub(super) hidden: Cell<bool>,
 }
 
 impl Notifications {
@@ -163,11 +164,57 @@ impl Window {
     }
 
     pub(in crate::desktop) fn show(&self) {
+        self.notifications.hidden.set(false);
         self.native.set_visible(true);
+        self.send(Action::Visibility(true));
+    }
+
+    pub(in crate::desktop) fn hide(&self) {
+        self.notifications.hidden.set(true);
+        self.native.set_visible(false);
+        self.send(Action::Visibility(false));
+    }
+
+    pub(in crate::desktop) fn show_and_focus(&self) {
+        self.notifications.hidden.set(false);
+        if self.native.is_minimized().unwrap_or(false) {
+            self.native.set_minimized(false);
+        }
+        self.native.set_visible(true);
+        self.native.focus_window();
+        #[cfg(windows)]
+        if let Some(raw) = self.hwnd() {
+            use windows::Win32::{
+                Foundation::HWND,
+                UI::WindowsAndMessaging::{
+                    IsIconic, SW_RESTORE, SW_SHOW, SetForegroundWindow, ShowWindow,
+                },
+            };
+            let hwnd = HWND(raw as _);
+            // SAFETY: `hwnd` is this thread's live main window.
+            unsafe {
+                let _ = ShowWindow(
+                    hwnd,
+                    if IsIconic(hwnd).as_bool() {
+                        SW_RESTORE
+                    } else {
+                        SW_SHOW
+                    },
+                );
+                let _ = SetForegroundWindow(hwnd);
+            }
+        }
+        self.send(Action::Visibility(true));
+    }
+
+    pub(in crate::desktop) fn is_hidden(&self) -> bool {
+        self.notifications.hidden.get()
     }
 
     pub(in crate::desktop) fn is_visible(&self) -> bool {
-        !self.notifications.occluded.get() && !self.native.is_minimized().unwrap_or(false)
+        !self.is_hidden()
+            && !self.notifications.occluded.get()
+            && !self.native.is_minimized().unwrap_or(false)
     }
 
     pub(in crate::desktop) fn close(&self) {
@@ -235,6 +282,7 @@ impl Window {
 
 pub(super) enum Action {
     Close,
+    Visibility(bool),
     Measure(String, Mutex<Option<oneshot::Sender<Option<ElementRect>>>>),
     ScrollMetrics(String, Mutex<Option<oneshot::Sender<Option<[f64; 2]>>>>),
     ScrollBy(String, f64, f64),

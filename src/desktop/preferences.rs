@@ -248,6 +248,34 @@ fn GeneralSettings() -> Element {
                     ].into(),
                 }
             }
+            Switch {
+                label: t("Запускать вместе с Windows"),
+                hint: t("Автоматически запускать Juniper Music при входе в систему."),
+                checked: player.settings.launch_at_startup,
+                change: move |checked| {
+                    match super::tray::set_launch_at_startup(checked) {
+                        Ok(()) => ui.settings(|s| s.launch_at_startup = checked),
+                        Err(error) => {
+                            crate::journal::warn("tray", format!("could not update Windows startup entry: {error}"));
+                            ui.update(|p| p.notice(t("Не удалось обновить автозапуск Windows.")));
+                        }
+                    }
+                },
+            }
+        }
+        Group { title: t("Системный трей"),
+            Switch {
+                label: t("Сворачивать в трей при закрытии окна"),
+                hint: t("Кнопка закрытия скрывает окно в область уведомлений вместо выхода."),
+                checked: player.settings.minimize_to_tray,
+                change: move |checked| ui.settings(|s| s.minimize_to_tray = checked),
+            }
+            Switch {
+                label: t("Запускать свёрнутым в трей"),
+                hint: t("Открывать приложение скрытым в области уведомлений."),
+                checked: player.settings.start_minimized_to_tray,
+                change: move |checked| ui.settings(|s| s.start_minimized_to_tray = checked),
+            }
         }
         Group { title: t("Подтверждения"),
             Switch { label: t("Замена очереди"), hint: t("Спрашивать, прежде чем заменить или очистить очередь."),
@@ -1136,6 +1164,12 @@ fn AudioSettings() -> Element {
                         DropdownOption::new(seconds.to_string(), label)
                     }).collect(),
                 }
+            }
+            Switch {
+                label: t("Пауза при отключении аудиоустройства"),
+                hint: t("Приостанавливать воспроизведение, если наушники или колонки отключились."),
+                checked: player.settings.pause_on_device_disconnect,
+                change: move |checked| ui.settings(|s| s.pause_on_device_disconnect = checked),
             }
         }
         Group { title: t("Качество"),

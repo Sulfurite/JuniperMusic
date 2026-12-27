@@ -926,6 +926,10 @@ pub struct Settings {
     pub start_page: StartPage,
     pub confirm_queue: bool,
     pub confirm_exit: bool,
+    pub minimize_to_tray: bool,
+    pub start_minimized_to_tray: bool,
+    pub launch_at_startup: bool,
+    pub pause_on_device_disconnect: bool,
     pub prewarm: bool,
     pub lyrics_follow: bool,
     pub lyrics_size: f32,
@@ -981,6 +985,10 @@ impl Default for Settings {
             start_page: StartPage::Home,
             confirm_queue: true,
             confirm_exit: false,
+            minimize_to_tray: false,
+            start_minimized_to_tray: false,
+            launch_at_startup: false,
+            pause_on_device_disconnect: true,
             prewarm: true,
             lyrics_follow: true,
             lyrics_size: 24.0,
@@ -1534,6 +1542,29 @@ mod tests {
         assert!(options.now_playing && !options.up_next);
         assert_eq!(options.artwork, LyricStageArtwork::Hidden);
         assert_eq!(options.background, LyricStageBackground::Artwork);
+    }
+
+    #[test]
+    fn windows_ux_settings_have_safe_defaults_for_older_files() {
+        let restored: Settings = serde_json::from_str("{}").unwrap();
+        assert!(!restored.minimize_to_tray);
+        assert!(!restored.start_minimized_to_tray);
+        assert!(!restored.launch_at_startup);
+        assert!(restored.pause_on_device_disconnect);
+
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("settings.json");
+        let mut settings = Settings::default();
+        settings.minimize_to_tray = true;
+        settings.start_minimized_to_tray = true;
+        settings.launch_at_startup = true;
+        settings.pause_on_device_disconnect = false;
+        settings.save(&path).unwrap();
+        let loaded = Settings::load(&path);
+        assert!(loaded.minimize_to_tray);
+        assert!(loaded.start_minimized_to_tray);
+        assert!(loaded.launch_at_startup);
+        assert!(!loaded.pause_on_device_disconnect);
     }
 }
 

@@ -1,6 +1,7 @@
 #[cfg(windows)]
 mod artwork;
 mod controls;
+mod device_watch;
 mod hotkeys;
 mod listen_together;
 mod lyric_sync;
@@ -20,6 +21,7 @@ mod search;
 mod shell;
 mod system_media;
 mod starfield;
+mod tray;
 #[cfg(test)] mod stress;
 #[cfg(test)]
 mod i18n_tests;
@@ -55,6 +57,7 @@ pub fn launch() {
     // single Tokio task with a finite cooperative polling budget.
     let _runtime = runtime.enter();
     system_media::set_app_id();
+    tray::sync_launch_at_startup(settings.launch_at_startup);
     shell::launch(App, &settings);
 }
 
@@ -152,6 +155,8 @@ impl Ui {
             // A new language re-renders the whole interface (see the key in `App`).
             crate::i18n::apply(player.settings.language);
             player.changed();
+            system_media::update(player);
+            tray::update_player(player);
         });
     }
 
@@ -242,6 +247,8 @@ fn App() -> Element {
     controls::use_overlay();
     let drag = playlists::drag::provide();
     system_media::use_system_media(ui);
+    tray::use_tray(ui);
+    device_watch::use_device_watch(ui);
     let update_window = shell::use_window();
     use_future(move || {
         let update_window = update_window.clone();
@@ -340,6 +347,7 @@ fn App() -> Element {
                     player.update_presence();
                 }
                 system_media::update(&player);
+                tray::update(&player, update_window.is_hidden());
                 drop(player);
                 if queue {
                     let mut revision = ui.queue;
@@ -370,12 +378,16 @@ fn App() -> Element {
             _ => {}
         }
         if event == shell::WindowEvent::CloseRequested {
-            save_window(ui, &window);
-            if ui.player.peek().settings.confirm_exit {
-                ui.update(|player| player.confirmation = Some(Confirmation::Exit));
-                shell::later(window.clone(), |window| window.show());
+            if ui.player.peek().settings.minimize_to_tray {
+                hide_to_tray(ui, &window);
             } else {
-                finish_close(ui, &window);
+                save_window(ui, &window);
+                if ui.player.peek().settings.confirm_exit {
+                    ui.update(|player| player.confirmation = Some(Confirmation::Exit));
+                    shell::later(window.clone(), |window| window.show());
+                } else {
+                    finish_close(ui, &window);
+                }
             }
         }
     });
@@ -746,11 +758,32 @@ fn finish_close(ui: Ui, window: &shell::Window) {
     save_window(ui, window);
     let mut state = ui.player;
     state.write().flush_settings();
+    device_watch::shutdown();
+    tray::shutdown();
     window.close();
 }
 
-fn request_close(ui: Ui, window: &shell::Window) {
+fn hide_to_tray(ui: Ui, window: &shell::Window) {
+    save_window(ui, window);
+    window.hide();
+    tray::update(&ui.player.peek(), true);
+}
+
+#[cfg_attr(not(windows), allow(dead_code))]
+fn quit_from_tray(ui: Ui, window: &shell::Window) {
     if ui.player.peek().settings.confirm_exit {
+        window.show_and_focus();
+        ui.update(|player| player.confirmation = Some(Confirmation::Exit));
+        tray::update(&ui.player.peek(), false);
+    } else {
+        finish_close(ui, window);
+    }
+}
+
+fn request_close(ui: Ui, window: &shell::Window) {
+    if ui.player.peek().settings.minimize_to_tray {
+        hide_to_tray(ui, window);
+    } else if ui.player.peek().settings.confirm_exit {
         ui.update(|player| player.confirmation = Some(Confirmation::Exit));
     } else {
         finish_close(ui, window);

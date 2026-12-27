@@ -998,3 +998,18 @@ Apple Music не подтвердил изменение. Перед повто�
 Добавлено 10 участков пропуска	All 10 skip sections are in use
 Spotify (из кэша)	Spotify (cached)
 Яндекс Музыка + Spotify (из кэша)	Yandex Music + Spotify (cached)
+# Stage 1: Windows UX
+Показать окно	Show window
+Скрыть окно	Hide window
+Выход	Quit
+Системный трей	System tray
+Сворачивать в трей при закрытии окна	Minimize to tray on close
+Кнопка закрытия скрывает окно в область уведомлений вместо выхода.	Closing the window hides it to the notification area instead of quitting.
+Запускать свёрнутым в трей	Start minimized to tray
+Открывать приложение скрытым в области уведомлений.	Launch the app hidden in the notification area.
+Запускать вместе с Windows	Launch at Windows startup
+Автоматически запускать Juniper Music при входе в систему.	Start Juniper Music automatically when you sign in.
+Не удалось обновить автозапуск Windows.	Could not update Windows startup setting.
+Пауза при отключении аудиоустройства	Pause when audio device disconnects
+Приостанавливать воспроизведение, если наушники или колонки отключились.	Pause playback when headphones or speakers disconnect.
+Воспроизведение приостановлено: аудиоустройство отключено	Playback paused: audio device disconnected
