@@ -149,6 +149,7 @@ impl Ui {
         let mut player = player.write();
         f(&mut player);
         player.update_presence();
+        tray::update_player(&player);
         self.changed(true);
     }
 
@@ -159,7 +160,6 @@ impl Ui {
             crate::i18n::apply(player.settings.language);
             player.changed();
             system_media::update(player);
-            tray::update_player(player);
         });
     }
 
@@ -784,6 +784,12 @@ fn hide_to_tray(ui: Ui, window: &shell::Window) {
     save_window(ui, window);
     window.hide();
     tray::update(&ui.player.peek(), true);
+}
+
+#[cfg_attr(not(windows), allow(dead_code))]
+fn toggle_lyrics_overlay_from_tray(ui: Ui, window: &shell::Window) {
+    ui.update(lyrics_overlay::toggle_overlay);
+    tray::update(&ui.player.peek(), window.is_hidden());
 }
 
 #[cfg_attr(not(windows), allow(dead_code))]

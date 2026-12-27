@@ -13,9 +13,9 @@ const CACHE_MAX: usize = 512;
 /// Safety net well past the engine's 5 s lookup timeout so a lost reply can never stall plugins.
 const PENDING_TIMEOUT: Duration = Duration::from_secs(10);
 
-/// Whether `track` is an Apple Music catalog song (numeric Adam ID).
+/// Whether `track` is an Apple Music catalog song (numeric Adam ID, excluding `i.*` uploads).
 pub(super) fn is_catalog_song(track: &Track) -> bool {
-    !track.id.is_empty() && track.id.bytes().all(|byte| byte.is_ascii_digit())
+    track.in_catalog()
 }
 
 #[derive(Default)]

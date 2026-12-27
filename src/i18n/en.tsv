@@ -1040,7 +1040,9 @@ Spotify (из кэша)	Spotify (cached)
 Путь сигнала и качество звука	Signal path and audio quality
 Путь сигнала	Signal Path
 Поток передаётся на ЦАП без передискретизации и DSP-обработки.	Stream reaches the DAC without resampling or DSP alterations.
-устройство вывод wasapi exclusive эксклюзивный цап bit-perfect эквалайзер autoeq	device output wasapi exclusive dac bit-perfect equalizer eq autoeq
+устройство вывод wasapi exclusive эксклюзивный цап bit-perfect эквалайзер autoeq отключение наушники	device output wasapi exclusive dac bit-perfect equalizer eq autoeq disconnect headphones
+трей автозапуск windows уведомления	tray autostart startup windows notification
+оверлей поверх окон клики	overlay always on top click-through
 {} (по умолчанию)	{} (default)
 Отключённое устройство (переход на системное)	Disconnected device (using system default)
 Вывод звука	Audio Output

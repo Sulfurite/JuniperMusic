@@ -111,7 +111,9 @@ impl Category {
 
     fn extra_keywords(self) -> &'static str {
         match self {
-            Self::Playback => n_("устройство вывод wasapi exclusive эксклюзивный цап bit-perfect эквалайзер autoeq"),
+            Self::General => n_("трей автозапуск windows уведомления"),
+            Self::Playback => n_("устройство вывод wasapi exclusive эксклюзивный цап bit-perfect эквалайзер autoeq отключение наушники"),
+            Self::Lyrics => n_("оверлей поверх окон клики"),
             _ => "",
         }
     }

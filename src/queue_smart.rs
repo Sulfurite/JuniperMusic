@@ -2,7 +2,9 @@
 
 use crate::model::Track;
 use rand::Rng;
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
+#[cfg(test)]
+use std::collections::HashSet;
 
 /// How many of the most recently played tracks are pushed back during Smart Shuffle.
 pub const RECENT_PENALTY_WINDOW: usize = 20;

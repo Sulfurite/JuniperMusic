@@ -83,7 +83,7 @@ impl Catalog {
 
     /// The first of the song's artists, each of them a whole name.
     pub async fn main_artist(&self, track: &Track) -> Option<String> {
-        if track.id.is_empty() || !track.id.bytes().all(|byte| byte.is_ascii_digit()) {
+        if !track.in_catalog() {
             return None;
         }
         let store = if valid_store(&track.store) { &track.store } else { &self.store };

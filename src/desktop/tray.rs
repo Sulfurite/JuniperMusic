@@ -28,6 +28,7 @@ pub(super) enum TrayCommand {
     PlayPause,
     Next,
     Previous,
+    ToggleLyricsOverlay,
     ShowAndFocus,
     ToggleVisibility,
     Quit,
@@ -40,12 +41,14 @@ impl TrayCommand {
     const ID_PREVIOUS: u32 = 1003;
     const ID_TOGGLE_VISIBILITY: u32 = 1004;
     const ID_QUIT: u32 = 1005;
+    const ID_TOGGLE_LYRICS_OVERLAY: u32 = 1006;
 
     pub(crate) fn menu_id(self) -> Option<u32> {
         match self {
             Self::PlayPause => Some(Self::ID_PLAY_PAUSE),
             Self::Next => Some(Self::ID_NEXT),
             Self::Previous => Some(Self::ID_PREVIOUS),
+            Self::ToggleLyricsOverlay => Some(Self::ID_TOGGLE_LYRICS_OVERLAY),
             Self::ToggleVisibility => Some(Self::ID_TOGGLE_VISIBILITY),
             Self::Quit => Some(Self::ID_QUIT),
             Self::ShowAndFocus => None,
@@ -57,6 +60,7 @@ impl TrayCommand {
             Self::ID_PLAY_PAUSE => Some(Self::PlayPause),
             Self::ID_NEXT => Some(Self::Next),
             Self::ID_PREVIOUS => Some(Self::Previous),
+            Self::ID_TOGGLE_LYRICS_OVERLAY => Some(Self::ToggleLyricsOverlay),
             Self::ID_TOGGLE_VISIBILITY => Some(Self::ToggleVisibility),
             Self::ID_QUIT => Some(Self::Quit),
             _ => None,
@@ -72,6 +76,7 @@ pub(super) struct TrayState {
     pub can_previous: bool,
     pub can_toggle: bool,
     pub can_next: bool,
+    pub lyrics_overlay_enabled: bool,
     pub window_hidden: bool,
     pub tooltip: String,
 }
@@ -83,6 +88,7 @@ impl Default for TrayState {
             can_previous: false,
             can_toggle: false,
             can_next: false,
+            lyrics_overlay_enabled: false,
             window_hidden: false,
             tooltip: APP_NAME.to_owned(),
         }
@@ -113,6 +119,7 @@ impl TrayState {
             can_previous: available && current,
             can_toggle: available && (current || next || radio),
             can_next: available && next,
+            lyrics_overlay_enabled: player.settings.lyrics_overlay.enabled,
             window_hidden,
             tooltip,
         }
@@ -167,6 +174,12 @@ pub(super) fn build_menu_items(state: &TrayState) -> Vec<MenuItem> {
         MenuItem::action(TrayCommand::Next, t("Следующий трек"), state.can_next, false),
         MenuItem::action(TrayCommand::Previous, t("Предыдущий трек"), state.can_previous, false),
         MenuItem::Separator,
+        MenuItem::action(
+            TrayCommand::ToggleLyricsOverlay,
+            t("Текст поверх окон"),
+            true,
+            state.lyrics_overlay_enabled,
+        ),
         MenuItem::action(TrayCommand::ToggleVisibility, visibility_label, true, false),
         MenuItem::Separator,
         MenuItem::action(TrayCommand::Quit, t("Выход"), true, false),
@@ -383,6 +396,9 @@ mod platform {
                             ui.transport(Player::previous);
                             system_media::update(&ui.player.peek());
                             update(&ui.player.peek(), window.is_hidden());
+                        }
+                        TrayCommand::ToggleLyricsOverlay => {
+                            crate::desktop::toggle_lyrics_overlay_from_tray(ui, &window);
                         }
                         TrayCommand::ShowAndFocus => {
                             window.show_and_focus();
@@ -889,6 +905,7 @@ mod tests {
             can_previous: true,
             can_toggle: true,
             can_next: false,
+            lyrics_overlay_enabled: false,
             window_hidden: false,
             tooltip: APP_NAME.to_owned(),
         };
@@ -909,14 +926,15 @@ mod tests {
                 Some("Следующий трек"),
                 Some("Предыдущий трек"),
                 None,
+                Some("Текст поверх окон"),
                 Some("Скрыть окно"),
                 None,
                 Some("Выход"),
             ]
         );
-        // Verify enabled flags and command round-trips.
+        // Verify enabled flags, checked state, and command round-trips.
         for item in &ru_items {
-            if let MenuItem::Action { id, command, enabled, .. } = item {
+            if let MenuItem::Action { id, command, enabled, checked, .. } = item {
                 assert_eq!(command.menu_id(), Some(*id));
                 assert_eq!(TrayCommand::from_menu_id(*id), Some(*command));
                 if *command == TrayCommand::Next {
@@ -924,6 +942,7 @@ mod tests {
                 } else {
                     assert!(*enabled);
                 }
+                assert!(!checked);
             }
         }
 
@@ -932,21 +951,32 @@ mod tests {
             can_previous: true,
             can_toggle: true,
             can_next: true,
+            lyrics_overlay_enabled: true,
             window_hidden: true,
             tooltip: "Juniper Music — Track · Artist".to_owned(),
         };
+        let playing_items = build_menu_items(&playing_hidden);
         assert_eq!(
-            labels(&build_menu_items(&playing_hidden)),
+            labels(&playing_items),
             vec![
                 Some("Пауза"),
                 Some("Следующий трек"),
                 Some("Предыдущий трек"),
                 None,
+                Some("Текст поверх окон"),
                 Some("Показать окно"),
                 None,
                 Some("Выход"),
             ]
         );
+        assert!(playing_items.iter().any(|item| matches!(
+            item,
+            MenuItem::Action {
+                command: TrayCommand::ToggleLyricsOverlay,
+                checked: true,
+                ..
+            }
+        )));
 
         with_language(Language::English, || {
             assert_eq!(
@@ -956,6 +986,7 @@ mod tests {
                     Some("Next track"),
                     Some("Previous track"),
                     None,
+                    Some("Desktop lyrics overlay"),
                     Some("Show window"),
                     None,
                     Some("Quit"),
@@ -968,6 +999,7 @@ mod tests {
                     Some("Next track"),
                     Some("Previous track"),
                     None,
+                    Some("Desktop lyrics overlay"),
                     Some("Hide window"),
                     None,
                     Some("Quit"),
@@ -1095,6 +1127,14 @@ mod tests {
             // Hide again, then Quit from tray exits cleanly even with minimize_to_tray enabled.
             doc.window_event(WindowEvent::CloseRequested);
             assert!(doc.is_hidden());
+            // Toggle desktop lyrics overlay directly via tray command helper.
+            assert!(!doc.update(|| ui.player.peek().settings.lyrics_overlay.enabled));
+            doc.update(|| crate::desktop::toggle_lyrics_overlay_from_tray(ui, &window));
+            assert!(doc.update(|| ui.player.peek().settings.lyrics_overlay.enabled));
+            assert!(doc.update(|| TrayState::from_player(&ui.player.peek(), window.is_hidden()).lyrics_overlay_enabled));
+            doc.update(|| crate::desktop::toggle_lyrics_overlay_from_tray(ui, &window));
+            assert!(!doc.update(|| ui.player.peek().settings.lyrics_overlay.enabled));
+
             doc.update(|| crate::desktop::quit_from_tray(ui, &window));
             assert!(doc.closed(), "tray Quit exits even when minimize_to_tray is enabled");
         }
