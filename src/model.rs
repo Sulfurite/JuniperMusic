@@ -1207,6 +1207,8 @@ pub struct Settings {
     pub favorites_playlist: String,
     /// Report playback activity to Apple Music (Replay, Recently Played, recommendations).
     pub apple_play_activity: bool,
+    /// Maximum size of the encrypted offline cache in MiB (`0` = unlimited).
+    pub offline_cache_limit_mb: u64,
     /// Pinned tracks, albums, playlists, and artists shown at the top of Library and sidebar.
     pub music_pins: Vec<MusicPin>,
     /// Default action when clicking a pinned item.
@@ -1274,6 +1276,7 @@ impl Default for Settings {
             queue: Queue::default(),
             favorites_playlist: String::new(),
             apple_play_activity: true,
+            offline_cache_limit_mb: 4096,
             music_pins: Vec::new(),
             pin_click_action: PinClickAction::default(),
             recent_searches: vec![],

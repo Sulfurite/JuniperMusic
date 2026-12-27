@@ -79,6 +79,13 @@ pub enum Event {
         equalizer: bool,
     },
     AudioDevices(Vec<crate::signal_path::AudioDevice>),
+    OfflineCapability(bool),
+    OfflineDownloadFinished(Track, Quality, Result<u64, &'static str>),
+    OfflineStats {
+        ids: Vec<String>,
+    },
+    SongInfoSaved(Result<(catalog::SongInfoEdit, bool), ApiError>),
+    CloudUploadFinished(Result<catalog::UploadSummary, crate::cloud_upload::PrepareError>),
     Playlists(u64, Result<Vec<catalog::Collection>, ApiError>),
     SidebarPlaylists(Result<Vec<catalog::Collection>, ApiError>),
     PlaylistSaved(u64, Result<Option<Box<catalog::Collection>>, ApiError>),
@@ -138,6 +145,10 @@ pub enum Command {
     Equalizer(Box<crate::audio_eq::EqSettings>),
     RefreshDevices,
     OutputConfig(crate::signal_path::OutputConfig),
+    DownloadTrack(Track, Quality, u64),
+    DeleteOfflineTrack(String),
+    ClearOfflineCache,
+    OfflineStats,
     /// Moves the volume to `to` over `over`, once the requested song plays; `Volume` cancels it.
     Fade { to: f32, over: Duration },
     /// Adds (`true`) or removes an item from the Apple Music favorites.
@@ -167,6 +178,8 @@ pub enum Command {
     PinAdd(String),
     PinRemove(String),
     PinAction(String, crate::model::PinClickAction),
+    EditSongInfo(Box<catalog::SongInfoEdit>, Option<Vec<u8>>),
+    UploadLocalFiles(Vec<std::path::PathBuf>),
     Lyrics(u64, Option<Track>, lyrics::SpicyMode),
     /// Dominant colour of an artwork template, answered with `Event::CoverTone`.
     CoverTone(String),
@@ -468,6 +481,10 @@ impl Actor {
             | Command::Equalizer(_)
             | Command::RefreshDevices
             | Command::OutputConfig(_)
+            | Command::DownloadTrack(..)
+            | Command::DeleteOfflineTrack(_)
+            | Command::ClearOfflineCache
+            | Command::OfflineStats
             | Command::Fade { .. } => self.playback_command(command, resolved).await,
             Command::Lyrics(..)
             | Command::CoverTone(_) => self.lyrics_command(command),
@@ -490,6 +507,8 @@ impl Actor {
             | Command::PinAdd(_)
             | Command::PinRemove(_)
             | Command::PinAction(..)
+            | Command::EditSongInfo(..)
+            | Command::UploadLocalFiles(_)
             | Command::Storefronts
             | Command::Wave(..)
             | Command::StationTracks(..)
@@ -756,6 +775,81 @@ impl Actor {
             Command::Fade { to, over } => {
                 self.fade = Some(Fade { from: self.volume, to, over, started: None });
             }
+            Command::DownloadTrack(track, quality, max_bytes) => {
+                if !self.hello.as_ref().is_some_and(|h| h.offline_cache) {
+                    self.events.send(Event::OfflineDownloadFinished(
+                        track,
+                        quality,
+                        Err(t("Для оффлайн-кэша обновите Native Core из полного архива Juniper Music.")),
+                    ));
+                    return;
+                }
+                let Some(rpc) = self.core.as_ref().map(|c| c.rpc.clone()) else {
+                    self.events.send(Event::OfflineDownloadFinished(
+                        track,
+                        quality,
+                        Err(CoreError::Pipe.message()),
+                    ));
+                    return;
+                };
+                let events = self.events.clone();
+                let track_id = track.id.clone();
+                let q = quality.wire().to_owned();
+                tokio::spawn(async move {
+                    #[derive(serde::Deserialize)]
+                    struct Entry {
+                        #[serde(default)]
+                        bytes: u64,
+                    }
+                    let res = rpc
+                        .call::<Entry>(
+                            "downloadTrack",
+                            Some(json!({
+                                "trackId": track_id,
+                                "quality": q,
+                                "maxBytes": max_bytes,
+                            })),
+                        )
+                        .await;
+                    let mapped = match res {
+                        Ok(entry) => Ok(entry.bytes),
+                        Err(err) => Err(err.message()),
+                    };
+                    events.send(Event::OfflineDownloadFinished(track, quality, mapped));
+                });
+            }
+            Command::DeleteOfflineTrack(track_id) => {
+                if self.hello.as_ref().is_some_and(|h| h.offline_cache) {
+                    let _ = self
+                        .control::<Value>("deleteOfflineTrack", Some(json!({"trackId": track_id})))
+                        .await;
+                }
+            }
+            Command::ClearOfflineCache => {
+                if self.hello.as_ref().is_some_and(|h| h.offline_cache) {
+                    let _ = self.control::<Value>("clearOfflineCache", None).await;
+                }
+            }
+            Command::OfflineStats => {
+                if !self.hello.as_ref().is_some_and(|h| h.offline_cache) {
+                    return;
+                }
+                #[derive(serde::Deserialize)]
+                #[serde(rename_all = "camelCase")]
+                struct StatsEntry {
+                    track_id: String,
+                }
+                #[derive(serde::Deserialize)]
+                #[serde(rename_all = "camelCase")]
+                struct StatsResp {
+                    #[serde(default)]
+                    entries: Vec<StatsEntry>,
+                }
+                if let Ok(stats) = self.control::<StatsResp>("offlineStats", None).await {
+                    let ids = stats.entries.into_iter().map(|e| e.track_id).collect();
+                    self.events.send(Event::OfflineStats { ids });
+                }
+            }
             _ => unreachable!("only playback commands come here"),
         }
     }
@@ -989,6 +1083,30 @@ impl Actor {
                     {
                         crate::journal::info("pins", format!("remote pin action failed for {id}: {error:?}"));
                     }
+                }));
+            }
+            Command::EditSongInfo(edit, artwork_bytes) => {
+                let catalog = self.catalog.clone();
+                let events = self.events.clone();
+                self.library_adds.retain(|task| !task.is_finished());
+                self.library_adds.push(tokio::spawn(async move {
+                    let result = match catalog {
+                        Some(catalog) => catalog.edit_song_info(*edit, artwork_bytes).await,
+                        None => Err(ApiError::NoSession),
+                    };
+                    events.send(Event::SongInfoSaved(result));
+                }));
+            }
+            Command::UploadLocalFiles(paths) => {
+                let catalog = self.catalog.clone();
+                let events = self.events.clone();
+                self.library_adds.retain(|task| !task.is_finished());
+                self.library_adds.push(tokio::spawn(async move {
+                    let result = match catalog {
+                        Some(catalog) => catalog.upload_local_files(paths).await,
+                        None => Err(crate::cloud_upload::PrepareError::Io("no session".into())),
+                    };
+                    events.send(Event::CloudUploadFinished(result));
                 }));
             }
             Command::CreatePlaylist(id, ..) | Command::AppendPlaylist(id, ..)
@@ -1238,6 +1356,7 @@ impl Actor {
             exclusive_mode: hello.exclusive_mode,
             equalizer: hello.equalizer,
         });
+        self.events.send(Event::OfflineCapability(hello.offline_cache));
         let can_list_devices = hello.device_selection;
         self.hello = Some(hello);
         let _: Value = core

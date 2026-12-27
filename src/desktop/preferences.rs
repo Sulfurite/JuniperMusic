@@ -1426,6 +1426,41 @@ fn AudioSettings() -> Element {
                 }),
             }
         }
+        Group { title: t("Оффлайн-кэш"),
+            note: Some(t("Загруженные треки хранятся в зашифрованном локальном кэше и воспроизводятся без интернета.").to_owned()),
+            SettingRow {
+                label: t("Размер кэша"),
+                hint: {
+                    let count = player.offline.entries.len() as u64;
+                    let used = crate::offline::format_bytes(player.offline.total_bytes());
+                    format!("{} · {used}", crate::i18n::tn(count, "{n} трек|{n} трека|{n} треков"))
+                },
+                button {
+                    class: "button",
+                    disabled: player.offline.entries.is_empty(),
+                    onclick: move |_| ui.update(Player::clear_offline_cache),
+                    {t("Очистить кэш")}
+                }
+            }
+            SettingRow {
+                label: t("Лимит оффлайн-кэша"),
+                hint: t("При превышении лимита самые старые загруженные треки удаляются автоматически."),
+                dropdown: true,
+                Dropdown {
+                    label: t("Лимит оффлайн-кэша"),
+                    value: player.settings.offline_cache_limit_mb.to_string(),
+                    change: move |value: String| {
+                        if let Ok(limit) = value.parse::<u64>() {
+                            ui.update(|p| p.set_offline_cache_limit(limit));
+                        }
+                    },
+                    options: crate::offline::CACHE_LIMIT_CHOICES_MB
+                        .into_iter()
+                        .map(|mb| DropdownOption::new(mb.to_string(), crate::offline::format_limit_label(mb)))
+                        .collect(),
+                }
+            }
+        }
     }
 }
 

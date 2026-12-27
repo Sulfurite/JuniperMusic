@@ -1096,3 +1096,20 @@ select, input:not([type="range"], [type="checkbox"], [type="search"]) {
 }
 .playlist-folder-empty { margin: 0 0 4px 28px; font-size: 13px; }
 .playlist-cover-upload { align-self: flex-start; }
+/* Offline cache («Загруженные»), local upload & Edit Song Info dialog. */
+.library-heading-controls { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
+.upload-songs-btn { display: inline-flex; align-items: center; gap: 6px; }
+.upload-songs-btn .glyph { width: 15px; height: 15px; }
+.offline-badge { display: inline-flex; align-items: center; flex: none; color: var(--accent-text); margin-left: 4px; }
+.offline-badge .glyph { width: 14px; height: 14px; }
+.downloads-header { display: flex; align-items: flex-end; justify-content: space-between; gap: 16px; flex-wrap: wrap; margin-bottom: 18px; }
+.downloads-summary { display: flex; flex-direction: column; gap: 4px; }
+.downloads-actions { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.song-info-modal { width: min(560px, 92vw); }
+.song-info-dialog { display: flex; flex-direction: column; gap: 12px; }
+.song-info-top { display: flex; align-items: center; gap: 14px; }
+.song-info-cover { width: 72px; height: 72px; border-radius: 10px; flex: none; }
+.song-info-art-actions { display: flex; flex-direction: column; gap: 6px; align-items: flex-start; }
+.song-info-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px 12px; }
+.song-info-numbers { grid-column: 1 / -1; display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 8px; }
+.song-info-check { display: inline-flex; align-items: center; gap: 8px; font-size: 13px; color: var(--text); }

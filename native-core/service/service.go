@@ -159,6 +159,7 @@ func (s *Server) Call(ctx context.Context, r Request) (any, error) {
 		Percent     *float64 `json:"percent"`
 		Mode        string   `json:"mode"`
 		Quality     string   `json:"quality"`
+		MaxBytes    int64    `json:"maxBytes"`
 		DeviceID    string   `json:"deviceId"`
 		Exclusive   bool     `json:"exclusive"`
 		Enabled     bool     `json:"enabled"`
@@ -196,6 +197,7 @@ func (s *Server) Call(ctx context.Context, r Request) (any, error) {
 			"deviceSelection": true,
 			"exclusiveMode":   true,
 			"equalizer":       true,
+			"offlineCache":    true,
 			"devices":         deviceIDs,
 		}, nil
 	case "doctor":
@@ -276,6 +278,25 @@ func (s *Server) Call(ctx context.Context, r Request) (any, error) {
 	case "stop":
 		s.player.Stop()
 		return true, nil
+	case "downloadTrack":
+		s.authMu.Lock()
+		defer s.authMu.Unlock()
+		if s.authenticating {
+			return nil, errors.New("busy")
+		}
+		s.mu.Lock()
+		q := s.quality
+		s.mu.Unlock()
+		if p.Quality != "" {
+			q = p.Quality
+		}
+		return s.player.DownloadTrack(ctx, p.TrackID, q, p.MaxBytes)
+	case "deleteOfflineTrack":
+		return true, s.player.DeleteOfflineTrack(p.TrackID)
+	case "clearOfflineCache":
+		return true, s.player.ClearOfflineCache()
+	case "offlineStats":
+		return s.player.OfflineStats(), nil
 	case "quality":
 		if !player.SupportsQuality(p.Quality) {
 			return nil, errors.New("unsupported")

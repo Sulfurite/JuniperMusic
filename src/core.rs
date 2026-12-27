@@ -125,6 +125,8 @@ pub struct Hello {
     pub exclusive_mode: bool,
     #[serde(default)]
     pub equalizer: bool,
+    #[serde(default, rename = "offlineCache")]
+    pub offline_cache: bool,
 }
 
 #[derive(Serialize)]

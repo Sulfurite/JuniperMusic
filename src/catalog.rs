@@ -11,6 +11,7 @@ use std::{
 mod activity;
 mod api;
 mod artwork;
+mod cloud;
 mod favorites;
 mod library;
 mod lyrics;
@@ -30,6 +31,7 @@ pub use activity::{
 pub use api::{TokenRefresher, http_client, limited_body};
 pub(crate) use api::public_music_url;
 pub use artwork::{artwork_identity, artwork_url, private_artwork};
+pub use cloud::{SongInfoEdit, SongInfoOverrides, UploadSummary};
 pub use pins::{pin_from_collection, pin_from_track, pin_to_collection};
 pub use playlists::{MAX_ARTWORK_BYTES, custom_art_file, custom_art_id};
 pub use ratings::{suggest_less_key, supports_suggest_less};

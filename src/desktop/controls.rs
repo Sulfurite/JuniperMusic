@@ -156,6 +156,9 @@ fn glyph_paths(name: &str) -> (&'static str, &'static str) {
         "pin" => "M15 4.5 19.5 9l-2 2-3.5-1-3 3 1 3.5-1.5 1.5-3-3-3.5 3.5-1-1L6.5 14l-3-3L5 9.5l3.5 1 3-3-1-3.5z",
         "folder" => "M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2Z",
         "image" => "M4 5h16a1 1 0 0 1 1 1v12a1 1 0 0 1-1 1H4a1 1 0 0 1-1-1V6a1 1 0 0 1 1-1Zm1 11 4.5-4.5 3.5 3.5 2.5-2.5L19 16M9 9.5a1 1 0 1 1-2 0 1 1 0 0 1 2 0Z",
+        "download" => "M12 4v11m-4-4 4 4 4-4M5 19h14",
+        "download-done" => "M12 3a9 9 0 1 1 0 18 9 9 0 0 1 0-18Zm-3.5 9.2 2.3 2.3 4.7-4.8",
+        "upload" => "M12 15V4m-4 4 4-4 4 4M5 19h14",
         "radio" => "M7.8 7.8a6 6 0 0 0 0 8.4m8.4-8.4a6 6 0 0 1 0 8.4M5 5a10 10 0 0 0 0 14m14-14a10 10 0 0 1 0 14M13.5 12a1.5 1.5 0 1 1-3 0 1.5 1.5 0 0 1 3 0Z",
         _ => "",
     };
@@ -1015,6 +1018,7 @@ pub(super) fn CollectionPlaybackMenu(item: Collection) -> Element {
             (CollectionAction::Next, t("Воспроизвести следующим")),
             (CollectionAction::Append, t("Добавить в очередь")),
             (CollectionAction::Playlist, t("Добавить в плейлист")),
+            (CollectionAction::Download, t("Скачать для оффлайна")),
         ] {
             {
                 let item = item.clone();
@@ -1696,13 +1700,24 @@ pub(super) fn TrackMenu(
     let in_library = player.library_control(&song_target);
     let pinned = player.is_pinned(&track.id);
     let pin_label = if pinned { t("Открепить") } else { t("Закрепить") };
+    let downloaded = player.is_downloaded(&track.id);
+    let downloading = player.is_downloading(&track.id);
+    let download_label = if downloaded {
+        t("Удалить из загруженных")
+    } else if downloading {
+        t("Загружается…")
+    } else {
+        t("Скачать для оффлайна")
+    };
     let play = queue_index.map_or(TrackAction::Play, TrackAction::Jump);
     let mut options = vec![
         (play, t("Воспроизвести"), available),
         (TrackAction::Next, t("Воспроизвести следующим"), available),
         (TrackAction::Queue, t("Добавить в очередь"), available),
         (TrackAction::Playlist, t("Добавить в плейлист"), in_catalog && catalog && !player.playlists.moving()),
+        (TrackAction::Download, download_label, available && !downloading),
         (TrackAction::Pin, pin_label, !track.id.is_empty()),
+        (TrackAction::EditInfo, t("Сведения о песне…"), !track.id.is_empty()),
         (TrackAction::Library, in_library.label, in_library.enabled),
         (TrackAction::Favorite, favorite.label, favorite.enabled),
         (TrackAction::SuggestLess, suggest_less.label, suggest_less.enabled),
@@ -1829,6 +1844,14 @@ fn run_shortcut(ui: Ui, key: Key, modifiers: Modifiers) -> bool {
         }
         if ui.player.peek().playlists.open() {
             ui.update(|p| p.playlists.dismiss());
+            return true;
+        }
+        if ui.player.peek().song_info_draft.is_some() {
+            ui.update(|p| {
+                if p.song_info_draft.as_ref().is_some_and(|d| !d.saving) {
+                    p.song_info_draft = None;
+                }
+            });
             return true;
         }
         if ui.player.peek().lyrics_options {

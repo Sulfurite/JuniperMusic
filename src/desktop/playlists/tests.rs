@@ -818,3 +818,49 @@ fn music_pins_sidebar_drop_and_playlist_folders_work_end_to_end() {
     assert!(doc.rect(".playlist-folder[data-expanded='false']").is_some());
     assert_eq!(doc.rects(".playlist-folder .music-card").len(), 0);
 }
+
+#[test]
+fn offline_downloads_view_and_edit_song_info_dialog_work_end_to_end() {
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap();
+    let _guard = runtime.enter();
+    let mut p = player();
+    p.offline.upsert(crate::offline::OfflineTrackRecord {
+        track: songs()[0].clone(),
+        quality: crate::model::Quality::Lossless,
+        bytes: 12 * 1024 * 1024,
+        downloaded_at: 1_700_000_000,
+    });
+    desktop::plugins::tests::set_fixture(p);
+    let mut doc = Headless::new(desktop::App, 1180, 750);
+    let ui = doc
+        .update(|| consume_context_from_scope::<Ui>(ScopeId::APP))
+        .unwrap();
+
+    // Downloaded badge appears on cached track rows.
+    assert!(doc.rect(".offline-badge").is_some());
+
+    // Open Edit Song Info modal and save an updated title.
+    doc.update(|| ui.update(|p| p.open_song_info(&songs()[0])));
+    assert!(doc.rect(".song-info-modal").is_some());
+    doc.update(|| {
+        ui.update(|p| {
+            if let Some(draft) = p.song_info_draft.as_mut() {
+                draft.edit.title = "Blue (Remastered)".into();
+            }
+        })
+    });
+    click(&mut doc, ".song-info-submit");
+    assert!(doc.rect(".song-info-modal").is_none());
+    assert_eq!(doc.texts(".track-title")[0], "Blue (Remastered)");
+
+    // Navigate to «Загруженные» view and verify track list + clear cache button.
+    doc.update(|| ui.update(|p| p.navigate(View::Downloads)));
+    assert_eq!(doc.text(".downloads-header h1").as_deref(), Some("Загруженные"));
+    assert_eq!(doc.rects(".track-row").len(), 1);
+    assert_eq!(doc.texts(".track-title")[0], "Blue (Remastered)");
+    click(&mut doc, ".downloads-clear-btn");
+    assert_eq!(doc.rects(".track-row").len(), 0);
+}

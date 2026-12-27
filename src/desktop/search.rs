@@ -240,6 +240,7 @@ impl Quick {
             Self::Radio,
             Self::Library,
             Self::Page(View::Favorites),
+            Self::Page(View::Downloads),
             Self::Page(View::Recent),
             Self::Page(View::Queue),
             Self::Page(View::Settings),
@@ -267,6 +268,7 @@ impl Quick {
             Self::Page(View::ForYou) => "home",
             Self::Page(View::Browse) => "browse",
             Self::Page(View::Favorites) => "star",
+            Self::Page(View::Downloads) => "download",
             Self::Page(View::Recent) => "history",
             Self::Page(View::Queue) => "queue",
             Self::Page(_) => "settings",
@@ -1112,7 +1114,7 @@ pub(super) mod tests {
         search.show("");
         let all = titles(&search, &player);
         assert_eq!(all[0], ("Недавние запросы", 2));
-        assert_eq!(all[1], ("Перейти", 8));
+        assert_eq!(all[1], ("Перейти", 9));
         search.set_query(View::Settings.title().to_lowercase());
         assert_eq!(titles(&search, &player), [("Перейти", 1)]);
     }

@@ -1201,3 +1201,55 @@ Apple Music не сохранил оценку. Состояние восста�
 Обложка плейлиста загружена в Apple Music.	Playlist artwork uploaded to Apple Music.
 Обложка плейлиста сохранена.	Playlist artwork saved.
 Папка пуста	Empty folder
+# Offline Cache, Local iCloud Upload & Edit Song Info
+Загруженные	Downloaded
+Скачать для оффлайна	Download for offline
+Удалить из загруженных	Remove download
+Загружается…	Downloading…
+Доступно оффлайн	Available offline
+Для оффлайн-кэша обновите Native Core из полного архива Juniper Music.	To use offline cache, update Native Core from the full Juniper Music download.
+Трек сохранён для оффлайн-прослушивания.	Track saved for offline playback.
+Загрузка треков в оффлайн-кэш начата…	Downloading tracks to offline cache…
+Все треки уже загружены для оффлайна.	All tracks are already downloaded for offline playback.
+Трек удалён из оффлайн-кэша.	Track removed from offline cache.
+Оффлайн-кэш очищен.	Offline cache cleared.
+Оффлайн-кэш	Offline cache
+Загруженные треки хранятся в зашифрованном локальном кэше и воспроизводятся без интернета.	Downloaded tracks are stored in an encrypted local cache and play without an internet connection.
+Размер кэша	Cache size
+Очистить кэш	Clear cache
+Лимит оффлайн-кэша	Offline cache limit
+При превышении лимита самые старые загруженные треки удаляются автоматически.	When the limit is exceeded, the oldest downloaded tracks are removed automatically.
+Без лимита	Unlimited
+{} МБ	{} MB
+{} ГБ	{} GB
+Нет загруженных треков	No downloaded tracks yet
+Нажмите «Скачать для оффлайна» в меню любого трека, альбома или плейлиста.	Choose “Download for offline” from any track, album, or playlist menu.
+Воспроизвести все	Play all
+Загрузить песни…	Upload songs…
+Загружаем…	Uploading…
+Выберите аудиофайлы для загрузки	Choose audio files to upload
+Подготовка и загрузка файлов в медиатеку iCloud…	Preparing and uploading files to iCloud Music Library…
+Файлы загружены в медиатеку iCloud.	Files uploaded to iCloud Music Library.
+Файлы подготовлены и добавлены в локальный индекс медиатеки.	Files prepared and added to the local library index.
+Формат файла не поддерживается. Поддерживаются MP3, AAC/M4A, FLAC, ALAC, WAV, OGG и Opus.	Unsupported audio format. Supported formats: MP3, AAC/M4A, FLAC, ALAC, WAV, OGG, and Opus.
+Файл превышает ограничение Apple Music (200 МБ).	File exceeds the Apple Music limit (200 MB).
+Длительность трека превышает ограничение Apple Music (2 часа).	Track duration exceeds the Apple Music limit (2 hours).
+Для конвертации FLAC/ALAC/WAV/OGG/Opus в AAC требуется установленный ffmpeg.	Converting FLAC/ALAC/WAV/OGG/Opus to AAC requires ffmpeg to be installed.
+Не удалось сконвертировать аудиофайл в AAC.	Could not transcode audio file to AAC.
+Не удалось прочитать выбранный аудиофайл.	Could not read the selected audio file.
+Сведения о песне…	Edit song info…
+Сведения о песне	Song info
+Сохраняем сведения о песне…	Saving song info…
+Сведения о песне сохранены в Apple Music.	Song info saved to Apple Music.
+Сведения о песне сохранены.	Song info saved.
+Выберите обложку песни	Choose song artwork
+Выбрать обложку…	Choose artwork…
+Новая обложка выбрана	New artwork selected
+Исполнитель альбома	Album artist
+Композитор	Composer
+Комментарий	Comment
+Номер трека	Track number
+Из	Of
+Диск	Disc
+Из дисков	Discs
+Сборник разных исполнителей	Part of a compilation

@@ -122,6 +122,17 @@ pub(super) fn CollectionHeader(item: Collection, tracks: Vec<Track>) -> Element 
                         if !editable && favorite_target.key().is_some() {
                             super::super::controls::FavoriteButton { class: "collection-favorite", target: favorite_target.clone() }
                         }
+                        if (album || playlist) && playable {
+                            IconButton {
+                                class: "collection-download",
+                                icon: "download",
+                                label: t("Скачать для оффлайна"),
+                                action: {
+                                    let dl_tracks = tracks.clone();
+                                    move |_| ui.update(|p| p.download_tracks(dl_tracks.clone()))
+                                },
+                            }
+                        }
                         if let Some(url) = share {
                             IconButton { icon: "share", label: t("Поделиться: скопировать ссылку"),
                                 action: move |_| copy_music_link(ui, url.clone()) }

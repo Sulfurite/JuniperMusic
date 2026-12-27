@@ -100,6 +100,8 @@ pub(super) fn Content() -> Element {
                 super::plugins::ui::Page { plugin }
             } else if view == View::Queue {
                 Queue {}
+            } else if view == View::Downloads {
+                DownloadsView {}
             } else if view == View::Stats {
                 Stats {}
             } else if view == View::ForYou && matches!(player.connection, Connection::SignedOut { embedded_auth: true }) {
@@ -131,10 +133,33 @@ pub(super) fn Content() -> Element {
                 } else if let Some(tab) = active_tab {
                     div { class: "library-heading",
                         h1 { "{tab.label()}" }
-                        div { class: "tabs", "aria-label": t("Разделы медиатеки"),
-                            for candidate in LibraryTab::SECTIONS {
-                                button { key: "{candidate.label()}", "aria-pressed": (tab == candidate).to_string(),
-                                    onclick: move |_| ui.update(|p| p.select_library_tab(candidate)), "{candidate.label()}"
+                        div { class: "library-heading-controls",
+                            div { class: "tabs", "aria-label": t("Разделы медиатеки"),
+                                for candidate in LibraryTab::SECTIONS {
+                                    button { key: "{candidate.label()}", "aria-pressed": (tab == candidate).to_string(),
+                                        onclick: move |_| ui.update(|p| p.select_library_tab(candidate)), "{candidate.label()}"
+                                    }
+                                }
+                            }
+                            if tab == LibraryTab::Songs && player.has_catalog() {
+                                button {
+                                    class: "button upload-songs-btn",
+                                    disabled: player.cloud_uploading,
+                                    onclick: move |_| {
+                                        let title = t("Выберите аудиофайлы для загрузки").to_owned();
+                                        spawn(async move {
+                                            let paths = tokio::task::spawn_blocking(move || {
+                                                crate::file_dialog::pick_audio_files(&title)
+                                            })
+                                            .await
+                                            .unwrap_or_default();
+                                            if !paths.is_empty() {
+                                                ui.update(|p| p.upload_local_files(paths));
+                                            }
+                                        });
+                                    },
+                                    Glyph { name: "upload" }
+                                    span { {if player.cloud_uploading { t("Загружаем…") } else { t("Загрузить песни…") }} }
                                 }
                             }
                         }
@@ -453,6 +478,61 @@ fn FavoritesBody(page: VisiblePage) -> Element {
                     Tracks { tracks: group.tracks }
                 }
             }
+        }
+    }
+}
+
+#[component]
+fn DownloadsView() -> Element {
+    let ui = use_context::<Ui>();
+    let _ = ui.structure.read();
+    let player = ui.player.peek();
+    let tracks = player.offline.tracks();
+    let count = tracks.len() as u64;
+    let total = crate::offline::format_bytes(player.offline.total_bytes());
+    let summary = format!("{} · {total}", tn(count, "{n} трек|{n} трека|{n} треков"));
+    let playable = player.playable() && !tracks.is_empty();
+    let play_tracks = tracks.clone();
+    let shuffle_tracks = tracks.clone();
+    rsx! {
+        div { class: "downloads-header",
+            div { class: "downloads-summary",
+                h1 { {t("Загруженные")} }
+                if !tracks.is_empty() {
+                    p { class: "subtle", "{summary}" }
+                }
+            }
+            if !tracks.is_empty() {
+                div { class: "downloads-actions",
+                    button {
+                        class: "button primary",
+                        disabled: !playable,
+                        onclick: move |_| ui.update(|p| p.play_collection(play_tracks.clone(), false)),
+                        Glyph { name: "play" }
+                        span { {t("Воспроизвести все")} }
+                    }
+                    button {
+                        class: "button",
+                        disabled: !playable,
+                        onclick: move |_| ui.update(|p| p.play_collection(shuffle_tracks.clone(), true)),
+                        Glyph { name: "shuffle" }
+                        span { {t("Перемешать")} }
+                    }
+                    button {
+                        class: "button downloads-clear-btn",
+                        onclick: move |_| ui.update(Player::clear_offline_cache),
+                        {t("Очистить кэш")}
+                    }
+                }
+            }
+        }
+        if tracks.is_empty() {
+            div { class: "empty", role: "status",
+                p { {t("Нет загруженных треков")} }
+                p { class: "subtle", {t("Нажмите «Скачать для оффлайна» в меню любого трека, альбома или плейлиста.")} }
+            }
+        } else {
+            Tracks { tracks, playlist: true }
         }
     }
 }

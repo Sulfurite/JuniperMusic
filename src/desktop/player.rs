@@ -59,6 +59,7 @@ pub(super) enum View {
     Browse,
     ForYou,
     Library,
+    Downloads,
     Favorites,
     Queue,
     Recent,
@@ -79,6 +80,7 @@ impl View {
             Self::Browse => t("Обзор"),
             Self::ForYou | Self::HomeSection(_) => t("Главная"),
             Self::Library => t("Медиатека"),
+            Self::Downloads => t("Загруженные"),
             Self::Favorites => t("Избранное"),
             Self::Queue => t("Очередь"),
             Self::Recent => t("Недавно слушали"),
@@ -120,6 +122,7 @@ pub(super) enum CollectionAction {
     Next,
     Append,
     Playlist,
+    Download,
 }
 
 pub(super) fn supports_collection_play(item: &Collection) -> bool {
@@ -145,6 +148,8 @@ pub(super) enum TrackAction {
     Favorite,
     SuggestLess,
     Pin,
+    Download,
+    EditInfo,
     Library,
     Artist,
     Album,
@@ -318,6 +323,13 @@ pub(super) struct Player {
     pub(super) exclusive_mode_supported: Option<bool>,
     pub(super) equalizer_supported: Option<bool>,
     pub(super) audio_devices: Vec<crate::signal_path::AudioDevice>,
+    pub(super) offline_cache_supported: Option<bool>,
+    pub(super) offline: crate::offline::OfflineIndex,
+    pub(super) offline_pending: HashSet<String>,
+    offline_queue: VecDeque<Track>,
+    pub(super) song_info_overrides: crate::catalog::SongInfoOverrides,
+    pub(super) song_info_draft: Option<super::song_info::SongInfoDraft>,
+    pub(super) cloud_uploading: bool,
     last_fallback_notice: Option<(u64, bool, String)>,
     pub(super) playlists: super::playlists::Playlists,
     pub(super) sidebar_playlists: Vec<Collection>,
@@ -386,7 +398,8 @@ const RESTART_AFTER_MS: u64 = 3_000;
 impl Player {
     pub(super) fn from_settings(settings: Settings, file: PathBuf, engine: Option<Engine>) -> Self {
         crate::i18n::apply(settings.language);
-        let connection = if engine.is_some() {
+        let has_engine = engine.is_some();
+        let connection = if has_engine {
             Connection::Connecting(t("Проверяем Native Core…"))
         } else {
             Connection::Fault(crate::core::CoreError::Pipe)
@@ -433,6 +446,23 @@ impl Player {
             exclusive_mode_supported: None,
             equalizer_supported: None,
             audio_devices: vec![crate::signal_path::AudioDevice::system_default()],
+            offline_cache_supported: None,
+            offline: if has_engine {
+                crate::offline::OfflineIndex::load(&crate::offline::OfflineIndex::default_path())
+            } else {
+                crate::offline::OfflineIndex::default()
+            },
+            offline_pending: HashSet::new(),
+            offline_queue: VecDeque::new(),
+            song_info_overrides: if has_engine {
+                crate::catalog::SongInfoOverrides::load(
+                    &crate::catalog::SongInfoOverrides::default_path(),
+                )
+            } else {
+                crate::catalog::SongInfoOverrides::default()
+            },
+            song_info_draft: None,
+            cloud_uploading: false,
             last_fallback_notice: None,
             playlists: Default::default(),
             sidebar_playlists: Vec::new(),
@@ -652,6 +682,11 @@ impl Player {
                 }
             }
             Event::Page(id, mut result) if id == self.request => {
+                if let Ok(page) = &mut result
+                    && !self.song_info_overrides.tracks.is_empty()
+                {
+                    self.song_info_overrides.apply_page(Arc::make_mut(page));
+                }
                 if matches!(self.page_query, Some(ViewQuery::LibraryPlaylists)) && let Ok(page) = &mut result {
                     self.playlists.library(page);
                     self.sidebar_playlists = page
@@ -721,6 +756,96 @@ impl Player {
                 } else {
                     devices
                 };
+            }
+            Event::OfflineCapability(supported) => {
+                self.offline_cache_supported = Some(supported);
+                if supported {
+                    self.send(Command::OfflineStats);
+                }
+            }
+            Event::OfflineStats { ids } => {
+                if self.engine.is_some() && self.offline.retain_present(&ids) {
+                    self.save_offline_index();
+                }
+            }
+            Event::OfflineDownloadFinished(track, quality, result) => {
+                self.offline_pending.remove(&track.id);
+                match result {
+                    Ok(bytes) => {
+                        let now = time::OffsetDateTime::now_utc().unix_timestamp();
+                        self.offline.upsert(crate::offline::OfflineTrackRecord {
+                            track,
+                            quality,
+                            bytes,
+                            downloaded_at: now,
+                        });
+                        let evicted = self
+                            .offline
+                            .enforce_limit_mb(self.settings.offline_cache_limit_mb);
+                        for id in evicted {
+                            self.send(Command::DeleteOfflineTrack(id));
+                        }
+                        self.save_offline_index();
+                        if self.offline_queue.is_empty() && self.offline_pending.is_empty() {
+                            self.notice(t("Трек сохранён для оффлайн-прослушивания."));
+                        }
+                    }
+                    Err(msg) => {
+                        self.offline_queue.clear();
+                        self.notice(msg);
+                    }
+                }
+                self.pump_offline_queue();
+            }
+            Event::SongInfoSaved(result) => {
+                match result {
+                    Ok((edit, remote_synced)) => {
+                        self.song_info_draft = None;
+                        self.apply_song_info_edit(&edit);
+                        self.song_info_overrides
+                            .tracks
+                            .insert(edit.track_id.clone(), edit);
+                        self.notice(if remote_synced {
+                            t("Сведения о песне сохранены в Apple Music.")
+                        } else {
+                            t("Сведения о песне сохранены.")
+                        });
+                    }
+                    Err(err) => {
+                        if let Some(draft) = self.song_info_draft.as_mut() {
+                            draft.saving = false;
+                            draft.error = Some(err.message());
+                        }
+                    }
+                }
+            }
+            Event::CloudUploadFinished(result) => {
+                self.cloud_uploading = false;
+                match result {
+                    Ok(summary) => {
+                        crate::journal::info(
+                            "cloud",
+                            format!(
+                                "local upload finished: {} track(s), {} transcoded, remote_synced={}, ids={}",
+                                summary.succeeded,
+                                summary.transcoded,
+                                summary.remote_synced,
+                                summary.tracks.len()
+                            ),
+                        );
+                        if summary.remote_synced {
+                            self.notice(t("Файлы загружены в медиатеку iCloud."));
+                        } else {
+                            self.notice(t("Файлы подготовлены и добавлены в локальный индекс медиатеки."));
+                        }
+                        self.pages
+                            .retain(|(q, _)| !matches!(q, ViewQuery::LibrarySongs));
+                        if self.view == View::Library && self.library_tab == LibraryTab::Songs {
+                            self.refresh();
+                        }
+                    }
+                    Err(err) => self.notice(err.message()),
+                }
             }
             Event::Playlists(id, result) => {
                 if let Ok(items) = &result
@@ -1557,6 +1682,7 @@ impl Player {
         }
         match action {
             CollectionAction::Playlist => self.choose_playlist(tracks),
+            CollectionAction::Download => self.download_tracks(tracks),
             CollectionAction::Play => self.play_collection(tracks, false),
             CollectionAction::Shuffle => self.play_collection(tracks, true),
             CollectionAction::Next | CollectionAction::Append => {
@@ -1833,6 +1959,14 @@ impl Player {
             TrackAction::Favorite => self.toggle_favorite(FavoriteTarget::Song(track.clone())),
             TrackAction::SuggestLess => self.toggle_suggest_less(FavoriteTarget::Song(track.clone())),
             TrackAction::Pin => self.toggle_pin_track(track),
+            TrackAction::Download => {
+                if self.is_downloaded(&track.id) {
+                    self.delete_offline_track(&track.id);
+                } else {
+                    self.download_track(track.clone());
+                }
+            }
+            TrackAction::EditInfo => self.open_song_info(track),
             TrackAction::Library => self.toggle_library(FavoriteTarget::Song(track.clone())),
             TrackAction::Artist => self.open_artist_for(track),
             TrackAction::Album => self.open_track_collection(track, "album-of-song", &track.album),
@@ -2089,6 +2223,179 @@ impl Player {
         }
         self.artwork_uploading = Some(playlist_id.clone());
         self.send(Command::UploadPlaylistArtwork(playlist_id, bytes));
+    }
+
+    pub(super) fn is_downloaded(&self, track_id: &str) -> bool {
+        self.offline.contains(track_id)
+    }
+
+    pub(super) fn is_downloading(&self, track_id: &str) -> bool {
+        self.offline_pending.contains(track_id)
+            || self.offline_queue.iter().any(|t| t.id == track_id)
+    }
+
+    fn save_offline_index(&self) {
+        if self.engine.is_none() {
+            return;
+        }
+        let snapshot = self.offline.clone();
+        let path = crate::offline::OfflineIndex::default_path();
+        tokio::spawn(async move {
+            let _ = tokio::task::spawn_blocking(move || snapshot.save(&path)).await;
+        });
+    }
+
+    pub(super) fn download_track(&mut self, track: Track) {
+        if !track.playable() || self.is_downloaded(&track.id) || self.is_downloading(&track.id) {
+            return;
+        }
+        if self.offline_cache_supported == Some(false) {
+            self.notice(t("Для оффлайн-кэша обновите Native Core из полного архива Juniper Music."));
+            return;
+        }
+        self.offline_queue.push_back(track);
+        self.pump_offline_queue();
+    }
+
+    pub(super) fn download_tracks(&mut self, tracks: Vec<Track>) {
+        if self.offline_cache_supported == Some(false) {
+            self.notice(t("Для оффлайн-кэша обновите Native Core из полного архива Juniper Music."));
+            return;
+        }
+        let mut added = 0usize;
+        for track in tracks {
+            if track.playable() && !self.is_downloaded(&track.id) && !self.is_downloading(&track.id) {
+                self.offline_queue.push_back(track);
+                added += 1;
+            }
+        }
+        if added > 0 {
+            self.notice(t("Загрузка треков в оффлайн-кэш начата…"));
+            self.pump_offline_queue();
+        } else {
+            self.notice(t("Все треки уже загружены для оффлайна."));
+        }
+    }
+
+    fn pump_offline_queue(&mut self) {
+        if !self.offline_pending.is_empty() {
+            return;
+        }
+        let Some(track) = self.offline_queue.pop_front() else {
+            return;
+        };
+        let max_bytes = self
+            .settings
+            .offline_cache_limit_mb
+            .saturating_mul(1024 * 1024);
+        self.offline_pending.insert(track.id.clone());
+        self.send(Command::DownloadTrack(track, self.settings.quality, max_bytes));
+    }
+
+    pub(super) fn delete_offline_track(&mut self, track_id: &str) {
+        let id = track_id.to_owned();
+        if self.offline.remove(&id) {
+            self.save_offline_index();
+            self.send(Command::DeleteOfflineTrack(id));
+            self.notice(t("Трек удалён из оффлайн-кэша."));
+        }
+    }
+
+    pub(super) fn clear_offline_cache(&mut self) {
+        self.offline_queue.clear();
+        self.offline_pending.clear();
+        self.offline.clear();
+        self.save_offline_index();
+        self.send(Command::ClearOfflineCache);
+        self.notice(t("Оффлайн-кэш очищен."));
+    }
+
+    pub(super) fn set_offline_cache_limit(&mut self, limit_mb: u64) {
+        self.settings.offline_cache_limit_mb = limit_mb;
+        let evicted = self.offline.enforce_limit_mb(limit_mb);
+        if !evicted.is_empty() {
+            for id in evicted {
+                self.send(Command::DeleteOfflineTrack(id));
+            }
+            self.save_offline_index();
+        }
+        self.changed();
+    }
+
+    pub(super) fn open_song_info(&mut self, track: &Track) {
+        if track.id.is_empty() {
+            return;
+        }
+        let base = self
+            .song_info_overrides
+            .tracks
+            .get(&track.id)
+            .cloned()
+            .unwrap_or_else(|| crate::catalog::SongInfoEdit::from_track(track));
+        self.song_info_draft = Some(super::song_info::SongInfoDraft::from_edit(base));
+    }
+
+    pub(super) fn submit_song_info(&mut self) {
+        let Some(draft) = self.song_info_draft.as_mut().filter(|d| d.valid()) else {
+            return;
+        };
+        let edit = draft.finalized();
+        let art = draft.pending_artwork.take();
+        draft.saving = true;
+        draft.error = None;
+        if self.engine.is_some() {
+            self.send(Command::EditSongInfo(Box::new(edit), art));
+        } else {
+            // Headless / offline test path: apply immediately without engine.
+            self.song_info_draft = None;
+            self.apply_song_info_edit(&edit);
+            self.song_info_overrides
+                .tracks
+                .insert(edit.track_id.clone(), edit);
+            self.notice(t("Сведения о песне сохранены."));
+        }
+    }
+
+    fn apply_song_info_edit(&mut self, edit: &crate::catalog::SongInfoEdit) {
+        if let Some(current) = self.settings.queue.current.as_mut()
+            && current.id == edit.track_id
+        {
+            edit.apply_to_track(current);
+            self.changed();
+        }
+        for track in &mut self.settings.queue.upcoming {
+            if track.id == edit.track_id {
+                edit.apply_to_track(track);
+            }
+        }
+        for entry in &mut self.offline.entries {
+            if entry.track.id == edit.track_id {
+                edit.apply_to_track(&mut entry.track);
+            }
+        }
+        if let Some(Ok(page)) = self.page.as_mut() {
+            let page_mut = Arc::make_mut(page);
+            for group in &mut page_mut.groups {
+                for track in &mut group.tracks {
+                    if track.id == edit.track_id {
+                        edit.apply_to_track(track);
+                    }
+                }
+            }
+        }
+    }
+
+    pub(super) fn upload_local_files(&mut self, paths: Vec<PathBuf>) {
+        if paths.is_empty() || self.cloud_uploading {
+            return;
+        }
+        if !self.has_catalog() {
+            self.notice(t("Подключите аккаунт Apple Music в настройках."));
+            return;
+        }
+        self.cloud_uploading = true;
+        self.notice(t("Подготовка и загрузка файлов в медиатеку iCloud…"));
+        self.send(Command::UploadLocalFiles(paths));
     }
 
     pub(super) fn toggle_suggest_less(&mut self, target: FavoriteTarget) {

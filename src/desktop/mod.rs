@@ -22,6 +22,7 @@ mod radio;
 mod search;
 mod shell;
 mod signal_path_ui;
+mod song_info;
 mod system_media;
 mod starfield;
 mod tray;
@@ -527,6 +528,7 @@ fn App() -> Element {
             marketplace::Detail {}
             if player.login.visible { preferences::SignIn {} }
             if player.playlists.open() && player.confirmation.is_none() { playlists::Dialog {} }
+            if player.song_info_draft.is_some() { song_info::SongInfoDialog {} }
             controls::Overlay {}
         }
         }
@@ -633,6 +635,7 @@ fn Sidebar() -> Element {
                         SidebarPlaylists {}
                     }
                     NavButton { view: View::Favorites, icon: "star", selected: player.view == View::Favorites }
+                    NavButton { view: View::Downloads, icon: "download", selected: player.view == View::Downloads }
                 }
                 if !collapsed && !player.settings.music_pins.is_empty() {
                     SidebarPins {}

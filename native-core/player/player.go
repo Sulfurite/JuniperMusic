@@ -529,12 +529,119 @@ func (p *Player) uploadedSong(ctx context.Context, resolver Resolver, id string,
 	return file, where.DurationMs, nil
 }
 
+func (p *Player) offlineStore() *stream.OfflineStore {
+	return stream.NewOfflineStore(p.config.Native.Profile)
+}
+
+// DownloadTrack decrypts and caches a track locally in AES-256-GCM encrypted form.
+func (p *Player) DownloadTrack(ctx context.Context, id, quality string, maxBytes int64) (stream.OfflineEntry, error) {
+	if !catalogID.MatchString(id) && !catalog.IsLibraryID(id) {
+		return stream.OfflineEntry{}, errors.New("invalid")
+	}
+	if quality == "" {
+		quality = "lossless"
+	}
+	if !SupportsQuality(quality) {
+		return stream.OfflineEntry{}, errors.New("unsupported")
+	}
+	store := p.offlineStore()
+	if store == nil {
+		return stream.OfflineEntry{}, errors.New("unavailable")
+	}
+	var keys Keys
+	var err error
+	resolver := p.config.Resolver
+	if resolver == nil {
+		keys, err = p.openKeys(ctx)
+		if err != nil {
+			return stream.OfflineEntry{}, err
+		}
+		tokens, err := catalog.LoadTokens(p.config.Native.Profile)
+		if err != nil {
+			return stream.OfflineEntry{}, err
+		}
+		resolver = catalog.New(tokens)
+	}
+	var input decoding
+	var duration int64
+	if catalog.IsLibraryID(id) {
+		ready, dur, err := p.uploadedSong(ctx, resolver, id, 0)
+		if err != nil {
+			return stream.OfflineEntry{}, err
+		}
+		input, duration = ready, dur
+	} else {
+		plan, err := p.resolve(ctx, resolver, id, quality)
+		if err != nil {
+			return stream.OfflineEntry{}, err
+		}
+		duration = plan.DurationMs
+		ready, err := stream.Prepare(ctx, plan, 0, 0)
+		if err != nil {
+			return stream.OfflineEntry{}, err
+		}
+		input = ready
+		if keys == nil {
+			keys, err = p.openKeys(ctx)
+			if err != nil {
+				return stream.OfflineEntry{}, err
+			}
+		}
+	}
+	entry, err := store.Save(ctx, id, quality, duration, func(onFmt func(codec.Format) error, onPCM func([]byte) error) error {
+		return input.Decode(ctx, keys, onFmt, onPCM)
+	})
+	if err != nil {
+		return stream.OfflineEntry{}, err
+	}
+	if maxBytes > 0 {
+		store.EnforceLimit(maxBytes)
+	}
+	return entry, nil
+}
+
+func (p *Player) DeleteOfflineTrack(id string) error {
+	store := p.offlineStore()
+	if store == nil {
+		return nil
+	}
+	return store.Delete(id)
+}
+
+func (p *Player) ClearOfflineCache() error {
+	store := p.offlineStore()
+	if store == nil {
+		return nil
+	}
+	return store.Clear()
+}
+
+func (p *Player) OfflineStats() stream.OfflineStats {
+	store := p.offlineStore()
+	if store == nil {
+		return stream.OfflineStats{Entries: []stream.OfflineEntry{}}
+	}
+	return store.Stats()
+}
+
 func (p *Player) run(j *job, resolver Resolver, id, quality string, ahead *preparedTrack) {
 	defer close(j.done)
 	var keys Keys
 	var err error
+	var input decoding
+	var duration int64
+	offline := false
+	// Play directly from the encrypted offline cache when available (works with no network).
+	if store := p.offlineStore(); store != nil && store.Has(id) {
+		if cached, dur, openErr := store.Open(id, float64(j.offset)/1000); openErr == nil {
+			input, duration, offline = cached, dur, true
+			if ahead != nil {
+				ahead.cancel()
+			}
+		}
+	}
 	// Resuming the native SDK refreshes cached API tokens before catalog access.
-	if p.config.Resolver == nil {
+	if !offline && p.config.Resolver == nil {
 		keys, err = p.openKeys(j.ctx)
 		if err == nil {
 			var tokens catalog.Tokens
@@ -544,10 +651,8 @@ func (p *Player) run(j *job, resolver Resolver, id, quality string, ahead *prepa
 			}
 		}
 	}
-	var input decoding
 	uploaded := catalog.IsLibraryID(id)
-	var duration int64
-	if err == nil && ahead != nil && ahead.account == accountOf(resolver) {
+	if !offline && err == nil && ahead != nil && ahead.account == accountOf(resolver) {
 		// A preparation still under way is the same work a fresh start would do again;
 		// it ends within its own timeout, so wait for it rather than download twice.
 		select {
@@ -560,16 +665,16 @@ func (p *Player) run(j *job, resolver Resolver, id, quality string, ahead *prepa
 		case <-j.ctx.Done():
 		}
 	}
-	if ahead != nil {
+	if !offline && ahead != nil {
 		ahead.cancel()
 	}
-	if err == nil && uploaded && j.ctx.Err() == nil {
+	if !offline && err == nil && uploaded && j.ctx.Err() == nil {
 		var ready *stream.Upload
 		if ready, duration, err = p.uploadedSong(j.ctx, resolver, id, float64(j.offset)/1000); err == nil {
 			input = ready
 		}
 	}
-	if err == nil && input == nil && j.ctx.Err() == nil {
+	if !offline && err == nil && input == nil && j.ctx.Err() == nil {
 		var plan catalog.Plan
 		plan, err = p.resolve(j.ctx, resolver, id, quality)
 		if err == nil {
@@ -583,7 +688,7 @@ func (p *Player) run(j *job, resolver Resolver, id, quality string, ahead *prepa
 			}
 		}
 	}
-	if err == nil && !uploaded && keys == nil && j.ctx.Err() == nil {
+	if !offline && err == nil && !uploaded && keys == nil && j.ctx.Err() == nil {
 		keys, err = p.openKeys(j.ctx)
 	}
 	var format codec.Format
@@ -595,7 +700,7 @@ func (p *Player) run(j *job, resolver Resolver, id, quality string, ahead *prepa
 		var callbackErr error
 		var pipeline *audioPipeline
 		err = input.Decode(j.ctx, keys, func(f codec.Format) error {
-			if !uploaded && (quality == "aac") != (f.Codec == "aac") {
+			if !offline && !uploaded && (quality == "aac") != (f.Codec == "aac") {
 				callbackErr = errors.New("selected quality does not match the audio codec")
 				return callbackErr
 			}
