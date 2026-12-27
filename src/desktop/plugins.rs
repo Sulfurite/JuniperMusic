@@ -320,11 +320,17 @@ impl Snapshot {
     pub fn of(player: &Player) -> Self {
         let station = player.radio.as_ref().map(crate::radio::Station::as_track);
         let track = station.as_ref().or(player.settings.queue.current.as_ref());
+        let main_artist = player
+            .radio
+            .is_none()
+            .then(|| track.and_then(|track| player.plugins.main_artist.cached(track)))
+            .flatten()
+            .map(str::to_owned);
         let position = player.position();
         let (lyrics_line, lyrics_next) = current_lyrics(player, position);
         Self {
             track: track.map(|track| {
-                json!({
+                let mut value = json!({
                     "id": track.id,
                     "title": track.title,
                     "artist": track.artist,
@@ -334,7 +340,11 @@ impl Snapshot {
                     "release_date": track.release_date,
                     "genre": track.genre,
                     "explicit": track.explicit,
-                })
+                });
+                if let Some(name) = &main_artist {
+                    value["main_artist"] = json!(name);
+                }
+                value
             }),
             track_id: track.map_or_else(String::new, |track| format!("{}:{}", track.store, track.id)),
             state: state_key(player.state.status),
@@ -718,6 +728,8 @@ pub(super) struct Host {
     waker: Option<Waker>,
     /// The services as [`features::reconcile`] last left them in the settings.
     features: Option<features::Features>,
+    /// Cached primary artists fetched from Apple Music for `now-playing` snapshots.
+    main_artist: super::main_artist::Cache,
 }
 
 impl Default for Host {
@@ -733,6 +745,7 @@ impl Default for Host {
             notice: None,
             waker: None,
             features: None,
+            main_artist: super::main_artist::Cache::default(),
         }
     }
 }
@@ -828,6 +841,11 @@ impl Host {
         self.waker = Some(waker);
     }
 
+    /// Stores the Apple Music primary artist for `id` (`Event::MainArtist`).
+    pub fn receive_main_artist(&mut self, id: String, name: Option<String>) {
+        self.main_artist.receive(id, name);
+    }
+
     /// Events sent to packages and not answered yet.
     #[cfg(test)]
     pub fn in_flight(&self) -> usize {
@@ -846,6 +864,31 @@ impl Host {
             && !host.packages.iter().any(|plugin| plugin.runs_logic() && states.get(&plugin.manifest.id).is_some_and(|state| state.enabled));
         if idle {
             return Outcome { structural: reconciled, playback: false };
+        }
+        // Ask Apple Music for the song's primary artist before `now-playing` plugins hear of it.
+        let needs_now_playing = host.packages.iter().any(|plugin| {
+            plugin.runs_logic()
+                && plugin.allows(Permission::NowPlaying)
+                && states.get(&plugin.manifest.id).is_some_and(|state| state.enabled)
+        });
+        if needs_now_playing
+            && player.radio.is_none()
+            && let Some(track) = player.settings.queue.current.clone()
+        {
+            let can_fetch = player.has_catalog() && player.engine.is_some();
+            let engine = player.engine.as_ref();
+            if player
+                .plugins
+                .main_artist
+                .lookup(&track, can_fetch, |command| {
+                    if let Some(engine) = engine {
+                        engine.send(command);
+                    }
+                })
+                .is_none()
+            {
+                return Outcome { structural: reconciled, playback: false };
+            }
         }
         let snapshot = Snapshot::of(player);
         let host = &mut player.plugins;
@@ -883,9 +926,14 @@ impl Host {
         }
 
         if let Some(previous) = previous.filter(|previous| *previous != snapshot) {
+            fn main_artist(snapshot: &Snapshot) -> Option<&str> {
+                snapshot.track.as_ref().and_then(|track| track.get("main_artist")).and_then(Value::as_str)
+            }
+            let track_changed =
+                previous.track_id != snapshot.track_id || main_artist(&previous) != main_artist(&snapshot);
             for plugin in &enabled {
                 if plugin.allows(Permission::NowPlaying) {
-                    if previous.track_id != snapshot.track_id {
+                    if track_changed {
                         events.push((plugin, json!({"type": "track", "track": snapshot.track})));
                     }
                     let seeked = snapshot.position.abs_diff(previous.position) > 3_000 && snapshot.state == "playing";

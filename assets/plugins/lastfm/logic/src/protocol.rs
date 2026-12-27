@@ -84,64 +84,13 @@ pub fn auth_url(api_key: &str, token: &str) -> String {
     format!("{AUTH_PAGE}?api_key={}&token={}", encode(api_key), encode(token))
 }
 
-/// Artist names containing a separator that represent a single act and must not be split.
-const WHOLE_NAMES: &[&str] = &[
-    "Tyler, The Creator",
-    "Earth, Wind & Fire",
-    "Crosby, Stills, Nash & Young",
-    "Crosby, Stills & Nash",
-    "Emerson, Lake & Palmer",
-    "Blood, Sweat & Tears",
-    "Peter, Paul and Mary",
-    "Simon & Garfunkel",
-    "Hall & Oates",
-    "Daryl Hall & John Oates",
-    "Mumford & Sons",
-    "Florence & the Machine",
-    "Nick Cave & The Bad Seeds",
-    "Bob Marley & The Wailers",
-    "Tom Petty & the Heartbreakers",
-    "Kool & The Gang",
-    "Above & Beyond",
-    "Chase & Status",
-    "Belle & Sebastian",
-    "Sly & the Family Stone",
-    "King Gizzard & the Lizard Wizard",
-    "The Mamas & the Papas",
-    "Ike & Tina Turner",
-    "Brooks & Dunn",
-    "Hootie & the Blowfish",
-    "Gladys Knight & the Pips",
-    "Huey Lewis & The News",
-    "Bruce Springsteen & The E Street Band",
-    "Smokey Robinson & The Miracles",
-    "Martha & The Vandellas",
-    "Derek & The Dominos",
-    "Joan Jett & The Blackhearts",
-    "Siouxsie & The Banshees",
-    "Echo & The Bunnymen",
-    "Katrina & The Waves",
-    "KC & The Sunshine Band",
-    "Tegan & Sara",
-    "Angus & Julia Stone",
-];
+/// Marks of a guest. «,» and «&» are left alone: they are part of many names.
+const GUESTS: &[&str] = &[" feat. ", " feat ", " ft. ", " featuring ", " (feat. ", " (ft. ", " (featuring "];
 
-/// Separators joining multiple artists in a credit. "/", " x " and " and " are kept intact (e.g. AC/DC).
-const SEPARATORS: &[&str] = &[", ", " & ", " feat. ", " feat ", " ft. ", " featuring ", " (feat. ", " (ft. "];
-
-/// Returns the primary artist from a multi-artist credit such as "A, B & C" or "A feat. B".
+/// The credit without its guests, for a song whose artists Juniper does not know.
 pub fn first_artist(credit: &str) -> &str {
     let lower = credit.to_ascii_lowercase();
-    let whole = WHOLE_NAMES
-        .iter()
-        .map(|name| name.to_ascii_lowercase())
-        .find(|name| {
-            lower.strip_prefix(name.as_str()).is_some_and(|rest| rest.is_empty() || SEPARATORS.iter().any(|separator| rest.starts_with(separator)))
-        });
-    if let Some(name) = whole {
-        return &credit[..name.len()];
-    }
-    let end = SEPARATORS.iter().filter_map(|separator| lower.find(separator)).min().unwrap_or(credit.len());
+    let end = GUESTS.iter().filter_map(|mark| lower.find(mark)).min().unwrap_or(credit.len());
     credit[..end].trim()
 }
 
@@ -170,8 +119,15 @@ pub struct Track {
 impl Track {
     pub fn from_event(track: &json::Value, normalize: Normalize) -> Option<Self> {
         let title = track.get("title").as_str()?.trim();
-        let raw_artist = track.get("artist").as_str()?.trim();
-        let artist = if normalize.first_artist { first_artist(raw_artist) } else { raw_artist };
+        let raw_artist = track.get("artist").as_str().map(str::trim).unwrap_or_default();
+        let artist = if normalize.first_artist {
+            match track.get("main_artist").as_str().map(str::trim) {
+                Some(name) if !name.is_empty() => name,
+                _ => first_artist(raw_artist),
+            }
+        } else {
+            raw_artist
+        };
         if title.is_empty() || artist.is_empty() {
             return None;
         }
@@ -340,26 +296,36 @@ mod tests {
     #[test]
     fn only_the_first_artist_is_taken() {
         for (credit, first) in [
-            ("Daft Punk", "Daft Punk"),
-            ("Daft Punk, Pharrell Williams & Nile Rodgers", "Daft Punk"),
-            ("The Weeknd & Daft Punk", "The Weeknd"),
-            ("Drake Feat. Rihanna", "Drake"),
-            ("Кино и другие (feat. X)", "Кино и другие"),
-            ("AC/DC", "AC/DC"),
-            ("Tyler, The Creator", "Tyler, The Creator"),
-            ("Tyler, The Creator & Kali Uchis", "Tyler, The Creator"),
+            ("Black Country, New Road", "Black Country, New Road"),
+            ("Quebonafide & Taco Hemingway", "Quebonafide & Taco Hemingway"),
             ("Simon & Garfunkel", "Simon & Garfunkel"),
-            ("King Gizzard & the Lizard Wizard", "King Gizzard & the Lizard Wizard"),
+            ("AC/DC", "AC/DC"),
+            ("Drake Feat. Rihanna", "Drake"),
+            ("Artist ft. Guest", "Artist"),
+            ("Artist (featuring Guest)", "Artist"),
+            ("Кино (feat. X)", "Кино"),
         ] {
             assert_eq!(first_artist(credit), first, "{credit}");
         }
-        let event = json::parse(r#"{"title":"T","artist":"A & B","album":"B - EP","duration":200000}"#).unwrap();
-        let raw = Track::from_event(&event, Normalize::default()).unwrap();
-        assert_eq!(raw.artist, "A & B");
+        let with_main = json::parse(r#"{"title":"T","artist":"A, B & C","main_artist":"A","album":"B - EP","duration":200000}"#).unwrap();
+        let raw = Track::from_event(&with_main, Normalize::default()).unwrap();
+        assert_eq!(raw.artist, "A, B & C");
         assert_eq!(raw.album, "B - EP");
-        let clean = Track::from_event(&event, Normalize { first_artist: true, strip_album_suffix: true }).unwrap();
+        let clean = Track::from_event(&with_main, Normalize { first_artist: true, strip_album_suffix: true }).unwrap();
         assert_eq!(clean.artist, "A");
         assert_eq!(clean.album, "B");
+
+        let comma_band = json::parse(r#"{"title":"T","artist":"Black Country, New Road","main_artist":"Black Country, New Road","duration":200000}"#).unwrap();
+        assert_eq!(
+            Track::from_event(&comma_band, Normalize { first_artist: true, strip_album_suffix: false }).unwrap().artist,
+            "Black Country, New Road"
+        );
+
+        let fallback = json::parse(r#"{"title":"T","artist":"Drake feat. Rihanna","main_artist":"  ","duration":200000}"#).unwrap();
+        assert_eq!(
+            Track::from_event(&fallback, Normalize { first_artist: true, strip_album_suffix: false }).unwrap().artist,
+            "Drake"
+        );
     }
 
     #[test]

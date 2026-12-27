@@ -302,10 +302,11 @@ mod scrobbler {
             "id": "1",
             "title": "Get Lucky",
             "artist": "Daft Punk, Pharrell Williams & Nile Rodgers",
+            "main_artist": "Daft Punk",
             "album": "Random Access Memories - Single",
             "duration": 240_000,
         });
-        // Defaults keep full artist credits and album suffixes untouched.
+        // Defaults keep full artist credits and album suffixes untouched even when main_artist is set.
         session.send(json!({"type": "start", "api": 1, "state": {
             "settings": {"api_key": "KEY", "api_secret": "SECRET", "scrobble": true, "now_playing": true},
             "track": collab,
@@ -314,7 +315,7 @@ mod scrobbler {
         assert_eq!(session.requests()[0]["artist"], "Daft Punk, Pharrell Williams & Nile Rodgers");
         assert_eq!(session.requests()[0]["album"], "Random Access Memories - Single");
 
-        // Turning both toggles on normalizes subsequent tracks.
+        // Turning both toggles on prefers main_artist from Apple Music and strips album suffixes.
         session.at(1_000).send(json!({"type": "settings", "settings": {
             "api_key": "KEY", "api_secret": "SECRET", "scrobble": true, "now_playing": true,
             "first_artist": true, "strip_album_suffix": true
@@ -323,11 +324,31 @@ mod scrobbler {
             "id": "2",
             "title": "Instant Crush",
             "artist": "Daft Punk & Julian Casablancas",
+            "main_artist": "Daft Punk",
             "album": "Discovery - EP",
             "duration": 200_000,
         }}));
         assert_eq!(session.requests()[1]["artist"], "Daft Punk");
         assert_eq!(session.requests()[1]["album"], "Discovery");
+
+        // Without main_artist, only guest markers ("feat.") are stripped; commas and "&" stay intact.
+        session.at(3_000).send(json!({"type": "track", "track": {
+            "id": "3",
+            "title": "Concorde",
+            "artist": "Black Country, New Road",
+            "album": "Ants From Up There",
+            "duration": 200_000,
+        }}));
+        assert_eq!(session.requests()[2]["artist"], "Black Country, New Road");
+
+        session.at(4_000).send(json!({"type": "track", "track": {
+            "id": "4",
+            "title": "Take Care",
+            "artist": "Drake feat. Rihanna",
+            "album": "Take Care",
+            "duration": 200_000,
+        }}));
+        assert_eq!(session.requests()[3]["artist"], "Drake");
     }
 
     #[test]

@@ -277,10 +277,31 @@ fn events_follow_the_app_and_the_permissions() {
     assert_eq!(events.lock().unwrap()[0]["track"]["title"], "Вторая песня");
     assert_eq!(events.lock().unwrap()[1]["playback"]["state"], "playing");
 
+    // If main_artist resolves after a track was already sent (e.g. startup before catalog connected),
+    // `now-playing` plugins receive an updated track event once it arrives.
+    player.plugins.receive_main_artist("2".into(), Some("Первый артист".into()));
+    settle(&mut player);
+    assert_eq!(types(&events)[2], "track");
+    assert_eq!(events.lock().unwrap()[2]["track"]["id"], "2");
+    assert_eq!(events.lock().unwrap()[2]["track"]["main_artist"], "Первый артист");
+
+    // A cached Apple Music main_artist is passed in the now-playing track snapshot.
+    player.plugins.receive_main_artist("42".into(), Some("Black Country, New Road".into()));
+    let mut collab = track("42", "Четвёртая песня");
+    collab.artist = "Black Country, New Road & Guest".into();
+    player.settings.queue.current = Some(collab);
+    settle(&mut player);
+    assert_eq!(types(&events)[3], "track");
+    assert_eq!(events.lock().unwrap()[3]["track"]["main_artist"], "Black Country, New Road");
+
+    // Themes and plugins without `now-playing` still never see `main_artist` or track data.
+    let theme = player.plugins.find(THEME).unwrap();
+    assert!(scope(theme, &Snapshot::of(&player), &Map::new()).get("track").is_none());
+
     player.settings.extensions.plugins.get_mut(EXTENSION).unwrap().settings.insert("announce".into(), json!(true));
     settle(&mut player);
-    assert_eq!(types(&events)[2], "settings");
-    assert_eq!(events.lock().unwrap()[2]["settings"]["announce"], true);
+    assert_eq!(types(&events)[4], "settings");
+    assert_eq!(events.lock().unwrap()[4]["settings"]["announce"], true);
 
     // Turning a package off stops it; turning it on starts it with a `start` event.
     player.settings.extensions.plugins.get_mut(EXTENSION).unwrap().enabled = false;

@@ -81,6 +81,17 @@ impl Catalog {
             .ok_or(ApiError::Region)
     }
 
+    /// The first of the song's artists, each of them a whole name.
+    pub async fn main_artist(&self, track: &Track) -> Option<String> {
+        if track.id.is_empty() || !track.id.bytes().all(|byte| byte.is_ascii_digit()) {
+            return None;
+        }
+        let store = if valid_store(&track.store) { &track.store } else { &self.store };
+        let artists: Envelope = self.get(&["catalog", store, "songs", &track.id, "artists"], &[]).await.ok()?;
+        let names = artists.data.iter().map(|artist| artist.attributes.name.trim()).filter(|name| !name.is_empty());
+        first_credited(&track.artist, names).map(str::to_owned)
+    }
+
     pub(super) async fn paged(
         &self,
         path: &[&str],
@@ -229,4 +240,45 @@ pub(crate) fn public_music_url(raw: &str) -> Option<String> {
         && url.password().is_none()
         && url.port().is_none())
     .then(|| url.to_string())
+}
+
+/// The artist the credit starts with; the first listed one when none does.
+fn first_credited<'a>(credit: &str, names: impl Iterator<Item = &'a str> + Clone) -> Option<&'a str> {
+    let credit = credit.trim().to_lowercase();
+    names
+        .clone()
+        .filter(|name| {
+            credit.strip_prefix(&name.to_lowercase()).is_some_and(|rest| {
+                rest.is_empty() || rest.chars().next().is_some_and(|ch| !ch.is_alphanumeric())
+            })
+        })
+        .max_by_key(|name| name.len())
+        .or_else(|| names.clone().next())
+}
+
+#[cfg(test)]
+mod first_credited_tests {
+    use super::first_credited;
+
+    #[test]
+    fn a_name_with_a_comma_stays_whole() {
+        let one = ["Black Country, New Road"];
+        assert_eq!(first_credited("Black Country, New Road", one.into_iter()), Some(one[0]));
+        let two = ["sanah", "Dawid Podsiadło"];
+        assert_eq!(first_credited("Dawid Podsiadło & sanah", two.into_iter()), Some("Dawid Podsiadło"));
+        let overlapping = ["Tyler", "Tyler, The Creator", "Kali Uchis"];
+        assert_eq!(
+            first_credited("Tyler, The Creator & Kali Uchis", overlapping.into_iter()),
+            Some("Tyler, The Creator")
+        );
+        let boundary = ["Ed", "Eddy"];
+        assert_eq!(first_credited("Eddy & Ed", boundary.into_iter()), Some("Eddy"));
+        let boundary_only_short = ["Other", "Ed"];
+        assert_eq!(first_credited("Eddy & Ed", boundary_only_short.into_iter()), Some("Other"));
+        let localized = ["Пётр Ильич Чайковский"];
+        assert_eq!(first_credited("Pyotr Ilyich Tchaikovsky", localized.into_iter()), Some(localized[0]));
+        let cyrillic = ["Кино"];
+        assert_eq!(first_credited("  КИНО и другие", cyrillic.into_iter()), Some("Кино"));
+        assert_eq!(first_credited("X", [].into_iter()), None);
+    }
 }

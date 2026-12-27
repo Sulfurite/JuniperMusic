@@ -141,7 +141,7 @@ catalogue dialog shows each permission to the user in plain words before they tu
 
 | Permission | Grants |
 |---|---|
-| `now-playing` | The current song (`id`, `title`, `artist`, `album`, `duration`, `release_date`, `genre`, `explicit`) and the playback state and position. |
+| `now-playing` | The current song (`id`, `title`, `artist`, optional `main_artist`, `album`, `duration`, `release_date`, `genre`, `explicit`) and the playback state and position. |
 | `lyrics` | The line of the current song's synced lyrics being sung, and the next one. |
 | `navigation` | Which page is open, and opening the app's main pages. |
 | `playback-control` | `player:*` actions: play, pause, toggle, next and previous. |
@@ -427,7 +427,7 @@ does not exist, reads as nothing.
 
 | Path | Needs | Example |
 |---|---|---|
-| `track.title`, `track.artist`, `track.album`, `track.genre`, `track.release_date` | `now-playing` | `Первая песня` |
+| `track.title`, `track.artist`, `track.main_artist` (optional), `track.album`, `track.genre`, `track.release_date` | `now-playing` | `Первая песня` |
 | `track.duration` (ms), `track.duration_text` | `now-playing` | `200000`, `3:20` |
 | `track.explicit` | `now-playing` | `да` / `нет` |
 | `playback.state` | `now-playing` | `idle`, `buffering`, `playing`, `paused`, `ended`, `error` |

@@ -49,6 +49,8 @@ pub enum Event {
     ArtistData(u64, Provider, Option<Arc<ArtistInfo>>),
     /// Beautiful Release Date data of a song id; `None` when the lookup timed out.
     ReleaseInfo(String, Option<crate::desktop::release_date::ReleaseInfo>),
+    /// Primary artist of a catalog song id from Apple Music; `None` when unknown or timed out.
+    MainArtist(String, Option<String>),
     Storefronts(Result<Vec<Storefront>, ApiError>),
     Playback(u64, State),
     PlayFailed(u64, &'static str),
@@ -93,6 +95,8 @@ pub enum Command {
     ArtistData(u64, Provider, Option<Lookup>),
     /// Original release date, release type and label of a song, answered with `Event::ReleaseInfo`.
     ReleaseInfo(Track),
+    /// Primary artist of a catalog song from Apple Music, answered with `Event::MainArtist`.
+    MainArtist(Track),
     Storefronts,
     Play {
         generation: u64,
@@ -429,6 +433,7 @@ impl Actor {
             | Command::StationTracks(..)
             | Command::ArtistData(..)
             | Command::ReleaseInfo(_)
+            | Command::MainArtist(_)
             | Command::FavoriteIds(_)
             | Command::Favorite(..)
             | Command::LibraryIds
@@ -883,6 +888,24 @@ impl Actor {
                         None => None,
                     };
                     events.send(Event::ReleaseInfo(id, info));
+                });
+            }
+            Command::MainArtist(track) => {
+                let catalog = self.catalog.clone();
+                let events = self.events.clone();
+                tokio::spawn(async move {
+                    let name = match catalog {
+                        // Plugins wait for this answer, so it may not take long.
+                        Some(catalog) => tokio::time::timeout(
+                            Duration::from_secs(5),
+                            catalog.main_artist(&track),
+                        )
+                        .await
+                        .ok()
+                        .flatten(),
+                        None => None,
+                    };
+                    events.send(Event::MainArtist(track.id, name));
                 });
             }
             Command::FavoriteIds(playlist) => {

@@ -4,6 +4,7 @@ mod controls;
 mod hotkeys;
 mod listen_together;
 mod lyric_sync;
+mod main_artist;
 mod marketplace;
 mod media;
 mod pages;
@@ -272,6 +273,12 @@ fn App() -> Element {
                         CoreEvent::Search(request, result) => {
                             let mut search = ui.search;
                             search.write().receive(request, result);
+                            continue;
+                        }
+                        CoreEvent::MainArtist(id, name) => {
+                            playback |= player.radio.is_none()
+                                && player.settings.queue.current.as_ref().is_some_and(|track| track.id == id);
+                            player.plugins.receive_main_artist(id, name);
                             continue;
                         }
                         CoreEvent::ReleaseInfo(id, info) => {
