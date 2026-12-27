@@ -22,10 +22,12 @@ pub(super) enum Action {
     CurrentAlbum,
     MiniPlayer,
     Fullscreen,
+    LyricsOverlay,
+    LyricsOverlayLock,
 }
 
 impl Action {
-    pub(super) const ALL: [Self; 13] = [
+    pub(super) const ALL: [Self; 15] = [
         Self::PlayPause,
         Self::Previous,
         Self::Next,
@@ -39,6 +41,8 @@ impl Action {
         Self::CurrentAlbum,
         Self::MiniPlayer,
         Self::Fullscreen,
+        Self::LyricsOverlay,
+        Self::LyricsOverlayLock,
     ];
 
     /// The name the settings file keeps the action under.
@@ -57,6 +61,8 @@ impl Action {
             Self::CurrentAlbum => "current_album",
             Self::MiniPlayer => "mini_player",
             Self::Fullscreen => "fullscreen",
+            Self::LyricsOverlay => "lyrics_overlay",
+            Self::LyricsOverlayLock => "lyrics_overlay_lock",
         }
     }
 
@@ -75,6 +81,8 @@ impl Action {
             Self::CurrentAlbum => n_("Альбом текущего трека"),
             Self::MiniPlayer => n_("Мини-плеер"),
             Self::Fullscreen => n_("Во весь экран"),
+            Self::LyricsOverlay => n_("Текст поверх окон"),
+            Self::LyricsOverlayLock => n_("Закрепить текст поверх окон"),
         })
     }
 
@@ -93,6 +101,8 @@ impl Action {
             Self::CurrentAlbum => ("l", true, false, false),
             Self::MiniPlayer => ("m", true, false, true),
             Self::Fullscreen => ("f", true, false, true),
+            Self::LyricsOverlay => ("l", true, false, true),
+            Self::LyricsOverlayLock => ("k", true, false, true),
         };
         Hotkey { key: key.to_owned(), ctrl, alt, shift }
     }

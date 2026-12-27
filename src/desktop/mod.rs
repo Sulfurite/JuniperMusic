@@ -6,6 +6,7 @@ mod eq_ui;
 mod hotkeys;
 mod listen_together;
 mod lyric_sync;
+mod lyrics_overlay;
 mod main_artist;
 mod marketplace;
 mod media;
@@ -251,6 +252,7 @@ fn App() -> Element {
     system_media::use_system_media(ui);
     tray::use_tray(ui);
     device_watch::use_device_watch(ui);
+    lyrics_overlay::use_lyrics_overlay(ui);
     let update_window = shell::use_window();
     use_future(move || {
         let update_window = update_window.clone();
@@ -762,6 +764,7 @@ fn finish_close(ui: Ui, window: &shell::Window) {
     state.write().flush_settings();
     device_watch::shutdown();
     tray::shutdown();
+    lyrics_overlay::shutdown();
     window.close();
 }
 

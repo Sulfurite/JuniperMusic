@@ -571,10 +571,127 @@ fn LyricsSettings() -> Element {
         if player.settings.extensions.lyric_stage {
             Group { title: t("Текст на весь экран"), LyricStageOptions {} }
         }
+        LyricsOverlayGroup {}
         if style == LyricsStyle::Spicy {
             Group { title: "Spicy Lyrics", SpicyOptions {} }
         }
         SpicyConnection {}
+    }
+}
+
+/// Settings for the always-on-top transparent desktop lyrics overlay window.
+#[component]
+fn LyricsOverlayGroup() -> Element {
+    use crate::model::{LyricsOverlaySettings, OverlaySecondaryMode};
+    let ui = use_context::<Ui>();
+    let _ = ui.structure.read();
+    let player = ui.player.peek();
+    let overlay = player.settings.lyrics_overlay.sanitized();
+    let opacity_percent = crate::i18n::percent((overlay.opacity * 100.0).round() as u32);
+    rsx! {
+        Group { title: t("Текст поверх окон"),
+            note: Some(t("Прозрачное окно поверх других программ. Пока пропуск кликов выключен, его можно перетаскивать мышью.").to_owned()),
+            Switch {
+                label: t("Показывать текст поверх окон"),
+                hint: t("Работает даже когда боковая панель текста закрыта."),
+                checked: overlay.enabled,
+                change: move |checked| ui.update(|p| p.set_overlay_enabled(checked)),
+            }
+            Switch {
+                label: t("Пропускать клики сквозь окно"),
+                hint: t("Закрепляет окно, чтобы клики проходили в программы под ним."),
+                checked: overlay.click_through,
+                change: move |checked| ui.settings(|s| s.lyrics_overlay.click_through = checked),
+            }
+            SettingRow { label: t("Количество строк"), dropdown: true,
+                Dropdown { label: t("Количество строк"),
+                    value: if overlay.lines <= 1 { "1" } else { "2" },
+                    change: move |value: String| ui.settings(|s| s.lyrics_overlay.lines = if value == "1" { 1 } else { 2 }),
+                    options: [
+                        DropdownOption::new("1", t("Одна строка")),
+                        DropdownOption::new("2", t("Две строки")),
+                    ].into(),
+                }
+            }
+            if overlay.lines >= 2 {
+                SettingRow { label: t("Вторая строка"),
+                    hint: t("Если перевода или транслитерации нет, показывается следующая строка."),
+                    dropdown: true,
+                    Dropdown { label: t("Вторая строка"),
+                        value: match overlay.secondary_mode {
+                            OverlaySecondaryMode::NextLine => "next",
+                            OverlaySecondaryMode::Translation => "translation",
+                            OverlaySecondaryMode::Romanization => "romanization",
+                        },
+                        change: move |value: String| ui.settings(|s| s.lyrics_overlay.secondary_mode = match value.as_str() {
+                            "translation" => OverlaySecondaryMode::Translation,
+                            "romanization" => OverlaySecondaryMode::Romanization,
+                            _ => OverlaySecondaryMode::NextLine,
+                        }),
+                        options: [
+                            DropdownOption::new("next", t("Следующая строка")),
+                            DropdownOption::new("translation", t("Перевод")),
+                            DropdownOption::new("romanization", t("Транслитерация")),
+                        ].into(),
+                    }
+                }
+            }
+            SettingRow { label: t("Размер шрифта"),
+                span { class: "setting-value", "{overlay.font_size:.0} px" }
+                Slider {
+                    min: f64::from(LyricsOverlaySettings::MIN_FONT_SIZE),
+                    max: f64::from(LyricsOverlaySettings::MAX_FONT_SIZE),
+                    step: 1.0,
+                    value: f64::from(overlay.font_size),
+                    label: t("Размер шрифта"),
+                    value_text: Some(format!("{:.0} px", overlay.font_size)),
+                    change: move |size| ui.settings(|s| {
+                        s.lyrics_overlay.font_size = (size as f32).clamp(
+                            LyricsOverlaySettings::MIN_FONT_SIZE,
+                            LyricsOverlaySettings::MAX_FONT_SIZE,
+                        );
+                    }),
+                }
+            }
+            SettingRow { label: t("Прозрачность фона"),
+                span { class: "setting-value", "{opacity_percent}" }
+                Slider {
+                    min: 0.0,
+                    max: 100.0,
+                    step: 5.0,
+                    value: f64::from((overlay.opacity * 100.0).round()),
+                    label: t("Прозрачность фона"),
+                    value_text: Some(opacity_percent.clone()),
+                    change: move |value| ui.settings(|s| {
+                        s.lyrics_overlay.opacity = ((value as f32) / 100.0).clamp(0.0, 1.0);
+                    }),
+                }
+            }
+            SettingRow { label: t("Ширина окна"),
+                span { class: "setting-value", "{overlay.width:.0} px" }
+                Slider {
+                    min: f64::from(LyricsOverlaySettings::MIN_WIDTH),
+                    max: f64::from(LyricsOverlaySettings::MAX_WIDTH),
+                    step: 20.0,
+                    value: f64::from(overlay.width),
+                    label: t("Ширина окна"),
+                    value_text: Some(format!("{:.0} px", overlay.width)),
+                    change: move |width| ui.settings(|s| {
+                        s.lyrics_overlay.width = (width as f32).clamp(
+                            LyricsOverlaySettings::MIN_WIDTH,
+                            LyricsOverlaySettings::MAX_WIDTH,
+                        );
+                    }),
+                }
+            }
+            SettingRow { label: t("Позиция окна"),
+                hint: t("Вернуть окно вниз по центру экрана."),
+                button { class: "button", disabled: overlay.position.is_none(),
+                    onclick: move |_| ui.update(Player::reset_overlay_position),
+                    {t("Сбросить позицию")}
+                }
+            }
+        }
     }
 }
 

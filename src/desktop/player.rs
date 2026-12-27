@@ -604,6 +604,12 @@ impl Player {
                     {
                         self.warm(track);
                     }
+                    if self.wants_lyrics()
+                        && self.lyrics.is_none()
+                        && self.settings.queue.current.is_some()
+                    {
+                        self.refresh_lyrics();
+                    }
                 }
             }
             Event::Page(id, mut result) if id == self.request => {
@@ -1422,7 +1428,7 @@ impl Player {
         self.seek = None;
         self.synced = Instant::now();
         self.refresh_cover_tone();
-        if self.lyrics_open {
+        if self.wants_lyrics() {
             self.refresh_lyrics();
         }
         self.changed();
@@ -1884,6 +1890,41 @@ impl Player {
         self.next(false);
     }
 
+    pub(super) fn wants_lyrics(&self) -> bool {
+        self.lyrics_open || self.settings.lyrics_overlay.enabled
+    }
+
+    #[allow(dead_code)]
+    pub(super) fn lyrics_offset_ms(&self) -> i64 {
+        super::lyrics_overlay::total_offset_ms(self)
+    }
+
+    pub(super) fn set_overlay_enabled(&mut self, enabled: bool) {
+        if self.settings.lyrics_overlay.enabled == enabled {
+            return;
+        }
+        self.settings.lyrics_overlay.enabled = enabled;
+        self.changed();
+        if !self.lyrics_open {
+            self.refresh_lyrics();
+        }
+    }
+
+    pub(super) fn toggle_overlay(&mut self) {
+        self.set_overlay_enabled(!self.settings.lyrics_overlay.enabled);
+    }
+
+    pub(super) fn toggle_overlay_lock(&mut self) {
+        self.settings.lyrics_overlay.click_through = !self.settings.lyrics_overlay.click_through;
+        self.changed();
+    }
+
+    pub(super) fn reset_overlay_position(&mut self) {
+        if self.settings.lyrics_overlay.position.take().is_some() {
+            self.changed();
+        }
+    }
+
     pub(super) fn refresh_lyrics(&mut self) {
         self.lyrics_id += 1;
         self.lyrics = None;
@@ -1892,7 +1933,7 @@ impl Player {
             .queue
             .current
             .clone()
-            .filter(|_| self.lyrics_open);
+            .filter(|_| self.wants_lyrics());
         if let Some(track) = &track
             && let Some((_, lyrics)) = self
                 .lyrics_cache
@@ -1922,7 +1963,9 @@ impl Player {
         if self.lyrics_open {
             self.queue_panel_open = false;
         }
-        self.refresh_lyrics();
+        if !self.wants_lyrics() || (self.lyrics_open && !matches!(self.lyrics, Some(Ok(_)))) {
+            self.refresh_lyrics();
+        }
     }
 
     pub(super) fn toggle_queue_panel(&mut self) {
@@ -2807,5 +2850,55 @@ mod tests {
         paused_restart.receive(Event::Connection(ready()));
         assert_eq!(paused_restart.state.status, Playback::Idle);
         assert_eq!(paused_restart.state.position, 95_000);
+    }
+
+    #[test]
+    fn lyrics_overlay_fetches_lyrics_even_when_panel_is_closed() {
+        let mut player = signed_in();
+        let track = song("77");
+        player.settings.queue.start(track.clone());
+        assert!(!player.lyrics_open);
+        assert!(!player.wants_lyrics());
+
+        // Launching without panel or overlay does not request lyrics.
+        let before = player.lyrics_id;
+        player.launch(track.clone());
+        assert_eq!(player.lyrics_id, before);
+
+        // Enabling overlay triggers a lyrics fetch even though `lyrics_open` stays false.
+        player.set_overlay_enabled(true);
+        assert!(player.wants_lyrics());
+        assert!(!player.lyrics_open);
+        assert_eq!(player.lyrics_id, before + 1);
+
+        // Launching a new track while overlay is enabled also fetches lyrics.
+        let prev_id = player.lyrics_id;
+        player.launch(song("88"));
+        assert_eq!(player.lyrics_id, prev_id + 1);
+
+        // Opening and then closing the lyrics panel keeps loaded lyrics while overlay stays enabled.
+        let loaded = Arc::new(Lyrics::new(
+            crate::lyrics::LyricsContent::Plain("Test lyric".into()),
+            crate::lyrics::Provider::Lrclib,
+        ));
+        player.receive(Event::Lyrics(player.lyrics_id, Ok(loaded)));
+        assert!(matches!(player.lyrics, Some(Ok(_))));
+        player.toggle_lyrics();
+        assert!(player.lyrics_open);
+        player.toggle_lyrics();
+        assert!(!player.lyrics_open);
+        assert!(matches!(player.lyrics, Some(Ok(_))));
+
+        // Disabling the overlay when panel is closed clears lyrics.
+        player.set_overlay_enabled(false);
+        assert!(!player.wants_lyrics());
+        assert!(player.lyrics.is_none());
+
+        // Resetting position clears saved coords and marks settings dirty.
+        player.settings.lyrics_overlay.position = Some([200, 900]);
+        player.dirty = None;
+        player.reset_overlay_position();
+        assert_eq!(player.settings.lyrics_overlay.position, None);
+        assert!(player.dirty.is_some());
     }
 }

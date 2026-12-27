@@ -126,6 +126,7 @@ pub(super) fn Glyph(name: &'static str) -> Element {
         "volume" => "M4 9h4l5-4v14l-5-4H4zm12 0a4 4 0 0 1 0 6m2.5-8a7 7 0 0 1 0 10",
         "mute" => "M4 9h4l5-4v14l-5-4H4zm12 1 5 5m0-5-5 5",
         "lyrics" => "M4 5h16v11h-8l-5 4v-4H4zm4 5h8m-8 3h5",
+        "lyrics-overlay" => "M3 6h18v12H3zM7 11h10M9 14.5h6",
         "queue" => "M9 6h11M9 12h11M9 18h11M4 6h.2M4 12h.2M4 18h.2",
         "mini" => "M4 5h16v14H4zm9 8h5v4h-5z",
         "expand" => "M9 4H4v5m11-5h5v5M4 15v5h5m11-5v5h-5",
@@ -991,6 +992,7 @@ pub(super) fn Transport() -> Element {
                 Volume {}
                 if !mini {
                     IconButton { icon: "lyrics", label: t("Текст песни"), active: player.lyrics_open, action: move |_| ui.update(Player::toggle_lyrics) }
+                    IconButton { icon: "lyrics-overlay", label: t("Текст поверх окон"), active: player.settings.lyrics_overlay.enabled, action: move |_| ui.update(Player::toggle_overlay) }
                     IconButton { icon: "queue", label: t("Очередь"), active: player.queue_panel_open, action: move |_| ui.update(Player::toggle_queue_panel) }
                 }
                 IconButton {
@@ -1780,6 +1782,18 @@ fn run_hotkey(ui: Ui, action: hotkeys::Action) {
         Action::Forward => Player::go_forward,
         Action::Settings => |p| p.navigate(View::Settings),
         Action::CurrentAlbum => Player::open_current_album,
+        Action::LyricsOverlay => {
+            if super::lyrics_overlay::accept_in_app_hotkey(action) {
+                ui.update(Player::toggle_overlay);
+            }
+            return;
+        }
+        Action::LyricsOverlayLock => {
+            if super::lyrics_overlay::accept_in_app_hotkey(action) {
+                ui.update(Player::toggle_overlay_lock);
+            }
+            return;
+        }
     };
     ui.update(player);
 }

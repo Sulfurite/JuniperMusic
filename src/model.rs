@@ -914,6 +914,83 @@ pub enum LyricsBackground {
     None,
 }
 
+/// What the desktop lyrics overlay shows on its second line (when 2-line mode is active).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum OverlaySecondaryMode {
+    #[default]
+    NextLine,
+    Translation,
+    Romanization,
+}
+
+/// Options of the always-on-top transparent desktop lyrics overlay window.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct LyricsOverlaySettings {
+    pub enabled: bool,
+    pub click_through: bool,
+    /// Number of visible lines: 1 or 2.
+    pub lines: u8,
+    pub secondary_mode: OverlaySecondaryMode,
+    /// Font size in logical DIPs, clamped to `18.0..=48.0`.
+    pub font_size: f32,
+    /// Translucent backdrop scrim opacity in `0.0..=1.0`.
+    pub opacity: f32,
+    /// Window width in logical DIPs, clamped to `360.0..=1400.0`.
+    pub width: f32,
+    /// Persisted screen coordinates `(x, y)`; `None` places it centered near the bottom.
+    pub position: Option<[i32; 2]>,
+}
+
+impl Default for LyricsOverlaySettings {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            click_through: false,
+            lines: 2,
+            secondary_mode: OverlaySecondaryMode::NextLine,
+            font_size: 28.0,
+            opacity: 0.55,
+            width: 760.0,
+            position: None,
+        }
+    }
+}
+
+impl LyricsOverlaySettings {
+    pub const MIN_FONT_SIZE: f32 = 18.0;
+    pub const MAX_FONT_SIZE: f32 = 48.0;
+    pub const MIN_WIDTH: f32 = 360.0;
+    pub const MAX_WIDTH: f32 = 1400.0;
+
+    /// Clamps numeric fields to valid ranges and replaces non-finite floats with defaults.
+    pub fn sanitize(&mut self) {
+        let defaults = Self::default();
+        self.lines = self.lines.clamp(1, 2);
+        self.font_size = if self.font_size.is_finite() {
+            self.font_size.clamp(Self::MIN_FONT_SIZE, Self::MAX_FONT_SIZE)
+        } else {
+            defaults.font_size
+        };
+        self.opacity = if self.opacity.is_finite() {
+            self.opacity.clamp(0.0, 1.0)
+        } else {
+            defaults.opacity
+        };
+        self.width = if self.width.is_finite() {
+            self.width.clamp(Self::MIN_WIDTH, Self::MAX_WIDTH)
+        } else {
+            defaults.width
+        };
+    }
+
+    pub fn sanitized(&self) -> Self {
+        let mut copy = self.clone();
+        copy.sanitize();
+        copy
+    }
+}
+
 #[derive(Clone, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Settings {
@@ -948,6 +1025,8 @@ pub struct Settings {
     pub lyrics_follow: bool,
     pub lyrics_size: f32,
     pub lyrics_offset_ms: i32,
+    #[serde(default)]
+    pub lyrics_overlay: LyricsOverlaySettings,
     pub spicy_lyrics: crate::lyrics::SpicyMode,
     pub discord_enabled: bool,
     pub discord_id: String,
@@ -1010,6 +1089,7 @@ impl Default for Settings {
             lyrics_follow: true,
             lyrics_size: 24.0,
             lyrics_offset_ms: 0,
+            lyrics_overlay: LyricsOverlaySettings::default(),
             spicy_lyrics: crate::lyrics::SpicyMode::Disabled,
             discord_enabled: true,
             discord_id: String::new(),
@@ -1233,6 +1313,7 @@ impl Settings {
         settings.lyrics_size = settings.lyrics_size.clamp(16.0, 36.0);
         settings.lyrics_offset_ms = settings.lyrics_offset_ms.clamp(-5000, 5000);
         settings.eq.ensure_valid();
+        settings.lyrics_overlay.sanitize();
         settings.queue.restore_play_counts();
         if migration.rewrite && issue.is_none() {
             let _ = settings.save(path);
@@ -1586,6 +1667,39 @@ mod tests {
         assert!(loaded.start_minimized_to_tray);
         assert!(loaded.launch_at_startup);
         assert!(!loaded.pause_on_device_disconnect);
+    }
+
+    #[test]
+    fn lyrics_overlay_settings_default_round_trip_and_clamp() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("settings.json");
+        let mut saved = serde_json::to_value(Settings::default()).unwrap();
+        saved.as_object_mut().unwrap().remove("lyrics_overlay");
+        std::fs::write(&path, serde_json::to_vec(&saved).unwrap()).unwrap();
+        let restored = Settings::load(&path);
+        assert_eq!(restored.lyrics_overlay, LyricsOverlaySettings::default());
+
+        let mut custom = Settings::default();
+        custom.lyrics_overlay = LyricsOverlaySettings {
+            enabled: true,
+            click_through: true,
+            lines: 9,
+            secondary_mode: OverlaySecondaryMode::Translation,
+            font_size: 99.0,
+            opacity: -0.5,
+            width: 120.0,
+            position: Some([120, 840]),
+        };
+        custom.save(&path).unwrap();
+        let loaded = Settings::load(&path).lyrics_overlay;
+        assert!(loaded.enabled);
+        assert!(loaded.click_through);
+        assert_eq!(loaded.lines, 2);
+        assert_eq!(loaded.secondary_mode, OverlaySecondaryMode::Translation);
+        assert_eq!(loaded.font_size, LyricsOverlaySettings::MAX_FONT_SIZE);
+        assert_eq!(loaded.opacity, 0.0);
+        assert_eq!(loaded.width, LyricsOverlaySettings::MIN_WIDTH);
+        assert_eq!(loaded.position, Some([120, 840]));
     }
 }
 

@@ -1097,3 +1097,22 @@ Spotify (из кэша)	Spotify (cached)
 Путь к файлу .txt или текст AutoEQ	Path to .txt file or AutoEQ text
 Не удалось прочитать файл профиля AutoEQ.	Could not read the AutoEQ profile file.
 Импортировать	Import
+# Stage 4: Desktop Lyrics Overlay
+Текст поверх окон	Desktop lyrics overlay
+Закрепить текст поверх окон	Lock desktop lyrics overlay
+Прозрачное окно поверх других программ. Пока пропуск кликов выключен, его можно перетаскивать мышью.	Transparent always-on-top window. Drag it with the mouse while click-through is off.
+Показывать текст поверх окон	Show desktop lyrics overlay
+Работает даже когда боковая панель текста закрыта.	Works even when the lyrics panel is closed.
+Пропускать клики сквозь окно	Click-through mode
+Закрепляет окно, чтобы клики проходили в программы под ним.	Locks the overlay so mouse clicks pass through to windows underneath.
+Количество строк	Number of lines
+Одна строка	One line
+Две строки	Two lines
+Вторая строка	Secondary line
+Если перевода или транслитерации нет, показывается следующая строка.	Falls back to the next lyric line when no translation or romanization is available.
+Следующая строка	Next line
+Прозрачность фона	Backdrop opacity
+Ширина окна	Overlay width
+Позиция окна	Window position
+Вернуть окно вниз по центру экрана.	Return the overlay to the bottom center of the screen.
+Сбросить позицию	Reset position

@@ -173,10 +173,10 @@ body:has(.app[data-stars="true"]) { background: #080808; }
 .title-nav { gap: 1px; }
 .history-buttons { gap: 1px; }
 .player-controls { justify-self: center; gap: 5px; }
-.player-tools { justify-self: end; gap: 7px; }
+.player-tools { justify-self: end; gap: 4px; }
 .title-end, .window-actions { justify-self: end; display: flex; align-items: center; height: 100%; }
 .window-actions { gap: 1px; }
-.window-drag { width: clamp(24px, 3vw, 42px); height: 100%; }
+.window-drag { width: clamp(16px, 2vw, 34px); height: 100%; }
 .window-drag-band { position: absolute; z-index: 1; inset: 2px 6px auto; height: 5px; }
 .mini .window-drag-band { height: 11px; }
 .window-actions .window-button { width: 37px; border-radius: 4px; }
