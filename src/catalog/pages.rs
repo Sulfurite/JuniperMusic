@@ -207,44 +207,81 @@ impl Catalog {
     }
 
     pub(super) async fn recommendations(&self) -> Result<Vec<Group>, ApiError> {
-        let path = ["me", "recommendations"];
-        let mut amp = endpoint(&path)?;
-        amp.set_host(Some(MEDIA_CATALOG_HOST))
-            .map_err(|_| ApiError::Invalid)?;
-        let groups_with_video = async {
-            let page = decode(
-                self.request(
-                    Method::GET,
-                    amp,
-                    &[
-                        ("include", "contents"),
-                        ("extend[playlists]", "editorialVideo"),
-                    ],
-                )
-                .await?,
-            )
-            .await?;
-            self.collect_pages(page, Some(MEDIA_CATALOG_HOST)).await
+        let standard = endpoint(&["me", "recommendations"])?;
+        let mut media = standard.clone();
+        media.set_host(Some(MEDIA_CATALOG_HOST)).map_err(|_| ApiError::Invalid)?;
+        self.home_shelves(media, standard).await
+    }
+
+    pub(super) async fn home_shelves(&self, media: Url, standard: Url) -> Result<Vec<Group>, ApiError> {
+        // Prefer the web player's personalised mixes and stations. Older storefronts
+        // may only support the original video request or the public endpoint.
+        const WEB: &[(&str, &str)] = &[
+            ("include", "contents"),
+            ("extend[playlists]", "editorialVideo"),
+            ("name", "listen-now"),
+            ("platform", "web"),
+            ("with", "library"),
+            ("types", "albums,artists,library-albums,library-playlists,playlists,songs,stations"),
+        ];
+        for (url, query) in [(&media, WEB), (&media, &WEB[..2]), (&standard, &WEB[..1])] {
+            let result = async {
+                let page = self.get_url_cached(url.clone(), query).await?;
+                let rows = self.collect_pages(page, url.host_str()).await?;
+                self.read_shelves(rows, &standard).await
+            }.await;
+            match result {
+                Ok(groups) if !groups.is_empty() || url == &standard => return Ok(groups),
+                Err(ApiError::Invalid | ApiError::Unavailable) if url != &standard => continue,
+                Err(err) => return Err(err),
+                Ok(_) => continue,
+            }
         }
-        .await;
-        let recommendations = match groups_with_video {
-            Ok(groups) => groups,
-            Err(_) => self.paged(&path, &[("include", "contents")]).await?,
-        };
+        Ok(Vec::new())
+    }
+
+    async fn read_shelves(&self, rows: Vec<Resource>, standard: &Url) -> Result<Vec<Group>, ApiError> {
         let mut groups = Vec::new();
-        for mut response in recommendations {
-            let contents = match response.relationships.remove("contents") {
+        let mut skipped = std::collections::BTreeMap::<String, usize>::new();
+        for mut row in rows {
+            let contents = match row.relationships.remove("contents") {
                 Some(contents) if !contents.data.is_empty() => contents,
+                _ if row.id.is_empty() => continue,
                 _ => {
-                    self.get(&["me", "recommendations", &response.id, "contents"], &[])
-                        .await?
+                    let mut url = standard.clone();
+                    url.path_segments_mut().map_err(|_| ApiError::Invalid)?.extend([&row.id, "contents"]);
+                    match self.get_url_cached::<Envelope>(url, &[]).await {
+                        Ok(contents) => contents,
+                        Err(err @ (ApiError::Authorization | ApiError::NoSession | ApiError::RateLimited)) => return Err(err),
+                        Err(_) => continue,
+                    }
                 }
             };
-            let name = response
-                .attributes
-                .title
-                .map_or_else(|| n_("Рекомендации Apple Music").into(), |title| title.string);
-            groups.push(Group::resources(name, contents.data, &self.store));
+            let title = row.attributes.title.map(|title| title.string)
+                .filter(|text| !text.trim().is_empty())
+                .unwrap_or_else(|| n_("Рекомендации Apple Music").into());
+            let mut group = Group { title, ..Default::default() };
+            for item in contents.data {
+                if let Some(track) = item.track(&self.store) {
+                    group.tracks.push(track);
+                } else if let Some(collection) = item.collection(&self.store) {
+                    group.collections.push(collection);
+                } else {
+                    // Bound both the size and cardinality of remote type labels in logs.
+                    let kind = item.kind;
+                    let label = if (1..=40).contains(&kind.len())
+                        && kind.bytes().all(|b| b.is_ascii_lowercase() || b == b'-')
+                        && (skipped.len() < 16 || skipped.contains_key(&kind))
+                    { kind } else { "other".into() };
+                    *skipped.entry(label).or_default() += 1;
+                }
+            }
+            if !group.tracks.is_empty() || !group.collections.is_empty() {
+                groups.push(group);
+            }
+        }
+        if !skipped.is_empty() {
+            crate::journal::info("home", format!("Unsupported shelf items by type: {skipped:?}"));
         }
         Ok(groups)
     }

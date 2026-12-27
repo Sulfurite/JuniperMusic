@@ -515,7 +515,7 @@ impl Catalog {
         self.get_url_cached(endpoint(path)?, query).await
     }
 
-    async fn get_url_cached<T: serde::de::DeserializeOwned>(
+    pub(super) async fn get_url_cached<T: serde::de::DeserializeOwned>(
         &self,
         url: Url,
         query: &[(&str, &str)],
@@ -793,6 +793,7 @@ mod resilience_tests {
         };
         Arc::new(Catalog {
             client: Client::builder()
+                .no_proxy()
                 .timeout(Duration::from_secs(5))
                 .build()
                 .unwrap(),
@@ -842,6 +843,103 @@ mod resilience_tests {
         });
         let url = Url::parse(&format!("http://{addr}/v1/me/test")).unwrap();
         (url, task)
+    }
+
+    #[tokio::test]
+    async fn home_shelves_prefer_personal_mixes_and_keep_partial_results() {
+        let requests = Arc::new(Mutex::new(Vec::new()));
+        let seen = requests.clone();
+        let (url, server) = start_mock_server(move |req| {
+            let path = req.split_whitespace().nth(1).unwrap().to_owned();
+            seen.lock().unwrap().push(path.clone());
+            if path.ends_with("/missing/contents") {
+                return "HTTP/1.1 404 Missing\r\nContent-Length: 0\r\n\r\n".into();
+            }
+            let body = r#"{"data":[{"id":"missing"},
+                {"relationships":{"contents":{"data":[{"type":"unknown"}]}}},
+                {"attributes":{"title":{"stringForDisplay":"For you"}},"relationships":{"contents":{"data":[
+                    {"type":"playlists","id":"pl.1","attributes":{"name":"Mix"}},
+                    {"type":"stations","id":"ra.2","attributes":{"name":"Station"}},
+                    {"type":"songs","id":"3","attributes":{"name":"Song"}}
+                ]}}}]}"#;
+            format!("HTTP/1.1 200 OK\r\nContent-Length: {}\r\n\r\n{body}", body.len())
+        }).await;
+        let groups = mock_catalog(None).home_shelves(url.join("/media").unwrap(), url).await.unwrap();
+        server.abort();
+        assert_eq!(groups.len(), 1);
+        assert_eq!(groups[0].title, "For you");
+        assert_eq!(groups[0].collections.iter().map(|c| c.id.as_str()).collect::<Vec<_>>(), ["pl.1", "ra.2"]);
+        assert_eq!(groups[0].tracks[0].id, "3");
+        let requests = requests.lock().unwrap();
+        assert_eq!(requests.len(), 2);
+        for param in ["include=contents", "editorialVideo", "name=listen-now", "platform=web", "with=library", "stations"] {
+            assert!(requests[0].contains(param), "{param}");
+        }
+        assert_eq!(requests[1], "/v1/me/test/missing/contents");
+    }
+
+    #[tokio::test]
+    async fn home_shelves_fall_back_in_order_without_replaying_denied_requests() {
+        for (code, expected) in [(200, None), (403, Some(ApiError::Authorization)), (429, Some(ApiError::RateLimited))] {
+            let requests = Arc::new(Mutex::new(Vec::new()));
+            let seen = requests.clone();
+            let (url, server) = start_mock_server(move |req| {
+                let path = req.split_whitespace().nth(1).unwrap().to_owned();
+                seen.lock().unwrap().push(path.clone());
+                if code != 200 {
+                    return format!("HTTP/1.1 {code} Error\r\nRetry-After: 60\r\nContent-Length: 0\r\n\r\n");
+                }
+                let body = if path.contains("listen-now") {
+                    r#"{"data":[]}"#
+                } else if path.contains("editorialVideo") {
+                    "{"
+                } else {
+                    r#"{"data":[{"relationships":{"contents":{"data":[{"type":"songs","id":"42"}]}}}]}"#
+                };
+                format!("HTTP/1.1 200 OK\r\nContent-Length: {}\r\n\r\n{body}", body.len())
+            }).await;
+            let result = mock_catalog(None).home_shelves(url.join("/media").unwrap(), url).await;
+            server.abort();
+            let requests = requests.lock().unwrap();
+            if let Some(err) = expected {
+                assert_eq!(result.err(), Some(err));
+                assert_eq!(requests.len(), 1);
+            } else {
+                assert_eq!(result.unwrap()[0].tracks[0].id, "42");
+                assert_eq!(requests.len(), 3);
+                assert!(requests[1].starts_with("/media?"));
+                assert!(!requests[1].contains("listen-now"));
+                assert_eq!(requests[2], "/v1/me/test?include=contents");
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn qa_status_codes_and_truncated_bodies_recover_without_replaying_writes() {
+        for (code, expected) in [
+            (401, ApiError::Authorization), (403, ApiError::Authorization),
+            (404, ApiError::Unavailable), (500, ApiError::Unavailable),
+            (502, ApiError::Unavailable), (503, ApiError::Unavailable), (504, ApiError::Unavailable),
+        ] {
+            let hits = Arc::new(AtomicUsize::new(0));
+            let count = hits.clone();
+            let (url, server) = start_mock_server(move |_| {
+                match count.fetch_add(1, Ordering::SeqCst) {
+                    0 => format!("HTTP/1.1 {code} Error\r\nConnection: close\r\nContent-Length: 0\r\n\r\n"),
+                    1 => "HTTP/1.1 200 OK\r\nContent-Length: 80\r\nConnection: close\r\n\r\n{".into(),
+                    _ => "HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\n{}".into(),
+                }
+            }).await;
+            let catalog = mock_catalog(None);
+            assert_eq!(catalog.request(Method::POST, url.clone(), &[]).await.unwrap_err(), expected);
+            assert_eq!(hits.load(Ordering::SeqCst), 1);
+            let truncated = catalog.request(Method::GET, url.clone(), &[]).await.unwrap();
+            assert!(limited_body(truncated, 128).await.is_err());
+            let healthy = catalog.request(Method::GET, url, &[]).await.unwrap();
+            assert_eq!(limited_body(healthy, 2).await.unwrap(), b"{}");
+            assert_eq!(hits.load(Ordering::SeqCst), 3);
+            server.abort();
+        }
     }
 
     #[tokio::test]
