@@ -202,6 +202,41 @@ fn now() -> String {
 /// Masks what may be a credential: JSON web tokens (`eyJ…`), bearer values and long runs of
 /// token characters (the Music-User-Token is one). Catalog ids, paths and messages stay.
 pub fn redact(message: &str) -> String {
+    // Work line by line so an exported old log keeps the following entries.
+    // ASCII folding preserves byte offsets, including after non-ASCII text.
+    let mut cleaned = String::with_capacity(message.len());
+    for line in message.split_inclusive('\n') {
+        let lower = line.to_ascii_lowercase();
+        let cut = [
+            "authorization:", "authorization=", "cookie:", "cookie=", "bearer ",
+            "music-user-token", "media-user-token", "access_token", "developer_token",
+            "api_key=", "api_secret=", "token=", "\"token\"", "\"cookie\"", "\"authorization\"",
+        ].iter().filter_map(|key| lower.find(key)).min().unwrap_or(line.len());
+        for part in line[..cut].split_inclusive(char::is_whitespace) {
+            let body = part.trim_end();
+            let safe = body.split_once('?').filter(|(head, tail)| {
+                head.contains('/') || tail.contains('=')
+            }).map_or(body, |(head, _)| head);
+            if let Some((_, address)) = safe.split_once("://")
+                && (address.contains('@') || address.contains('#'))
+            {
+                cleaned.push_str("[redacted]");
+            } else {
+                cleaned.push_str(safe);
+                if safe.len() != body.len() {
+                    cleaned.push_str("[redacted]");
+                }
+            }
+            cleaned.push_str(&part[body.len()..]);
+        }
+        if cut < line.len() {
+            cleaned.push_str("[redacted]");
+            if line.ends_with('\n') {
+                cleaned.push('\n');
+            }
+        }
+    }
+    let message = cleaned.as_str();
     let mut out = String::with_capacity(message.len());
     let mut word = String::new();
     let flush = |word: &mut String, out: &mut String| {
@@ -229,13 +264,6 @@ pub fn redact(message: &str) -> String {
         }
     }
     flush(&mut word, &mut out);
-    for label in ["Bearer ", "Music-User-Token: ", "media-user-token="] {
-        if let Some(index) = out.find(label) {
-            let start = index + label.len();
-            let end = out[start..].find(|c: char| c.is_whitespace() || c == '"' || c == '&').map_or(out.len(), |end| start + end);
-            out.replace_range(start..end, "[redacted]");
-        }
-    }
     out
 }
 
@@ -502,6 +530,14 @@ pub fn save_report() -> std::io::Result<PathBuf> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn query_strings_and_short_credentials_are_masked_on_every_line() {
+        let report = redact("音楽 https://u:pw@host/a?x=hidden\nŁódź /a?y=hidden\n\
+            COOKIE: a=hidden; b=hidden\nAuthorization: Bearer hidden\nbearer hidden\nok");
+        assert!(!report.contains("hidden") && !report.contains("pw@"));
+        assert!(report.contains("Łódź /a") && report.ends_with("\nok"));
+    }
 
     #[test]
     fn credentials_never_reach_the_log() {

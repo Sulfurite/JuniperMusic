@@ -481,7 +481,12 @@ fn MenuLayer(
     } else {
         format!("left:{:.0}px;", x.max(EDGE))
     };
-    let (vertical, room) = if y > height * 0.6 {
+    // Track actions can span several groups. Slide the menu into the window
+    // before making it scroll, even when opened from a row near the middle.
+    let (vertical, room) = if label == t("Действия с треком") {
+        let top = y.clamp(EDGE, (height - EDGE - 570.0).max(EDGE));
+        (format!("top:{top:.0}px;"), height - top - EDGE)
+    } else if y > height * 0.6 {
         let bottom = if below { height - y + 10.0 } else { height - y };
         (
             format!("bottom:{:.0}px;", bottom.max(EDGE)),
@@ -568,10 +573,12 @@ pub(super) fn NativePopover(
     let y = if body == "signal-path-body" { y.max(66.0) } else { y };
     let panel_width = if body == "volume-body" { 228.0 } else { 320.0 };
     let right = (width - x).clamp(8.0, (width - panel_width - 8.0).max(8.0));
+    // The full-screen volume button is centred beside a two-line song title.
+    let clearance = if body == "volume-body" { 60.0 } else { 36.0 };
     let (vertical, room) = if y > height * 0.6 {
         (
-            format!("bottom:{:.0}px", (height - y + 36.0).max(8.0)),
-            y - 44.0,
+            format!("bottom:{:.0}px", (height - y + clearance).max(8.0)),
+            y - clearance - 8.0,
         )
     } else {
         (format!("top:{:.0}px", y.max(8.0)), height - y - 8.0)
@@ -1643,7 +1650,7 @@ pub(super) fn NowProgress() -> Element {
 
 // Month-based age adapted from Beautiful Release Date (MIT).
 #[component]
-fn Volume() -> Element {
+pub(super) fn Volume() -> Element {
     let ui = use_context::<Ui>();
     let _ = ui.playback.read();
     let player = ui.player.peek();
@@ -1715,13 +1722,18 @@ pub(super) fn TrackMenu(
         (TrackAction::Next, t("Воспроизвести следующим"), available),
         (TrackAction::Queue, t("Добавить в очередь"), available),
         (TrackAction::Playlist, t("Добавить в плейлист"), in_catalog && catalog && !player.playlists.moving()),
+    ];
+    let library_option = (TrackAction::Library, in_library.label, in_library.enabled);
+    if !in_library.active {
+        options.push(library_option);
+    }
+    options.extend([
         (TrackAction::Download, download_label, available && !downloading),
         (TrackAction::Pin, pin_label, !track.id.is_empty()),
-        (TrackAction::EditInfo, t("Сведения о песне…"), !track.id.is_empty()),
-        (TrackAction::Library, in_library.label, in_library.enabled),
         (TrackAction::Favorite, favorite.label, favorite.enabled),
         (TrackAction::SuggestLess, suggest_less.label, suggest_less.enabled),
-    ];
+        (TrackAction::EditInfo, t("Сведения о песне…"), !track.id.is_empty()),
+    ]);
     if catalog {
         if !track.artist.trim().is_empty() {
             options.push((TrackAction::Artist, t("Перейти к артисту"), true));
@@ -1733,6 +1745,9 @@ pub(super) fn TrackMenu(
     if let Some(index) = queue_index {
         options.push((TrackAction::Remove(index), t("Убрать из очереди"), true));
     }
+    if in_library.active {
+        options.push(library_option);
+    }
     rsx! {
         for (action, label, enabled) in options {
             {
@@ -1740,7 +1755,10 @@ pub(super) fn TrackMenu(
                 let library = library.clone();
                 rsx! {
                     div { key: "{label}", class: "menu-row",
-                        if matches!(action, TrackAction::Playlist | TrackAction::Remove(_)) { hr {} }
+                        if matches!(action, TrackAction::Playlist | TrackAction::Favorite | TrackAction::EditInfo | TrackAction::Remove(_))
+                            || (matches!(action, TrackAction::Library) && in_library.active && queue_index.is_none()) {
+                            hr { class: "track-divider" }
+                        }
                         button { disabled: !enabled,
                             "data-active": matches!(action, TrackAction::SuggestLess).then(|| suggest_less.active.to_string()),
                             title: match action {
@@ -1768,21 +1786,18 @@ pub(super) fn TrackMenu(
                             },
                             "{label}"
                         }
-                        if matches!(action, TrackAction::Playlist) && let Some(index) = playlist_index {
-                            button { class: "playlist-remove", disabled: player.playlists.moving(), onclick: move |_| ui.update(|p| p.remove_playlist_song(index)),
-                                {t("Удалить из плейлиста")} }
-                            hr {}
-                        }
                     }
                 }
             }
         }
         if let Some(index) = playlist_index {
-            hr {}
+            hr { class: "track-divider" }
             button { disabled: index == 0 || player.playlists.moving(),
                 onclick: move |_| ui.update(|p| p.move_playlist_song(index, index.saturating_sub(1))), {t("Переместить выше")} }
             button { disabled: library.as_ref().is_none_or(|(tracks, _)| index + 1 >= tracks.len()) || player.playlists.moving(),
                 onclick: move |_| ui.update(|p| p.move_playlist_song(index, index + 1)), {t("Переместить ниже")} }
+            button { class: "playlist-remove", disabled: player.playlists.moving(), onclick: move |_| ui.update(|p| p.remove_playlist_song(index)),
+                {t("Удалить из плейлиста")} }
         }
         super::plugins::ui::TrackMenuItems { track: track.clone() }
     }

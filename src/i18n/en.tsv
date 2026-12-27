@@ -583,7 +583,7 @@ discord статус presence активность профиль	discord status
 Сохраняем сессию…	Saving the session…
 Сочетания клавиш	Keyboard shortcuts
 Спрашивать перед закрытием окна.	Ask before closing the window.
-Спрашивать, прежде чем заменить или очистить очередь.	Ask before replacing or clearing the queue.
+Спрашивать, если в очереди есть песни, добавленные вручную.	Ask when the queue holds songs you added yourself.
 Статус в Discord	Discord status
 Стиль текста	Lyrics style
 Тексты песен	Lyrics

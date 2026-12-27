@@ -279,6 +279,43 @@ pub(super) enum UpdateState {
     Failed(&'static str),
 }
 
+// A single writer preserves the order of periodic saves, Stop and shutdown.
+// Coalesce stale positions if the filesystem is slow.
+struct PositionWriter {
+    send: std::sync::mpsc::Sender<Option<crate::model::PlaybackPosition>>,
+    done: std::sync::mpsc::Receiver<()>,
+}
+
+impl PositionWriter {
+    fn start(path: PathBuf) -> Option<Self> {
+        let (send, receive) = std::sync::mpsc::channel::<Option<crate::model::PlaybackPosition>>();
+        let (finished, done) = std::sync::mpsc::channel();
+        std::thread::Builder::new().name("playback-position".into()).spawn(move || {
+            while let Ok(mut next) = receive.recv() {
+                for newer in receive.try_iter() {
+                    next = newer;
+                }
+                if let Some(place) = next {
+                    if place.save(&path).is_err() {
+                        crate::journal::warn("player", "could not save playback position");
+                    }
+                } else {
+                    crate::model::PlaybackPosition::clear(&path);
+                }
+            }
+            let _ = finished.send(());
+        }).ok()?;
+        Some(Self { send, done })
+    }
+
+    fn finish(self) {
+        drop(self.send);
+        if self.done.recv_timeout(Duration::from_secs(2)).is_err() {
+            crate::journal::warn("player", "playback position writer did not finish");
+        }
+    }
+}
+
 pub(super) struct Player {
     pub(super) engine: Option<Engine>,
     pub(super) connection: Connection,
@@ -336,7 +373,6 @@ pub(super) struct Player {
     pub(super) deauthorizing_device: Option<String>,
     last_fallback_notice: Option<(u64, bool, String)>,
     pub(super) playlists: super::playlists::Playlists,
-    pub(super) sidebar_playlists: Vec<Collection>,
     pub(super) artwork_uploading: Option<String>,
     pub(super) generation: u64,
     pub(super) end_gate: EndGate,
@@ -348,7 +384,8 @@ pub(super) struct Player {
     pub(super) hotkey_capture: Option<super::hotkeys::Action>,
     pub(super) logged_playback: Option<u64>,
     pub(super) state: State,
-    /// The song, position, and play state last persisted by `remember_position`.
+    position_writer: Option<PositionWriter>,
+    /// The song, position, and play state last queued by `remember_position`.
     remembered: Option<crate::model::PlaybackPosition>,
     /// Auto-resume the restored track once Native Core connects after a watchdog restart.
     resume_on_ready: bool,
@@ -472,7 +509,6 @@ impl Player {
             deauthorizing_device: None,
             last_fallback_notice: None,
             playlists: Default::default(),
-            sidebar_playlists: Vec::new(),
             artwork_uploading: None,
             generation: 0,
             end_gate: EndGate::default(),
@@ -482,6 +518,7 @@ impl Player {
             logged_playback: None,
             state: State::default(),
             remembered: None,
+            position_writer: None,
             resume_on_ready: false,
             synced: Instant::now(),
             seek: None,
@@ -662,7 +699,6 @@ impl Player {
                     self.send(Command::SuggestLessIds);
                     self.send(Command::LibraryIds);
                     self.send(Command::Pins);
-                    self.send(Command::SidebarPlaylists);
                     self.send(Command::Crossfade(self.settings.crossfade_mode, self.settings.crossfade));
                     self.load_authorized_devices();
                     self.refresh();
@@ -698,13 +734,6 @@ impl Player {
                 }
                 if matches!(self.page_query, Some(ViewQuery::LibraryPlaylists)) && let Ok(page) = &mut result {
                     self.playlists.library(page);
-                    self.sidebar_playlists = page
-                        .groups
-                        .iter()
-                        .flat_map(|g| &g.collections)
-                        .filter(|item| item.kind == "library-playlists" && item.can_edit)
-                        .cloned()
-                        .collect();
                 }
                 if let Err(error) = result
                     && self.page.as_ref().is_some_and(Result::is_ok)
@@ -881,21 +910,13 @@ impl Player {
                 }
             }
             Event::Playlists(id, result) => {
-                if let Ok(items) = &result
-                    && items.iter().all(|i| i.kind == "library-playlists" && i.can_edit)
-                    && !items.is_empty()
-                {
-                    self.sidebar_playlists = items.clone();
-                }
                 self.playlists.receive(id, result);
-            }
-            Event::SidebarPlaylists(Ok(items)) => {
-                self.sidebar_playlists = items;
             }
             Event::Pins(remote_pins) => {
                 if !remote_pins.is_empty() {
                     // Merge remote pins first, preserving any local-only pins up to the cap.
                     let mut merged = remote_pins;
+                    merged.truncate(crate::model::MAX_MUSIC_PINS);
                     for local in &self.settings.music_pins {
                         if merged.len() >= crate::model::MAX_MUSIC_PINS {
                             break;
@@ -936,11 +957,6 @@ impl Player {
                                 }
                             }
                         }
-                        for item in &mut self.sidebar_playlists {
-                            if item.id == playlist_id {
-                                item.art = Some(art_url.clone());
-                            }
-                        }
                         let mut pins_changed = false;
                         for pin in &mut self.settings.music_pins {
                             if pin.id == playlist_id {
@@ -975,7 +991,6 @@ impl Player {
                     self.pages.retain(|(query, _)| !matches!(query, ViewQuery::LibraryPlaylists)
                         && !matches!(query, ViewQuery::Collection(item) if item.kind == "library-playlists"));
                     if new_playlist { self.send(Command::LibraryIds); }
-                    self.send(Command::SidebarPlaylists);
                     let active = self.view == View::Collection && self.collection.as_ref()
                         .is_some_and(|current| current.kind == item.kind && current.id == item.id);
                     for location in self.navigation.iter_mut().chain(self.forward.iter_mut()) {
@@ -1462,6 +1477,26 @@ impl Player {
     /// Flushes the exact current playback position immediately before an orderly shutdown.
     pub(super) fn flush_position(&mut self) {
         self.persist_position(true);
+        if let Some(writer) = self.position_writer.take() {
+            writer.finish();
+        }
+    }
+
+    fn queue_position(&mut self, place: Option<crate::model::PlaybackPosition>) {
+        if self.file.as_os_str().is_empty() {
+            return;
+        }
+        if self.position_writer.is_none() {
+            self.position_writer = PositionWriter::start(self.file.clone());
+        }
+        if let Some(writer) = &self.position_writer
+            && writer.send.send(place.clone()).is_ok()
+        {
+            self.remembered = place;
+        } else {
+            self.position_writer = None;
+            crate::journal::warn("player", "playback position writer unavailable");
+        }
     }
 
     fn persist_position(&mut self, force: bool) {
@@ -1488,12 +1523,10 @@ impl Player {
             position_ms,
             playing,
         };
-        if self.remembered.as_ref() == Some(&place) {
+        if !force && self.remembered.as_ref() == Some(&place) {
             return;
         }
-        if place.save(&self.file).is_ok() {
-            self.remembered = Some(place);
-        }
+        self.queue_position(Some(place));
     }
 
     /// Restores the current song's saved position; pressing Play continues from there, and a
@@ -1641,7 +1674,6 @@ impl Player {
 
     pub(super) fn clear_catalog(&mut self) {
         self.playlists.disconnect();
-        self.sidebar_playlists.clear();
         self.artwork_uploading = None;
         self.authorized_devices = None;
         self.devices_loading = false;
@@ -1724,13 +1756,7 @@ impl Player {
             CollectionAction::Play => self.play_collection(tracks, false),
             CollectionAction::Shuffle => self.play_collection(tracks, true),
             CollectionAction::Next | CollectionAction::Append => {
-                let queue = &mut self.settings.queue.upcoming;
-                let index = if matches!(action, CollectionAction::Next) {
-                    0
-                } else {
-                    queue.len()
-                };
-                queue.splice(index..index, tracks);
+                self.settings.queue.enqueue(tracks, matches!(action, CollectionAction::Next));
                 self.changed();
                 self.notice(t("Треки добавлены в очередь."));
             }
@@ -1816,6 +1842,8 @@ impl Player {
             let ms = self.effective_crossfade_ms();
             if ms > 0 {
                 self.send(Command::Fade { to: self.effective_volume(), over: Duration::from_millis(ms) });
+            } else {
+                self.send(Command::Volume(self.effective_volume()));
             }
         }
     }
@@ -1829,7 +1857,7 @@ impl Player {
         if self.state.status != Playback::Idle || self.state.position > 0 {
             self.remembered = None;
             if !self.settings.read_only {
-                crate::model::PlaybackPosition::clear(&self.file);
+                self.queue_position(None);
             }
         }
         self.wave_pending = false;
@@ -1987,12 +2015,12 @@ impl Player {
             TrackAction::Play => self.play(track.clone()),
             TrackAction::Playlist => self.choose_playlist(vec![track.clone()]),
             TrackAction::Next => {
-                self.settings.queue.upcoming.insert(0, track.clone());
+                self.settings.queue.enqueue([track.clone()], true);
                 self.changed();
                 self.notice(t("Трек будет следующим в очереди."));
             }
             TrackAction::Queue => {
-                self.settings.queue.upcoming.push(track.clone());
+                self.settings.queue.enqueue([track.clone()], false);
                 self.changed();
                 self.notice(t("Трек добавлен в очередь."));
             }
@@ -2034,7 +2062,7 @@ impl Player {
         if playable.is_empty() {
             return;
         }
-        self.settings.queue.upcoming.splice(0..0, playable);
+        self.settings.queue.enqueue(playable, true);
         self.changed();
         self.notice(t("Треки будут следующими в очереди."));
     }
@@ -2047,7 +2075,7 @@ impl Player {
         if playable.is_empty() {
             return;
         }
-        self.settings.queue.upcoming.extend(playable);
+        self.settings.queue.enqueue(playable, false);
         self.changed();
         self.notice(t("Треки добавлены в очередь."));
     }
@@ -2143,8 +2171,14 @@ impl Player {
         FavoriteControl { active, busy, enabled: self.has_catalog() && key.is_some() && !busy, label, tooltip }
     }
 
+    fn pinned_id(&self, id: &str) -> Option<&str> {
+        self.settings.music_pins.iter()
+            .find(|pin| !id.is_empty() && (pin.id == id || pin.catalog_artist_id.as_deref() == Some(id)))
+            .map(|pin| pin.id.as_str())
+    }
+
     pub(super) fn is_pinned(&self, id: &str) -> bool {
-        !id.is_empty() && self.settings.music_pins.iter().any(|pin| pin.id == id)
+        self.pinned_id(id).is_some()
     }
 
     pub(super) fn toggle_pin_track(&mut self, track: &Track) {
@@ -2173,8 +2207,8 @@ impl Player {
         if item.id.is_empty() {
             return;
         }
-        if self.is_pinned(&item.id) {
-            self.remove_pin(&item.id.clone());
+        if let Some(id) = self.pinned_id(&item.id).map(str::to_owned) {
+            self.remove_pin(&id);
             return;
         }
         let Some(pin) = crate::catalog::pin_from_collection(item) else {
@@ -2202,18 +2236,6 @@ impl Player {
                 self.send(Command::PinRemove(id.to_owned()));
             }
             self.notice(t("Откреплено."));
-        }
-    }
-
-    pub(super) fn set_pin_action(&mut self, id: &str, action: Option<crate::model::PinClickAction>) {
-        if let Some(pin) = self.settings.music_pins.iter_mut().find(|p| p.id == id) {
-            pin.action = action;
-            self.changed();
-            if let Some(effective) = action
-                && self.has_catalog()
-            {
-                self.send(Command::PinAction(id.to_owned(), effective));
-            }
         }
     }
 
@@ -2630,11 +2652,15 @@ impl Player {
         }
     }
 
+    pub(super) fn confirm_queue_loss(&self) -> bool {
+        self.settings.confirm_queue && self.settings.queue.has_manual_tracks()
+    }
+
     pub(super) fn play_collection(&mut self, tracks: Vec<Track>, shuffle: bool) {
         if !self.playable() || tracks.is_empty() {
             return;
         }
-        if self.settings.confirm_queue && !self.settings.queue.upcoming.is_empty() {
+        if self.confirm_queue_loss() {
             self.confirmation = Some(Confirmation::ReplaceQueue { tracks, shuffle });
         } else {
             self.replace_queue(tracks, shuffle);
@@ -2665,7 +2691,7 @@ impl Player {
             );
         }
         tracks.insert(0, current.clone());
-        if self.settings.confirm_queue && !self.settings.queue.upcoming.is_empty() {
+        if self.confirm_queue_loss() {
             self.confirmation = Some(Confirmation::ReplaceLibraryQueue { tracks });
         } else {
             self.replace_library_queue(tracks);
@@ -2839,19 +2865,18 @@ impl Player {
         use crate::model::{CROSSFADE_MAX, CROSSFADE_MIN, CrossfadeMode};
         match self.settings.crossfade_mode {
             CrossfadeMode::Auto => {
-                if self.state.auto_fade_ms > 0 {
+                if self.duration() < 15_000 {
+                    0
+                } else if self.state.auto_fade_ms > 0 {
                     self.state.auto_fade_ms.clamp(1500, 10_000)
                 } else {
-                    4500
+                    4500.min(self.duration() / 4)
                 }
             }
             CrossfadeMode::Manual => {
                 u64::from(self.settings.crossfade.clamp(CROSSFADE_MIN, CROSSFADE_MAX)) * 1000
             }
-            CrossfadeMode::Off => {
-                // Backward-compatible with legacy tests mutating `settings.crossfade` directly.
-                u64::from(self.settings.crossfade.min(CROSSFADE_MAX)) * 1000
-            }
+            CrossfadeMode::Off => 0,
         }
     }
 
@@ -2862,9 +2887,8 @@ impl Player {
             CrossfadeMode::Off | CrossfadeMode::Auto => 0,
             CrossfadeMode::Manual => seconds.clamp(CROSSFADE_MIN, CROSSFADE_MAX),
         };
-        if mode == CrossfadeMode::Off {
-            self.cancel_fade();
-        }
+        self.cancel_fade();
+        self.state.auto_fade_ms = 0;
         self.send(Command::Crossfade(mode, self.settings.crossfade));
         self.changed();
     }
@@ -3163,6 +3187,39 @@ mod tests {
     }
 
     #[test]
+    fn queue_confirmation_follows_each_manual_copy_across_shuffle_and_restore() {
+        let mut p = signed_in();
+        p.settings.confirm_queue = true;
+        p.settings.queue.upcoming = vec![song("1")];
+        p.play_collection(vec![song("2"), song("3")], false);
+        assert!(p.confirmation.is_none());
+        p.track_action(&song("3"), TrackAction::Queue);
+        assert_eq!(p.settings.queue.jump(0), Some(song("3")));
+        assert!(p.confirm_queue_loss(), "the second copy is manual");
+        p.settings.queue.shuffle();
+        p.settings.queue = serde_json::from_slice(&serde_json::to_vec(&p.settings.queue).unwrap()).unwrap();
+        p.play_library_from(&[song("4")], 0);
+        assert!(matches!(p.confirmation.take(), Some(Confirmation::ReplaceLibraryQueue { .. })));
+        p.play_collection(vec![song("5")], true);
+        assert!(matches!(p.confirmation.take(), Some(Confirmation::ReplaceQueue { .. })));
+        p.track_action(&song("3"), TrackAction::Remove(0));
+        assert!(!p.confirm_queue_loss());
+        p.settings.queue.upcoming.push(song("3"));
+        p.track_action(&song("3"), TrackAction::Next);
+        assert_eq!(p.settings.queue.jump(0), Some(song("3")));
+        assert!(!p.confirm_queue_loss(), "the automatic copy is still queued");
+        p.queue_tracks_next(vec![song("6"), song("7")]);
+        p.queue_tracks_append(vec![song("8")]);
+        assert_eq!(p.settings.queue.upcoming.iter().map(|t| t.queued_by_user).collect::<Vec<_>>(),
+            [true, true, false, true]);
+        p.settings.confirm_queue = false;
+        assert!(!p.confirm_queue_loss());
+        p.replace_queue(vec![song("9"), song("10")], false);
+        p.settings.confirm_queue = true;
+        assert!(!p.confirm_queue_loss());
+    }
+
+    #[test]
     fn recovery_preserves_queue_position_and_does_not_count_song_twice() {
         let mut p = signed_in();
         let ready = p.connection.clone();
@@ -3293,7 +3350,7 @@ mod tests {
     #[test]
     fn loopy_fades_at_the_last_playable_section() {
         let mut p = signed_in();
-        p.settings.crossfade = 4;
+        p.set_crossfade(crate::model::CrossfadeMode::Manual, 4);
         p.settings.extensions.loopy_tracks.insert("1".into(), LoopMarkers {
             start: Some(1_000), end: Some(30_000), skips: vec![(20_000, 25_000), (25_000, 31_000)]
         });
@@ -3405,9 +3462,34 @@ mod tests {
     }
 
     #[test]
+    fn auto_fade_skips_short_tracks_and_cancels_when_settings_change() {
+        use crate::model::CrossfadeMode;
+        let mut p = signed_in();
+        p.set_crossfade(CrossfadeMode::Auto, 0);
+        p.launch(Track { duration: 200_000, ..song("1") });
+        p.state.status = Playback::Playing;
+        p.state.position = 198_000;
+        p.check_crossfade();
+        assert!(p.fade_out.is_some());
+        p.next(false);
+        p.launch(Track { duration: 9000, ..song("2") });
+        p.state.auto_fade_ms = 2500;
+        assert_eq!(p.effective_crossfade_ms(), 0);
+        p.set_crossfade(CrossfadeMode::Manual, 3);
+        assert_eq!(p.effective_crossfade_ms(), 3000);
+        p.state.status = Playback::Playing;
+        p.state.position = 8000;
+        p.check_crossfade();
+        assert!(p.fade_out.is_some());
+        p.set_crossfade(CrossfadeMode::Off, 0);
+        assert!(p.fade_out.is_none());
+        assert_eq!(p.effective_crossfade_ms(), 0);
+    }
+
+    #[test]
     fn crossfade_starts_in_the_last_seconds_and_a_skip_fades_the_next_song_in() {
         let mut player = signed_in();
-        player.settings.crossfade = 4;
+        player.set_crossfade(crate::model::CrossfadeMode::Manual, 4);
         player.launch(Track { duration: 200_000, ..song("1") });
         player.settings.queue.upcoming.push(Track { duration: 200_000, ..song("2") });
         let playing_at = |player: &mut Player, position| {
@@ -3439,10 +3521,10 @@ mod tests {
         player.check_crossfade();
         assert_eq!(player.fade_out, None);
         player.settings.repeat = Repeat::default();
-        player.settings.crossfade = 0;
+        player.set_crossfade(crate::model::CrossfadeMode::Off, 0);
         player.check_crossfade();
         assert_eq!(player.fade_out, None);
-        player.settings.crossfade = 12;
+        player.set_crossfade(crate::model::CrossfadeMode::Manual, 12);
         player.state.duration = 30_000;
         playing_at(&mut player, 25_000);
         player.check_crossfade();
@@ -3687,6 +3769,7 @@ mod tests {
         };
         before.synced = Instant::now();
         before.remember_position();
+        before.position_writer.take().unwrap().finish();
 
         let ready = || Connection::Ready {
             store: Some("us".to_owned()),
@@ -3726,6 +3809,12 @@ mod tests {
         paused_restart.receive(Event::Connection(ready()));
         assert_eq!(paused_restart.state.status, Playback::Idle);
         assert_eq!(paused_restart.state.position, 95_000);
+
+        before.state.position = 101_000;
+        before.remember_position();
+        before.stop();
+        before.position_writer.take().unwrap().finish();
+        assert!(crate::model::PlaybackPosition::load_for(&before.file, "42", track.duration).is_none());
     }
 
     #[test]

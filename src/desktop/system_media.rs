@@ -418,7 +418,7 @@ mod platform {
                 DIB_RGB_COLORS, DeleteObject,
             },
             System::{
-                Com::{CLSCTX_INPROC_SERVER, COINIT_APARTMENTTHREADED, CoCreateInstance, CoInitializeEx},
+                Com::{CLSCTX_INPROC_SERVER, COINIT_APARTMENTTHREADED, CoCreateInstance, CoInitializeEx, CoUninitialize},
                 WinRT::ISystemMediaTransportControlsInterop,
             },
             UI::{
@@ -554,16 +554,25 @@ mod platform {
         });
     }
 
+    struct Apartment;
+
+    impl Drop for Apartment {
+        fn drop(&mut self) {
+            // SAFETY: balances S_OK and S_FALSE on the window thread, after releasing COM objects.
+            unsafe { CoUninitialize() };
+        }
+    }
+
     fn attach(hwnd: HWND) {
         crate::watchdog::register_window(hwnd.0 as isize);
         // SAFETY: COM is used on this thread from here on; an existing apartment is kept.
-        let _ = unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED) };
+        let apartment = unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED) }.is_ok().then(|| Apartment);
         // SAFETY: a static NUL-terminated string.
         let created = unsafe { RegisterWindowMessageW(w!("TaskbarButtonCreated")) };
         BUTTON_CREATED.store(created, Ordering::Relaxed);
         // SAFETY: a static NUL-terminated string.
         REOPEN.store(unsafe { RegisterWindowMessageW(crate::instance::REOPEN_MESSAGE) }, Ordering::Relaxed);
-        let backend = Backend::new(hwnd);
+        let backend = Backend::new(hwnd, apartment);
         BACKEND.with(|slot| {
             if let Ok(mut slot) = slot.try_borrow_mut() {
                 *slot = Some(backend);
@@ -799,35 +808,48 @@ mod platform {
         }
     }
 
-    struct Icons {
-        previous: HICON,
-        play: HICON,
-        pause: HICON,
-        next: HICON,
+    struct OwnedIcon(HICON);
+
+    impl Drop for OwnedIcon {
+        fn drop(&mut self) {
+            // SAFETY: only created from our CreateIconIndirect, never from a shared icon.
+            let _ = unsafe { DestroyIcon(self.0) };
+        }
+    }
+
+    struct Icons<T = OwnedIcon> {
+        previous: T,
+        play: T,
+        pause: T,
+        next: T,
+    }
+
+    impl<T> Icons<T> {
+        fn build(mut make: impl FnMut(Glyph) -> Option<T>) -> Option<Self> {
+            // Each successful allocation is owned immediately, even if a later one fails.
+            Some(Self {
+                previous: make(Glyph::Previous)?,
+                play: make(Glyph::Play)?,
+                pause: make(Glyph::Pause)?,
+                next: make(Glyph::Next)?,
+            })
+        }
     }
 
     impl Icons {
         fn new() -> Option<Self> {
             // SAFETY: a plain metric query.
             let size = unsafe { GetSystemMetrics(SM_CXSMICON) }.clamp(16, 64) as u32;
-            Some(Self {
-                previous: icon(Glyph::Previous, size)?,
-                play: icon(Glyph::Play, size)?,
-                pause: icon(Glyph::Pause, size)?,
-                next: icon(Glyph::Next, size)?,
-            })
+            Self::build(|glyph| icon(glyph, size).map(OwnedIcon))
         }
     }
 
-    impl Drop for Icons {
-        fn drop(&mut self) {
-            for icon in [self.previous, self.play, self.pause, self.next] {
-                if !icon.is_invalid() {
-                    // SAFETY: each icon was created by `icon` and is destroyed once.
-                    let _ = unsafe { DestroyIcon(icon) };
-                }
-            }
-        }
+    #[test]
+    fn partial_taskbar_icon_failure_releases_earlier_allocations() {
+        let handle = std::rc::Rc::new(());
+        let icons = Icons::build(|glyph| (!matches!(glyph, Glyph::Next)).then(|| handle.clone()));
+        assert!(icons.is_none());
+        assert_eq!(std::rc::Rc::strong_count(&handle), 1);
     }
 
     /// A 32-bit icon from `glyph`, drawn in code.
@@ -891,10 +913,12 @@ mod platform {
         shown: Option<NowPlaying>,
         last_taskbar: Option<TaskbarState>,
         timeline: Timeline,
+        // Keep this last so the controls and taskbar release their interfaces first.
+        _apartment: Option<Apartment>,
     }
 
     impl Backend {
-        fn new(hwnd: HWND) -> Self {
+        fn new(hwnd: HWND, apartment: Option<Apartment>) -> Self {
             let controls = Controls::new(hwnd)
                 .inspect_err(|error| crate::journal::warn("media", format!("system media controls unavailable: {error}")))
                 .ok();
@@ -915,6 +939,7 @@ mod platform {
                 shown: None,
                 last_taskbar: None,
                 timeline: Timeline::default(),
+                _apartment: apartment,
             }
         }
 
@@ -928,10 +953,10 @@ mod platform {
             let specs = state.specs();
             let to_thumb = |spec: super::ButtonSpec| {
                 let hicon = match spec.glyph {
-                    Glyph::Previous => icons.previous,
-                    Glyph::Play => icons.play,
-                    Glyph::Pause => icons.pause,
-                    Glyph::Next => icons.next,
+                    Glyph::Previous => icons.previous.0,
+                    Glyph::Play => icons.play.0,
+                    Glyph::Pause => icons.pause.0,
+                    Glyph::Next => icons.next.0,
                 };
                 THUMBBUTTON {
                     dwMask: THB_ICON | THB_TOOLTIP | THB_FLAGS,

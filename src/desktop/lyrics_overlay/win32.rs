@@ -140,7 +140,7 @@ impl OverlayHost {
             })
             .ok()?;
 
-        let raw = ready_rx.recv().ok()?;
+        let raw = ready_rx.recv_timeout(Duration::from_secs(5)).ok()?;
         if raw == 0 {
             return None;
         }
@@ -172,6 +172,12 @@ impl OverlayHost {
 
     pub(super) fn shutdown(&self) {
         self.send(OverlayCommand::Shutdown);
+    }
+}
+
+impl Drop for OverlayHost {
+    fn drop(&mut self) {
+        self.shutdown();
     }
 }
 
@@ -209,13 +215,18 @@ impl DibSurface {
             };
             let mut bits = null_mut();
             let bitmap = match CreateDIBSection(Some(dc), &info, DIB_RGB_COLORS, &mut bits, None, 0) {
-                Ok(bitmap) if !bitmap.is_invalid() && !bits.is_null() => bitmap,
+                Ok(bitmap) if !bitmap.is_invalid() => bitmap,
                 _ => {
                     let _ = DeleteDC(dc);
                     return None;
                 }
             };
             let previous = SelectObject(dc, HGDIOBJ(bitmap.0));
+            if previous.is_invalid() || bits.is_null() {
+                let _ = DeleteDC(dc);
+                let _ = DeleteObject(HGDIOBJ(bitmap.0));
+                return None;
+            }
             Some(Self {
                 dc,
                 bitmap,
@@ -1083,8 +1094,8 @@ unsafe fn apply_line_highlight(
     muted: &windows::Win32::Graphics::Direct2D::ID2D1SolidColorBrush,
     accent: [u8; 3],
 ) {
-    let bright_unk: IUnknown = bright.cast().unwrap();
-    let muted_unk: IUnknown = muted.cast().unwrap();
+    let Ok(bright_unk) = bright.cast::<IUnknown>() else { return };
+    let Ok(muted_unk) = muted.cast::<IUnknown>() else { return };
 
     if !line.word_timed {
         // Line-timed lyrics: sweep smoothly from bright accent-tinted white to soft readable white.
@@ -1342,7 +1353,10 @@ fn run_thread(
     // SAFETY: Dedicated STA thread initializes COM, registers the overlay window class,
     // creates the layered popup HWND, and runs its message loop until `WM_QUIT`.
     unsafe {
-        let _ = CoInitializeEx(None, COINIT_APARTMENTTHREADED);
+        if CoInitializeEx(None, COINIT_APARTMENTTHREADED).is_err() {
+            let _ = ready_tx.send(0);
+            return;
+        }
         let Some(renderer) = D2dRenderer::new() else {
             let _ = ready_tx.send(0);
             CoUninitialize();
@@ -1381,6 +1395,7 @@ fn run_thread(
             Ok(hwnd) if !hwnd.is_invalid() => hwnd,
             _ => {
                 let _ = ready_tx.send(0);
+                drop(renderer);
                 CoUninitialize();
                 return;
             }
@@ -1410,25 +1425,38 @@ fn run_thread(
             hotkeys: [None; 3],
             requested: [None; 3],
         }));
-        let raw_state = Box::into_raw(state);
-        SetWindowLongPtrW(hwnd, GWL_USERDATA, raw_state as isize);
+        // The loop owns the state. WM_DESTROY can run inside another callback,
+        // so freeing it there could invalidate an outstanding RefCell borrow.
+        let raw_state = std::ptr::from_ref(state.as_ref()) as isize;
+        SetWindowLongPtrW(hwnd, GWL_USERDATA, raw_state);
+        if GetWindowLongPtrW(hwnd, GWL_USERDATA) != raw_state {
+            let _ = DestroyWindow(hwnd);
+            drop(state);
+            CoUninitialize();
+            return;
+        }
 
         let raw_hwnd = hwnd.0 as isize;
         hwnd_slot.store(raw_hwnd, Ordering::Release);
-        let _ = ready_tx.send(raw_hwnd);
+        let ready = ready_tx.send(raw_hwnd).is_ok();
 
         // Drain anything already queued before `ready_tx` returned.
         let _ = PostMessageW(Some(hwnd), WM_APP_COMMAND, WPARAM(0), LPARAM(0));
 
         let mut msg = MSG::default();
-        while GetMessageW(&mut msg, None, 0, 0).0 > 0 {
+        while ready && GetMessageW(&mut msg, None, 0, 0).0 > 0 {
             if quick_search::key(&msg) { continue; }
             let _ = TranslateMessage(&msg);
             DispatchMessageW(&msg);
         }
 
+        if GetWindowLongPtrW(hwnd, GWL_USERDATA) == raw_state {
+            SetWindowLongPtrW(hwnd, GWL_USERDATA, 0);
+            let _ = DestroyWindow(hwnd);
+        }
         quick_search::shutdown();
         hwnd_slot.store(0, Ordering::Release);
+        drop(state);
         CoUninitialize();
     }
 }
@@ -1440,7 +1468,7 @@ unsafe extern "system" fn wnd_proc(
     lparam: LPARAM,
 ) -> LRESULT {
     // SAFETY: `GWL_USERDATA` holds the `RefCell<WindowState>` pointer installed after
-    // `CreateWindowExW` and cleared/freed in `WM_DESTROY`. Never hold a borrow across
+    // `CreateWindowExW` and cleared in `WM_DESTROY`. Never hold a borrow across
     // `DestroyWindow`, `SendMessageW`, `ReleaseCapture`, or `DefWindowProcW`, and never
     // dereference `state_ptr` on unhandled messages.
     let state_ptr = unsafe { GetWindowLongPtrW(hwnd, GWL_USERDATA) as *mut RefCell<WindowState> };
@@ -1642,14 +1670,15 @@ unsafe extern "system" fn wnd_proc(
             LRESULT(0)
         }
         WM_DESTROY => {
-            // SAFETY: Clear `GWL_USERDATA` before reclaiming `Box` so no re-entrant message can
-            // observe a freed pointer, mark `hwnd_slot` closed, unregister hotkeys, then quit.
+            // SAFETY: WindowState remains owned by run_thread until dispatch returns.
             unsafe {
                 SetWindowLongPtrW(hwnd, GWL_USERDATA, 0);
-                let mut state = Box::from_raw(state_ptr).into_inner();
-                state.hwnd_slot.store(0, Ordering::Release);
-                state.unregister_hotkeys();
-                drop(state);
+                if let Ok(mut state) = (&*state_ptr).try_borrow_mut() {
+                    state.hwnd_slot.store(0, Ordering::Release);
+                    state.stop_slide();
+                    state.unregister_hotkeys();
+                }
+                let _ = KillTimer(Some(hwnd), LOCK_FLASH_TIMER_ID);
                 PostQuitMessage(0);
             }
             LRESULT(0)
@@ -1735,6 +1764,24 @@ mod tests {
             reserve().unwrap();
             UnregisterHotKey(None, 77).unwrap();
         }
+        host.shutdown();
+    }
+
+    #[test]
+    fn overlay_click_through_and_close_release_the_window() {
+        let (tx, _rx) = tokio::sync::mpsc::unbounded_channel();
+        let host = OverlayHost::start(tx).unwrap();
+        let hwnd = HWND(host.hwnd.load(Ordering::Acquire) as _);
+        for locked in [true, false, true] {
+            let mut next = frame(0, "Łódź 音楽", "Текст");
+            next.settings.click_through = locked;
+            host.send(OverlayCommand::Render(next));
+            inspect(&host);
+            let style = unsafe { GetWindowLongPtrW(hwnd, GWL_EXSTYLE) } as u32;
+            assert_eq!(style & WS_EX_TRANSPARENT.0 != 0, locked);
+        }
+        unsafe { SendMessageW(hwnd, WM_CLOSE, None, None); }
+        assert_eq!(host.hwnd.load(Ordering::Acquire), 0);
         host.shutdown();
     }
 

@@ -279,10 +279,9 @@ impl Catalog {
             if let Some(file) = playlists::custom_art_file(&edit.track_id) {
                 let save_jpeg = jpeg;
                 tokio::task::spawn_blocking(move || -> std::io::Result<()> {
-                    if let Some(parent) = file.parent() {
-                        std::fs::create_dir_all(parent)?;
-                    }
-                    let mut tmp = tempfile::NamedTempFile::new_in(file.parent().unwrap())?;
+                    let parent = file.parent().ok_or(std::io::ErrorKind::InvalidInput)?;
+                    std::fs::create_dir_all(parent)?;
+                    let mut tmp = tempfile::NamedTempFile::new_in(parent)?;
                     std::io::Write::write_all(&mut tmp, &save_jpeg)?;
                     tmp.as_file().sync_all()?;
                     tmp.persist(&file).map_err(|e| e.error)?;

@@ -1,4 +1,5 @@
 /target/
+/assets/plugins/*/logic/target/
 /juniper-settings.json
 /dist/
 /.claude/

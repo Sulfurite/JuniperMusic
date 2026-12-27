@@ -112,21 +112,35 @@ fn is_seek(last: u64, position: u64, elapsed: u64) -> bool {
     last.saturating_sub(position) > CLOCK_JITTER_MS || position.abs_diff(last) > elapsed.saturating_add(225)
 }
 
+fn background_start(group: &crate::lyrics::VocalGroup) -> Option<u64> {
+    group.time.into_iter().chain(group.words.first().map(|word| word.time)).min()
+}
+
 impl Entry {
     fn collect(
         lines: &[Line],
         duration: u64,
-        synthesize_interludes: bool,
+        spicy: bool,
         minimal: bool,
     ) -> Vec<Self> {
         let gap = if minimal { 5000 } else { 3000 };
         let mut entries = Vec::with_capacity(lines.len());
         let mut covered_until = 0;
+        let mut previous_start = 0;
         for (index, line) in lines.iter().enumerate() {
-            if synthesize_interludes && line.time.saturating_sub(covered_until) >= gap {
+            // Only Spicy renders backing vocals. Use the first audible cue before
+            // inserting pauses, without moving the lead or reordering rows.
+            let mut start = line.time;
+            if spicy && !line.text.is_empty()
+                && let Some(early) = line.background.iter().filter_map(background_start).min()
+            {
+                start = start.min(early.max(previous_start));
+            }
+            previous_start = start;
+            if spicy && start.saturating_sub(covered_until) >= gap {
                 entries.push(Self {
                     start: covered_until,
-                    end: line.time,
+                    end: start,
                     line: None,
                 });
             }
@@ -162,7 +176,7 @@ impl Entry {
                 .max(vocal_end)
                 .max(line.time);
             entries.push(Self {
-                start: line.time,
+                start,
                 end,
                 line: (!line.text.is_empty()).then_some(index),
             });
@@ -484,7 +498,7 @@ fn LyricLine(
             None
         },
         Cue {
-            start: entry.start,
+            start: line.time,
             end: line.end.unwrap_or(entry.end),
             letter: None,
         },
@@ -505,7 +519,7 @@ fn LyricLine(
                 if bilingual && options.romanization == LyricsRomanization::Under && let Some(text) = &line.romanized {
                     span { class: "lyric-secondary",
                         Vocal { visual: vocal(&line.text, &line.words, Some(text),
-                            Cue { start: entry.start, end: entry.end, letter: None }, options, false),
+                            Cue { start: line.time, end: entry.end, letter: None }, options, false),
                             options, clock: clock.clone(), state, opposite: line.opposite_aligned, scale: 0.55,
                         }
                     }
@@ -517,7 +531,7 @@ fn LyricLine(
             if options.spicy {
                 for (group_index, group) in line.background.iter().enumerate() {
                     {
-                        let start = group.time.or_else(|| group.words.first().map(|word| word.time)).unwrap_or(entry.start);
+                        let start = background_start(group).unwrap_or(entry.start);
                         let end = group.end.or_else(|| group.words.last().and_then(|word| word.end)).unwrap_or(entry.end);
                         let romanized = (bilingual && options.romanization == LyricsRomanization::Replace).then_some(group.romanized.as_deref()).flatten();
                         rsx! {
@@ -831,6 +845,38 @@ mod tests {
             text: "x".into(),
             ..Default::default()
         }
+    }
+
+    #[test]
+    fn a_background_vocal_ahead_of_the_lead_opens_the_row() {
+        use crate::lyrics::VocalGroup;
+        let line = |time, end| Line { time, end: Some(end), text: "lead".into(), ..Default::default() };
+        let mut second = line(9000, 11000);
+        second.background = vec![VocalGroup { time: Some(7000), end: Some(8500), text: "ah".into(), ..Default::default() }];
+        let lines = [line(1000, 3000), second];
+        let entries = Entry::collect(&lines, 12000, true, false);
+        assert_eq!(Entry::collect(&lines, 12000, false, false)[1].start, 9000);
+        let row = entries.iter().position(|entry| entry.line == Some(1)).unwrap();
+        assert_eq!((entries[row].start, entries[row].end), (7000, 11000));
+        assert!(entries[row - 1].line.is_none() && entries[row - 1].end == 7000, "the pause makes way");
+        assert_eq!(Cursor::at(&entries, 7500).singing, Some(row));
+    }
+
+    #[test]
+    fn early_word_shortens_the_gap_without_creating_a_spurious_interlude() {
+        let mut second = line(9000, Some(11000));
+        second.background.push(crate::lyrics::VocalGroup {
+            time: Some(7500),
+            words: vec![Word {
+                time: 4500, end: Some(4900), text: "ah".into(),
+                romanized: None, part_of_word: false, romanized_part_of_word: false,
+            }],
+            ..Default::default()
+        });
+        let entries = Entry::collect(&[line(1000, Some(3000)), second], 12000, true, false);
+        assert_eq!(entries.len(), 2);
+        assert_eq!(entries[1].start, 4500);
+        assert_eq!(Cursor::at(&entries, 4600).singing, Some(1));
     }
 
     #[test]

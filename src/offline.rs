@@ -65,7 +65,7 @@ impl OfflineIndex {
     }
 
     pub fn total_bytes(&self) -> u64 {
-        self.entries.iter().map(|e| e.bytes).sum()
+        self.entries.iter().fold(0_u64, |sum, e| sum.saturating_add(e.bytes))
     }
 
     pub fn tracks(&self) -> Vec<Track> {
@@ -85,12 +85,14 @@ impl OfflineIndex {
         if limit_mb == 0 {
             return Vec::new();
         }
-        let max_bytes = limit_mb.saturating_mul(1024 * 1024);
+        let max_bytes = u128::from(limit_mb) * 1024 * 1024;
+        let mut total: u128 = self.entries.iter().map(|entry| u128::from(entry.bytes)).sum();
         let mut evicted = Vec::new();
-        while self.total_bytes() > max_bytes {
+        while total > max_bytes {
             let Some(oldest) = self.entries.pop() else {
                 break;
             };
+            total -= u128::from(oldest.bytes);
             evicted.push(oldest.track.id);
         }
         evicted
@@ -142,6 +144,16 @@ mod tests {
             bytes,
             downloaded_at: at,
         }
+    }
+
+    #[test]
+    fn oversized_metadata_does_not_wrap_or_disable_eviction() {
+        let mut idx = OfflineIndex::default();
+        idx.upsert(sample("1", u64::MAX, 1));
+        idx.upsert(sample("2", 10, 2));
+        assert_eq!(idx.total_bytes(), u64::MAX);
+        assert_eq!(idx.enforce_limit_mb(1), ["1"]);
+        assert_eq!(idx.total_bytes(), 10);
     }
 
     #[test]

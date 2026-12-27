@@ -211,7 +211,6 @@ pub(super) fn Tracks(
     let can_playlist =
         player.has_catalog() && !player.playlists.busy() && !catalog_selected.is_empty();
     let playlists_busy = player.playlists.busy();
-    let drag_selected = Arc::new(selected_tracks.clone());
     let next_tracks = playable_selected.clone();
     let append_tracks = playable_selected;
     let playlist_tracks = catalog_selected;
@@ -311,7 +310,6 @@ pub(super) fn Tracks(
                     library_order: library_order.clone(),
                     selectable,
                     selected: selected_set.contains(&index),
-                    drag_selected: drag_selected.clone(),
                     list_id,
                     order_indices: order_indices.clone(),
                 }
@@ -351,7 +349,6 @@ pub(super) fn TrackRow(
     library_order: Option<Arc<Vec<Track>>>,
     selectable: bool,
     selected: bool,
-    drag_selected: Arc<Vec<Track>>,
     list_id: u64,
     order_indices: Arc<Vec<usize>>,
 ) -> Element {
@@ -398,13 +395,10 @@ pub(super) fn TrackRow(
     let editable = playlist && player.view == View::Collection
         && player.page.as_ref().and_then(|p| p.as_ref().ok()).and_then(|page| page.collection.as_ref()).is_some_and(|item| item.can_edit);
     let draggable = editable && !player.playlists.busy();
-    let can_drag_to_sidebar = selectable && !player.playlists.busy() && (track.in_catalog() || (selected && drag_selected.iter().any(Track::in_catalog)));
-    let can_start_drag = draggable || can_drag_to_sidebar;
     let marker = use_memo(move || playlist.then(|| drag::marker(index)).flatten());
     let mut context = menu.on_context_down(ui);
     let row_order = order_indices.clone();
     let name_order = order_indices;
-    let drag_track = track.clone();
     rsx! {
         div { class: "track-row track-grid", "data-active": active.to_string(),
             "data-selected": selected.then_some("true"),
@@ -414,19 +408,11 @@ pub(super) fn TrackRow(
                 let mods = event.modifiers();
                 let selecting = selectable
                     && (mods.contains(Modifiers::CONTROL) || mods.contains(Modifiers::SHIFT));
-                if can_start_drag && !selecting {
-                    let multi = selected && drag_selected.len() > 1;
-                    let payload = if multi {
-                        drag_selected.as_ref().clone()
-                    } else {
-                        vec![drag_track.clone()]
-                    };
-                    drag::start(ui, index, draggable && !multi, payload, &event);
-                }
+                if draggable && !selecting { drag::start(ui, index, &event); }
                 context(event);
             },
-            onmousemove: move |event| if can_start_drag { drag::over(ui, index, event); },
-            onmouseup: move |event| if can_start_drag { drag::release(ui, index, event); },
+            onmousemove: move |event| if draggable { drag::over(ui, index, event); },
+            onmouseup: move |event| if draggable { drag::release(ui, index, event); },
             onclick: move |event| {
                 if !selectable {
                     return;

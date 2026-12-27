@@ -1,4 +1,4 @@
-//! Apple Music Library Pins (`/v1/me/library/pins`): fetch, add, remove, and action sync.
+//! Apple Music Library Pins (`/v1/me/library/pins`): fetch, add and remove.
 
 use super::*;
 use crate::model::{MAX_MUSIC_PINS, MusicPin, PinClickAction, PinKind};
@@ -9,14 +9,6 @@ fn valid_pin_id(id: &str) -> bool {
         && id
             .bytes()
             .all(|c| c.is_ascii_alphanumeric() || matches!(c, b'.' | b'-' | b'_'))
-}
-
-fn wire_pin_action(action: PinClickAction) -> &'static str {
-    match action {
-        PinClickAction::Open => "goToItem",
-        PinClickAction::Play => "play",
-        PinClickAction::Shuffle => "shuffle",
-    }
 }
 
 fn parse_pin_action(raw: Option<&str>) -> Option<PinClickAction> {
@@ -58,7 +50,7 @@ struct LibraryPinMeta {
 fn parse_pins_json(raw: &str, store: &str) -> Result<Vec<MusicPin>, ApiError> {
     let parsed: PinResponse = serde_json::from_str(raw).map_err(|_| ApiError::Invalid)?;
     let mut pins = Vec::new();
-    for entry in parsed.data.into_iter().take(MAX_MUSIC_PINS) {
+    for entry in parsed.data {
         let action = entry
             .meta
             .as_ref()
@@ -72,6 +64,7 @@ fn parse_pins_json(raw: &str, store: &str) -> Result<Vec<MusicPin>, ApiError> {
                     entry.resource.id.clone()
                 },
                 kind: PinKind::Track,
+                catalog_artist_id: None,
                 resource_kind: entry.resource.kind.clone(),
                 name: track.title.clone(),
                 subtitle: track.artist.clone(),
@@ -84,6 +77,7 @@ fn parse_pins_json(raw: &str, store: &str) -> Result<Vec<MusicPin>, ApiError> {
             "albums" | "library-albums" => entry.resource.collection(store).map(|c| MusicPin {
                 id: c.id,
                 kind: PinKind::Album,
+                catalog_artist_id: None,
                 resource_kind: c.kind,
                 name: c.name,
                 subtitle: c.artist,
@@ -97,6 +91,7 @@ fn parse_pins_json(raw: &str, store: &str) -> Result<Vec<MusicPin>, ApiError> {
                 entry.resource.collection(store).map(|c| MusicPin {
                     id: c.id,
                     kind: PinKind::Playlist,
+                    catalog_artist_id: None,
                     resource_kind: c.kind,
                     name: c.name,
                     subtitle: c.artist,
@@ -110,6 +105,7 @@ fn parse_pins_json(raw: &str, store: &str) -> Result<Vec<MusicPin>, ApiError> {
             "artists" | "library-artists" => entry.resource.collection(store).map(|c| MusicPin {
                 id: c.id,
                 kind: PinKind::Artist,
+                catalog_artist_id: c.artist_id,
                 resource_kind: c.kind,
                 name: c.name,
                 subtitle: String::new(),
@@ -127,6 +123,9 @@ fn parse_pins_json(raw: &str, store: &str) -> Result<Vec<MusicPin>, ApiError> {
             && !pins.iter().any(|existing: &MusicPin| existing.id == pin.id)
         {
             pins.push(pin);
+            if pins.len() == MAX_MUSIC_PINS {
+                break;
+            }
         }
     }
     Ok(pins)
@@ -146,9 +145,13 @@ pub fn pin_to_collection(pin: &MusicPin) -> Option<Collection> {
             PinKind::Track => return None,
         }
     };
+    let catalog = pin.catalog_artist_id.as_deref().filter(|id| {
+        kind == "library-artists" && !id.is_empty() && id.bytes().all(|b| b.is_ascii_digit())
+    });
     Some(Collection {
-        id: pin.id.clone(),
-        kind,
+        id: catalog.unwrap_or(&pin.id).to_owned(),
+        // Resolve older r.* pins through the catalog too, even without a saved link.
+        kind: if kind == "library-artists" { "artists".into() } else { kind },
         name: pin.name.clone(),
         artist: pin.subtitle.clone(),
         store: pin.store.clone(),
@@ -161,6 +164,7 @@ pub fn pin_to_collection(pin: &MusicPin) -> Option<Collection> {
 pub fn pin_from_track(track: &Track) -> MusicPin {
     MusicPin {
         id: track.id.clone(),
+        catalog_artist_id: None,
         kind: PinKind::Track,
         resource_kind: if track.uploaded() {
             "library-songs".into()
@@ -189,6 +193,7 @@ pub fn pin_from_collection(item: &Collection) -> Option<MusicPin> {
     }
     Some(MusicPin {
         id: item.id.clone(),
+        catalog_artist_id: item.artist_id.clone().filter(|_| item.kind == "library-artists"),
         kind,
         resource_kind: item.kind.clone(),
         name: item.name.clone(),
@@ -283,25 +288,6 @@ impl Catalog {
         Ok(())
     }
 
-    pub async fn set_pin_action(&self, id: &str, action: PinClickAction) -> Result<(), ApiError> {
-        let url = Self::pin_url(Some(id))?;
-        self.check_rate_limit().await?;
-        let response = self
-            .authorized(Method::PATCH, url)
-            .query(&[("action", wire_pin_action(action))])
-            .header(reqwest::header::CONTENT_LENGTH, "0")
-            .body(Vec::new())
-            .send()
-            .await
-            .map_err(network_error)?;
-        if response.status() == StatusCode::TOO_MANY_REQUESTS {
-            self.record_rate_limit(response.headers());
-            return Err(ApiError::RateLimited);
-        }
-        checked_response(response)?;
-        self.invalidate_get_cache_containing("/v1/me/library/pins");
-        Ok(())
-    }
 }
 
 #[cfg(test)]
@@ -339,6 +325,7 @@ mod tests {
                 {
                     "id": "r.art1",
                     "type": "library-artists",
+                    "relationships": {"catalog":{"data":[{"id":"909","type":"artists","attributes":{"name":"Echo"}}]}},
                     "attributes": { "name": "Echo" }
                 }
             ]
@@ -354,17 +341,17 @@ mod tests {
         assert!(pins[2].can_edit);
         assert_eq!(pins[2].action, Some(PinClickAction::Open));
         assert_eq!(pins[3].kind, PinKind::Artist);
+        assert_eq!(pins[3].id, "r.art1");
+        let artist = pin_to_collection(&pins[3]).unwrap();
+        assert_eq!((artist.kind.as_str(), artist.id.as_str()), ("artists", "909"));
         assert_eq!(pins[3].action, None);
     }
 
     #[test]
-    fn rejects_invalid_pin_ids_and_maps_actions() {
+    fn rejects_invalid_pin_ids() {
         assert!(!valid_pin_id(""));
         assert!(!valid_pin_id(".."));
         assert!(!valid_pin_id("p.1/../other"));
         assert!(valid_pin_id("p.abc-123_X"));
-        assert_eq!(wire_pin_action(PinClickAction::Open), "goToItem");
-        assert_eq!(wire_pin_action(PinClickAction::Play), "play");
-        assert_eq!(wire_pin_action(PinClickAction::Shuffle), "shuffle");
     }
 }

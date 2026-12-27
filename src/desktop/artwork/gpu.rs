@@ -3,24 +3,24 @@ use dioxus::native::{CustomPaintCtx, CustomPaintSource, DeviceHandle, TextureHan
 use super::LatestFrame;
 use crate::motion::DecodedFrame;
 
-const MAX_TEXTURE_EDGE: u32 = 768;
-
-fn bounded_canvas(width: u32, height: u32) -> (u32, u32) {
+fn bounded_canvas(width: u32, height: u32, large: bool) -> (u32, u32) {
+    let limit: u32 = if large { 1440 } else { 768 };
     let edge = width.max(height);
-    if edge <= MAX_TEXTURE_EDGE {
+    if edge <= limit {
         return (width, height);
     }
     let scale =
-        |side| ((u64::from(side) * u64::from(MAX_TEXTURE_EDGE)) / u64::from(edge)).max(1) as u32;
+        |side| ((u64::from(side) * u64::from(limit)) / u64::from(edge)).max(1) as u32;
     (scale(width), scale(height))
 }
 
-pub(super) fn use_frame_source(latest: LatestFrame) -> u64 {
-    use_wgpu(move || VideoPainter { latest, gpu: None })
+pub(super) fn use_frame_source(latest: LatestFrame, large: bool) -> u64 {
+    use_wgpu(move || VideoPainter { latest, large, gpu: None })
 }
 
 struct VideoPainter {
     latest: LatestFrame,
+    large: bool,
     gpu: Option<VideoGpu>,
 }
 
@@ -47,7 +47,7 @@ impl CustomPaintSource for VideoPainter {
             }
             return None;
         }
-        let (width, height) = bounded_canvas(width, height);
+        let (width, height) = bounded_canvas(width, height, self.large);
         let frame = self.latest.take();
         if let Some(frame) = frame.as_ref() {
             gpu.upload(frame);
@@ -285,9 +285,10 @@ mod tests {
 
     #[test]
     fn bounds_gpu_backing_without_distorting_canvas_aspect() {
-        assert_eq!(bounded_canvas(350, 280), (350, 280));
-        assert_eq!(bounded_canvas(2560, 1440), (768, 432));
-        assert_eq!(bounded_canvas(1440, 2560), (432, 768));
-        assert_eq!(bounded_canvas(1, u32::MAX), (1, 768));
+        assert_eq!(bounded_canvas(350, 280, false), (350, 280));
+        assert_eq!(bounded_canvas(2560, 1440, false), (768, 432));
+        assert_eq!(bounded_canvas(2560, 1440, true), (1440, 810));
+        assert_eq!(bounded_canvas(1440, 2560, true), (810, 1440));
+        assert_eq!(bounded_canvas(1, u32::MAX, true), (1, 1440));
     }
 }

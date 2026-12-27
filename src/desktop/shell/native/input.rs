@@ -151,15 +151,14 @@ pub(super) fn wheel(
     changed
 }
 
-/// Where a wheel at `(x, y)` scrolls: the hovered node, or what lies under the pointer when
-/// nothing is hovered yet.
+/// A menu, route change or zoom may leave :hover on a different scroller.
+/// Hit-test the current layout, even when the pointer hasn't moved.
 pub(super) fn wheel_target(doc: &BaseDocument, (x, y): (f32, f32)) -> Option<usize> {
-    doc.get_hover_node_id().or_else(|| {
-        let scroll = doc.viewport_scroll();
-        let zoom = doc.viewport().zoom();
-        doc.hit(x + scroll.x as f32 / zoom, y + scroll.y as f32 / zoom)
-            .map(|hit| hit.node_id)
-    })
+    let scroll = doc.viewport_scroll();
+    let zoom = doc.viewport().zoom();
+    doc.hit(x + scroll.x as f32 / zoom, y + scroll.y as f32 / zoom)
+        .map(|hit| hit.node_id)
+        .or_else(|| doc.get_hover_node_id())
 }
 
 pub(super) fn resize_edge((x, y): (f32, f32), [width, height]: [f32; 2]) -> Option<ResizeDirection> {

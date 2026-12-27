@@ -652,3 +652,27 @@ fn zero_duration_ttml_cues_still_highlight_until_next_line() {
     assert_eq!(doc.text(".lyric-line.active").as_deref(), Some("На мне Париж — месье, bonjour"));
     assert_eq!(doc.color(".lyric-line.active"), Some([245, 246, 251, 255]));
 }
+
+/// The favourite and the volume sit beside the title, clear of the lines, and the volume opens.
+#[test]
+fn the_title_row_has_the_favourite_and_the_volume() {
+    let runtime = runtime();
+    let _runtime = runtime.enter();
+    for [width, height] in [[1280, 800], [640, 480]] {
+        let (mut doc, _ui) = stage([width, height]);
+        let buttons = doc.rects(".lyrics-stage-quick .icon-button");
+        assert_eq!(buttons.len(), 2, "favourite and volume at {width}x{height}");
+        let lines = doc.rect(".lyric-scroll[data-fade-edges]").unwrap();
+        for button in &buttons {
+            assert!(button.width >= 28.0 && !overlap(button, &lines), "{button:?} {lines:?}");
+        }
+        let volume = &buttons[1];
+        doc.click(volume.x + volume.width / 2.0, volume.y + volume.height / 2.0);
+        let body = doc.rect(".volume-body").expect("the volume opens");
+        let title = doc.rect(".lyrics-stage-title").expect("song title");
+        assert!(!overlap(&body, &title), "volume covers the title at {width}x{height}");
+        assert!(body.x >= 0.0 && body.y >= 0.0
+            && body.x + body.width <= width as f64 + 0.5 && body.y + body.height <= height as f64 + 0.5, "{body:?}");
+        doc.screenshot(&format!("stage-volume-{width}x{height}"));
+    }
+}

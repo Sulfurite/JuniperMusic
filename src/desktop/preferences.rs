@@ -295,7 +295,7 @@ fn GeneralSettings() -> Element {
             }
         }
         Group { title: t("Подтверждения"),
-            Switch { label: t("Замена очереди"), hint: t("Спрашивать, прежде чем заменить или очистить очередь."),
+            Switch { label: t("Замена очереди"), hint: t("Спрашивать, если в очереди есть песни, добавленные вручную."),
                 checked: player.settings.confirm_queue, change: move |checked| ui.settings(|s| s.confirm_queue = checked) }
             Switch { label: t("Выход из приложения"), hint: t("Спрашивать перед закрытием окна."),
                 checked: player.settings.confirm_exit, change: move |checked| ui.settings(|s| s.confirm_exit = checked) }
@@ -1316,13 +1316,32 @@ pub(super) fn Switch(
 }
 
 #[component]
+fn VolumeSetting() -> Element {
+    let ui = use_context::<Ui>();
+    let _ = ui.playback.read();
+    let volume = ui.player.peek().effective_volume();
+    let percent = crate::i18n::percent(volume.round() as u32);
+    rsx! {
+        SettingRow { label: t("Громкость"),
+            span { class: "setting-value", "{percent}" }
+            Slider { min: 0.0, max: 100.0, step: 1.0, value: f64::from(volume), label: t("Громкость"),
+                value_text: Some(percent.clone()),
+                change: move |value| {
+                    let mut state = ui.player;
+                    state.write().set_volume(value as f32);
+                    ui.changed(false);
+                },
+            }
+        }
+    }
+}
+
+#[component]
 fn AudioSettings() -> Element {
     let ui = use_context::<Ui>();
     let _ = ui.structure.read();
     let player = ui.player.peek();
     let supports_aac = !matches!(player.connection, Connection::Ready { aac: false, .. });
-    let volume = player.effective_volume();
-    let percent = crate::i18n::percent(volume.round() as u32);
     let selected_device = if player.settings.audio_device_id.trim().is_empty() {
         "default".to_owned()
     } else {
@@ -1365,17 +1384,7 @@ fn AudioSettings() -> Element {
     let selected_device_for_toggle = selected_device.clone();
     rsx! {
         Group { title: t("Звук"),
-            SettingRow { label: t("Громкость"),
-                span { class: "setting-value", "{percent}" }
-                Slider { min: 0.0, max: 100.0, step: 1.0, value: f64::from(volume), label: t("Громкость"),
-                    value_text: Some(percent.clone()),
-                    change: move |volume| {
-                        let mut state = ui.player;
-                        state.write().set_volume(volume as f32);
-                        ui.changed(false);
-                    },
-                }
-            }
+            VolumeSetting {}
             SettingRow { label: t("Нормализация громкости"), dropdown: true,
                 hint: if player.normalization_supported == Some(false) {
                     t("Для нормализации обновите Native Core из полного архива Juniper Music.")
@@ -2193,6 +2202,10 @@ mod tests {
             click(&mut doc, ".settings-tab[data-section=\"playback\"]");
             sized(doc.rect(".settings-detail .native-slider"), "the volume slider");
             assert_eq!(doc.text(".settings-detail .setting-value").as_deref(), Some("25 %"));
+            let ui = UI.get().unwrap();
+            doc.update(|| ui.transport(|p| p.set_volume(67.0)));
+            assert_eq!(doc.text(".settings-detail .setting-value").as_deref(), Some("67 %"));
+            assert!(doc.rect(".settings-detail .native-slider[aria-valuenow='67']").is_some());
         }
 
         #[test]

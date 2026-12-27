@@ -522,7 +522,7 @@ impl Headless {
         self.size = [width, height];
         self.window.native.size.store(pack(self.size), std::sync::atomic::Ordering::Relaxed);
         let zoom = self.window.zoom();
-        self.doc.set_viewport(Viewport::new(width, height, zoom, ColorScheme::Dark));
+        self.doc.set_viewport(Viewport::new(width, height, 1.0, ColorScheme::Dark));
         self.doc.zoom_to(zoom);
         self.window.notifications.emit(WindowEvent::Resized);
     }
@@ -625,6 +625,20 @@ impl Headless {
             scroll_node(&mut self.doc, id, x, y);
         }
         self.settle();
+    }
+
+    pub(in crate::desktop) fn wheel_down(&mut self, selector: &str, x: f32, y: f32) -> f64 {
+        let id = self.doc.query_selector(selector).unwrap().unwrap();
+        let before = self.doc.get_node(id).unwrap().scroll_offset.y;
+        let target = wheel_target(&self.doc, (x, y));
+        let now = Instant::now();
+        let (pixels, eased) = wheel_pixels(winit::event::MouseScrollDelta::LineDelta(0., -1.),
+            f64::from(self.window.zoom()), false, self.window.viewport(), [Some(3.0); 2]);
+        let mut state = None;
+        wheel(&mut state, &mut self.doc, target, pixels, eased, now);
+        state.unwrap().step(&mut self.doc, now + WHEEL_EASE);
+        self.wheel_at(x.into(), y.into());
+        self.doc.get_node(id).unwrap().scroll_offset.y - before
     }
 
     pub(in crate::desktop) fn wheel_at(&mut self, x: f64, y: f64) {

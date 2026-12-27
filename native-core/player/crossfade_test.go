@@ -19,6 +19,27 @@ func synthPCM16Stereo(sampleRate int, durationSec float64, ampFn func(t float64)
 	return out
 }
 
+func TestAutoFadeDiscardsPreviousEnvelope(t *testing.T) {
+	a := newAutoCrossfadeAnalyzer(48000, 2, 2, 32768)
+	a.pushWindow(1)
+	a.Reset()
+	a.pushWindow(0.001)
+	if a.TailSilenceMs() != 0 || a.bodyCount != 1 || ComputeAutoFadeMs(9999, 500, 4, 0) != 0 {
+		t.Fatal("previous track or mode influenced new envelope")
+	}
+	p := &Player{job: &job{}}
+	for _, mode := range []string{"auto", "manual", "auto", "off", "auto"} {
+		p.state.AutoFadeMs = 3500
+		if err := p.SetCrossfade(CrossfadeConfig{Mode: mode}); err != nil || p.state.AutoFadeMs != 0 {
+			t.Fatalf("switch to %s retained stale recommendation", mode)
+		}
+	}
+	p.state.AutoFadeMs = 4000
+	if err := p.Pause(true); err != nil || p.state.AutoFadeMs != 0 {
+		t.Fatal("pause retained stale recommendation")
+	}
+}
+
 func TestAutoCrossfadeDetectsTailSilenceGradualFadeAndProtectsShortTracks(t *testing.T) {
 	// 1. Short tracks (< 15s) must never be clipped by auto crossfade.
 	if got := ComputeAutoFadeMs(10_000, 0, 0, 0); got != 0 {

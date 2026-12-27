@@ -8,6 +8,21 @@ import (
 	"github.com/InkCitrus/apple-music-native-core/codec"
 )
 
+func TestRapidPresetChangesFinishCurrentRamp(t *testing.T) {
+	e := newEQProcessor(48000, 1)
+	e.update(nil)
+	previous := 0.2
+	for i := 1; i < 2200; i++ {
+		e.update(&EQConfig{Enabled: true, PreampDB: []float64{-18, 9}[i%2], version: uint64(i)})
+		frame := []float64{0.2}
+		e.processInterleaved(frame)
+		if math.IsNaN(frame[0]) || math.Abs(frame[0]-previous) > 0.002 {
+			t.Fatalf("abrupt change at %d: %v -> %v", i, previous, frame[0])
+		}
+		previous = frame[0]
+	}
+}
+
 func rmsDB(pcm []byte, width int) float64 {
 	if len(pcm) == 0 {
 		return math.Inf(-1)

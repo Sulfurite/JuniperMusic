@@ -463,6 +463,10 @@ fn direct_drag_saves_or_rolls_back_without_playing_and_removal_can_be_cancelled(
     doc.update(|| ui.update(|p| p.receive(Event::PlaylistSaved(p.playlists.request, Ok(None)))));
     assert_eq!(doc.texts(".track-title"), ["Blue", "Night", "Blue"]);
     click(&mut doc, ".track-menu button");
+    assert!(doc.rects(".context-menu .track-divider").len() >= 4);
+    let remove = doc.rect(".context-menu .playlist-remove").unwrap();
+    assert!(remove.y > doc.rect(".context-menu .menu-row button").unwrap().y);
+    assert!(remove.y + remove.height <= 750.0);
     doc.screenshot("playlist-song-menu");
     click(&mut doc, ".playlist-remove");
     assert_eq!(
@@ -730,7 +734,28 @@ fn album_and_playlist_cover_opens_lightbox_and_closes_on_outside_click_or_escape
 }
 
 #[test]
-fn music_pins_sidebar_drop_and_playlist_folders_work_end_to_end() {
+fn pin_limit_preserves_the_first_six_and_unpin_frees_a_slot() {
+    let mut p = player();
+    for i in 0..7 {
+        p.toggle_pin_collection(&Collection { id: format!("p.{i}"), ..item() });
+    }
+    let six = p.settings.music_pins.clone();
+    assert_eq!(six.len(), 6);
+    assert_eq!(six[5].id, "p.5");
+    p.toggle_pin_track(&songs()[0]);
+    assert_eq!(p.settings.music_pins, six);
+    p.remove_pin("p.2");
+    p.toggle_pin_track(&songs()[0]);
+    assert_eq!(p.settings.music_pins.len(), 6);
+    assert!(p.is_pinned("1"));
+    let mut oversized = six.clone();
+    oversized.push(p.settings.music_pins[5].clone());
+    p.receive(Event::Pins(oversized));
+    assert_eq!(p.settings.music_pins, six);
+}
+
+#[test]
+fn music_pins_and_folders_stay_in_the_library() {
     let runtime = tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()
@@ -746,45 +771,27 @@ fn music_pins_sidebar_drop_and_playlist_folders_work_end_to_end() {
         can_edit: true,
         ..Default::default()
     };
-    p.sidebar_playlists = vec![target_playlist.clone()];
     desktop::plugins::tests::set_fixture(p);
     let mut doc = Headless::new(desktop::App, 1180, 750);
     let ui = doc
         .update(|| consume_context_from_scope::<Ui>(ScopeId::APP))
         .unwrap();
 
-    // Drag a track from the open playlist onto the sidebar playlist target.
-    let row = doc.rects(".track-name")[0];
-    let sb = doc.rect(".sidebar-playlist-item").expect("sidebar playlist item");
-    let from = (row.x + 40.0, row.y + row.height * 0.5);
-    let to = (sb.x + sb.width * 0.5, sb.y + sb.height * 0.5);
-    doc.drag(from, to);
-    assert!(
-        doc.rect(".sidebar-playlist-item[data-drop-target='true']").is_some(),
-        "sidebar playlist should highlight as drop target"
-    );
-    doc.release(to);
-    {
-        let p = ui.player.peek();
-        let draft = p.playlists.draft.as_ref().expect("append draft from sidebar drop");
-        assert!(draft.step == Step::Append);
-        assert_eq!(draft.target.as_ref().unwrap().id, "p.drop-target");
-        assert_eq!(draft.tracks.len(), 1);
-    }
-    // Dismiss saving state by completing save.
-    let req = ui.player.peek().playlists.request;
-    doc.update(|| ui.update(|p| p.receive(Event::PlaylistSaved(req, Ok(None)))));
-
-    // Pin a collection and verify it appears in both sidebar and Library header, and unpin works.
     doc.update(|| {
         ui.update(|p| {
             p.toggle_pin_collection(&target_playlist);
             p.select_library_tab(LibraryTab::Playlists);
         })
     });
-    assert!(doc.rect(".sidebar-pins .sidebar-pin-item").is_some());
+    assert!(doc.rect(".sidebar-pins").is_none());
+    assert!(doc.rect(".sidebar-playlists").is_none());
+    assert!(!doc.texts(".sidebar").iter().any(|text| text.contains("Drop Target")));
     assert!(doc.rect(".pins-strip .pin-card").is_some());
     assert_eq!(ui.player.peek().settings.music_pins.len(), 1);
+    click(&mut doc, ".pin-menu button");
+    assert_eq!(doc.texts(".context-menu button"), ["Открепить"]);
+    click(&mut doc, ".pin-remove-item");
+    assert!(doc.rect(".pins-strip").is_none());
 
     // Render playlist folders and verify collapse/expand toggle.
     let folder_desc = Collection {

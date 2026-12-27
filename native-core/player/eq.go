@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"math"
+	"slices"
 	"strings"
 
 	"github.com/InkCitrus/apple-music-native-core/codec"
@@ -297,7 +298,9 @@ func (e *eqProcessor) update(cfg *EQConfig) {
 	if cfg != nil {
 		ver = cfg.version
 	}
-	if e.initialized && ver == e.version {
+	// Complete the current ramp before switching banks again. Otherwise a
+	// fast slider jumps straight to the previous ramp's unfinished target.
+	if e.fadeFrom != nil || (e.initialized && ver == e.version) {
 		return
 	}
 	next := newEQChain(e.rate, e.channels, cfg)
@@ -356,22 +359,22 @@ func (e *eqProcessor) processInterleaved(samples []float64) {
 // quantizing back to packed PCM. When both normalization and EQ are inactive
 // and settled, input PCM is returned unmodified for bit-exact transparency.
 type audioPipeline struct {
-	format      codec.Format
-	width       int
-	channels    int
-	scale       float64
-	eq          *eqProcessor
-	level       *normalizer
-	floatBuf    []float64
-	consumed    int
-	gain        float64
-	outBuf      []byte
-	profile     string
-	trackID     string
-	quality     string
-	fromStart   bool
-	allowNorm   bool
-	framesIn    int64
+	format    codec.Format
+	width     int
+	channels  int
+	scale     float64
+	eq        *eqProcessor
+	level     *normalizer
+	floatBuf  []float64
+	consumed  int
+	gain      float64
+	outBuf    []byte
+	profile   string
+	trackID   string
+	quality   string
+	fromStart bool
+	allowNorm bool
+	framesIn  int64
 }
 
 func newAudioPipeline(format codec.Format, profile, trackID, quality string, fromStart, allowNorm bool) *audioPipeline {
@@ -479,13 +482,7 @@ func (a *audioPipeline) process(cache *loudnessCache, pcm []byte, target int32, 
 		nSamples := len(pcm) / a.width
 		a.framesIn += int64(nSamples / a.channels)
 		startIdx := len(a.floatBuf)
-		if cap(a.floatBuf) < startIdx+nSamples {
-			grown := make([]float64, startIdx+nSamples)
-			copy(grown, a.floatBuf)
-			a.floatBuf = grown
-		} else {
-			a.floatBuf = a.floatBuf[:startIdx+nSamples]
-		}
+		a.floatBuf = slices.Grow(a.floatBuf, nSamples)[:startIdx+nSamples]
 		invScale := 1.0 / a.scale
 		for i, off := 0, 0; i < nSamples; i, off = i+1, off+a.width {
 			a.floatBuf[startIdx+i] = sample(pcm[off:], a.width) * invScale
@@ -548,13 +545,7 @@ func (a *audioPipeline) process(cache *loudnessCache, pcm []byte, target int32, 
 
 		needBytes := len(block) * a.width
 		outStart := len(a.outBuf)
-		if cap(a.outBuf) < outStart+needBytes {
-			grown := make([]byte, outStart+needBytes)
-			copy(grown, a.outBuf)
-			a.outBuf = grown
-		} else {
-			a.outBuf = a.outBuf[:outStart+needBytes]
-		}
+		a.outBuf = slices.Grow(a.outBuf, needBytes)[:outStart+needBytes]
 		a.rampAndQuantize(a.outBuf[outStart:], block, end)
 		current = next
 	}

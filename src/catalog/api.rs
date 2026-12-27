@@ -62,6 +62,7 @@ pub(super) struct GetCache {
     max_entries: usize,
     max_bytes: usize,
     total_bytes: usize,
+    user_epoch: u64,
     tick: u64,
 }
 
@@ -78,6 +79,7 @@ impl GetCache {
             max_entries,
             max_bytes,
             total_bytes: 0,
+            user_epoch: 0,
             tick: 0,
         }
     }
@@ -157,6 +159,7 @@ impl GetCache {
     }
 
     pub(super) fn invalidate_user_scoped(&mut self) {
+        self.user_epoch = self.user_epoch.wrapping_add(1);
         let mut freed = 0usize;
         self.entries.retain(|_, v| {
             let keep = !v.user_scoped;
@@ -238,19 +241,23 @@ pub(crate) fn response_cache_ttl(
     {
         return None;
     }
-    if let Some(cc) = headers.get(reqwest::header::CACHE_CONTROL).and_then(|v| v.to_str().ok()) {
+    let mut max_age = None;
+    for header in headers.get_all(reqwest::header::CACHE_CONTROL) {
+        let cc = header.to_str().ok()?;
         let lower = cc.to_ascii_lowercase();
         for part in lower.split(',') {
             let directive = part.trim();
             if directive == "no-store" || directive == "no-cache" {
                 return None;
             }
-            if let Some(val) = directive.strip_prefix("max-age=")
-                && let Ok(secs) = val.trim().parse::<u64>()
-            {
-                return (secs > 0).then(|| Duration::from_secs(secs.clamp(10, 1800)));
+            if let Some(val) = directive.strip_prefix("max-age=") {
+                let secs = val.trim().trim_matches('"').parse::<u64>().ok()?;
+                max_age = Some(secs.min(max_age.unwrap_or(1800)));
             }
         }
+    }
+    if let Some(secs) = max_age {
+        return (secs > 0).then(|| Duration::from_secs(secs));
     }
     if path.ends_with("/me/library/songs") {
         return Some(LIBRARY_SONGS_FALLBACK_TTL);
@@ -344,21 +351,17 @@ impl Catalog {
 
     /// Waits for a short shared 429 cooldown or fails fast when a longer cooldown is active.
     pub(super) async fn check_rate_limit(&self) -> Result<(), ApiError> {
-        let until = *self.rate_limit_until.lock().unwrap();
-        let Some(until) = until else {
-            return Ok(());
-        };
-        let now = Instant::now();
-        if until <= now {
-            *self.rate_limit_until.lock().unwrap() = None;
-            return Ok(());
+        loop {
+            let until = *self.rate_limit_until.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+            let Some(remaining) = until.and_then(|t| t.checked_duration_since(Instant::now())) else {
+                return Ok(());
+            };
+            if remaining > FAST_FAIL_COOLDOWN {
+                return Err(ApiError::RateLimited);
+            }
+            // A concurrent 429 can extend the deadline while this task sleeps.
+            tokio::time::sleep(remaining).await;
         }
-        let remaining = until - now;
-        if remaining > FAST_FAIL_COOLDOWN {
-            return Err(ApiError::RateLimited);
-        }
-        tokio::time::sleep(remaining).await;
-        Ok(())
     }
 
     pub(super) fn record_rate_limit(&self, headers: &reqwest::header::HeaderMap) -> Duration {
@@ -393,22 +396,20 @@ impl Catalog {
         let Ok(next_auth) = AuthHeaders::from_tokens(&new_tokens, next_gen) else {
             return false;
         };
-        let user_changed = {
+        {
             let mut guard = self
                 .auth
                 .write()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
-            let changed = guard.user != next_auth.user;
+            if guard.user != next_auth.user {
+                self.invalidate_get_cache_user_scoped();
+            }
             *guard = next_auth;
-            changed
-        };
-        if user_changed {
-            self.get_cache.lock().unwrap().invalidate_user_scoped();
         }
         true
     }
 
-    pub(super) fn invalidate_get_cache_user_scoped(&self) {
+    pub(crate) fn invalidate_get_cache_user_scoped(&self) {
         self.get_cache.lock().unwrap().invalidate_user_scoped();
     }
 
@@ -525,23 +526,33 @@ impl Catalog {
         }
         let cache_key = full_url.as_str().to_owned();
         let now = Instant::now();
-        if let Some(cached) = self.get_cache.lock().unwrap().get(&cache_key, now) {
+        let (cached, epoch) = {
+            let mut cache = self.get_cache.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+            (cache.get(&cache_key, now), cache.user_epoch)
+        };
+        if let Some(cached) = cached {
             return serde_json::from_slice(&cached).map_err(|_| ApiError::Invalid);
         }
+        let user_scoped = full_url.path().starts_with("/v1/me/");
         let response = self.request(Method::GET, url, query).await?;
         let ttl = response_cache_ttl(response.headers(), full_url.path());
         let bytes = limited_body(response, 12 * 1024 * 1024).await?;
+        let decoded = serde_json::from_slice(&bytes).map_err(|_| ApiError::Invalid)?;
         if let Some(ttl) = ttl {
-            let user_scoped = full_url.path().starts_with("/v1/me/");
-            self.get_cache.lock().unwrap().insert(
+            // A GET started before logout or a mutation must not refill the cache.
+            let mut cache = self.get_cache.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+            if user_scoped && cache.user_epoch != epoch {
+                return Ok(decoded);
+            }
+            cache.insert(
                 cache_key,
-                Arc::new(bytes.clone()),
+                Arc::new(bytes),
                 ttl,
                 user_scoped,
                 Instant::now(),
             );
         }
-        serde_json::from_slice(&bytes).map_err(|_| ApiError::Invalid)
+        Ok(decoded)
     }
 
     /// An Apple Music API GET decoded into the caller's own types (desktop/release_date.rs).
@@ -594,7 +605,7 @@ impl Catalog {
             };
 
             let status = response.status();
-            if status == StatusCode::UNAUTHORIZED && !refreshed_auth {
+            if idempotent && status == StatusCode::UNAUTHORIZED && !refreshed_auth {
                 refreshed_auth = true;
                 if self.refresh_tokens_single_flight(auth.generation).await {
                     continue;
@@ -917,6 +928,52 @@ mod resilience_tests {
     }
 
     #[tokio::test]
+    async fn client_errors_and_unauthorized_writes_are_not_replayed() {
+        for (method, status) in [(Method::GET, 400), (Method::GET, 404),
+                                 (Method::POST, 401), (Method::DELETE, 401)] {
+            let hits = Arc::new(AtomicUsize::new(0));
+            let count = hits.clone();
+            let (url, server) = start_mock_server(move |_| {
+                count.fetch_add(1, Ordering::SeqCst);
+                format!("HTTP/1.1 {status} Error\r\nContent-Length: 0\r\nConnection: close\r\n\r\n")
+            }).await;
+            let catalog = mock_catalog(Some(Arc::new(|| panic!("unexpected refresh"))));
+            assert!(catalog.request(method, url, &[]).await.is_err());
+            assert_eq!(hits.load(Ordering::SeqCst), 1);
+            server.abort();
+        }
+    }
+
+    #[tokio::test]
+    async fn malformed_and_pre_logout_responses_do_not_poison_cache() {
+        let catalog = mock_catalog(None);
+        let other = catalog.clone();
+        let hits = AtomicUsize::new(0);
+        let (url, server) = start_mock_server(move |_| {
+            let body = match hits.fetch_add(1, Ordering::SeqCst) {
+                0 => "{?",
+                1 => { other.invalidate_get_cache_user_scoped(); "12" }
+                _ => "34",
+            };
+            format!("HTTP/1.1 200 OK\r\nCache-Control: max-age=60\r\nContent-Length: 2\r\nConnection: close\r\n\r\n{body}")
+        }).await;
+        for expected in [Err(ApiError::Invalid), Ok(12), Ok(34), Ok(34)] {
+            assert_eq!(catalog.get_url_cached::<u32>(url.clone(), &[]).await, expected);
+        }
+        server.abort();
+    }
+
+    #[tokio::test]
+    async fn waiting_requests_respect_an_extended_cooldown() {
+        let catalog = mock_catalog(None);
+        *catalog.rate_limit_until.lock().unwrap() = Some(Instant::now() + Duration::from_millis(25));
+        let (result, ()) = tokio::join!(biased; catalog.check_rate_limit(), async {
+            *catalog.rate_limit_until.lock().unwrap() = Some(Instant::now() + Duration::from_secs(60));
+        });
+        assert_eq!(result, Err(ApiError::RateLimited));
+    }
+
+    #[tokio::test]
     async fn transient_503_retries_get_but_never_retries_post() {
         let get_hits = Arc::new(AtomicUsize::new(0));
         let get_srv = get_hits.clone();
@@ -997,6 +1054,10 @@ mod resilience_tests {
         );
         assert_eq!(response_cache_ttl(&headers, "/v1/me/ratings/songs/1"), None);
         assert_eq!(response_cache_ttl(&headers, "/v1/me/library/pins"), None);
+        headers.append(reqwest::header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
+        assert_eq!(response_cache_ttl(&headers, "/v1/catalog/us/albums/1"), None);
+        headers.insert(reqwest::header::CACHE_CONTROL, HeaderValue::from_static("max-age=2"));
+        assert_eq!(response_cache_ttl(&headers, "/v1/me/test"), Some(Duration::from_secs(2)));
 
         headers.insert(reqwest::header::CACHE_CONTROL, HeaderValue::from_static("no-store, max-age=120"));
         assert_eq!(response_cache_ttl(&headers, "/v1/catalog/us/albums/1"), None);

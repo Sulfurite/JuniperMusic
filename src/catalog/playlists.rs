@@ -334,7 +334,7 @@ impl Catalog {
                 .get("tracks")
                 .is_some_and(|page| !page.data.is_empty() || page.next.is_some())
             {
-                target.relationships.remove("tracks").unwrap()
+                target.relationships.remove("tracks").ok_or(ApiError::Invalid)?
             } else {
                 verified_tracks(id, self.playlist_track_page(id, 100).await?, Some(&target))?
             };
@@ -498,10 +498,9 @@ impl Catalog {
         let file = custom_art_file(id).ok_or(ApiError::Invalid)?;
         let saved_jpeg = jpeg;
         tokio::task::spawn_blocking(move || -> std::io::Result<()> {
-            if let Some(parent) = file.parent() {
-                std::fs::create_dir_all(parent)?;
-            }
-            let mut tmp = tempfile::NamedTempFile::new_in(file.parent().unwrap())?;
+            let parent = file.parent().ok_or(std::io::ErrorKind::InvalidInput)?;
+            std::fs::create_dir_all(parent)?;
+            let mut tmp = tempfile::NamedTempFile::new_in(parent)?;
             std::io::Write::write_all(&mut tmp, &saved_jpeg)?;
             tmp.as_file().sync_all()?;
             tmp.persist(&file).map_err(|e| e.error)?;

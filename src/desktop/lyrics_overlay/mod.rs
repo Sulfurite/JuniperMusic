@@ -192,7 +192,7 @@ mod platform {
 
     async fn run_overlay(ui: Ui, wake: Arc<tokio::sync::Notify>) {
         let (event_tx, mut event_rx) = unbounded_channel::<OverlayEvent>();
-        let Some(host) = OverlayHost::start(event_tx) else {
+        let Ok(Some(host)) = tokio::task::spawn_blocking(move || OverlayHost::start(event_tx)).await else {
             crate::journal::warn("lyrics-overlay", "failed to start Win32 lyrics overlay window");
             return;
         };

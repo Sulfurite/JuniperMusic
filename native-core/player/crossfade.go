@@ -141,6 +141,8 @@ func (a *AutoCrossfadeAnalyzer) Reset() {
 	}
 	a.accumFrames = 0
 	a.accumEnergy = 0
+	a.bodyDbSum = 0
+	a.bodyCount = 0
 	a.recentCount = 0
 	a.recentCursor = 0
 	a.tailQuietWin = 0

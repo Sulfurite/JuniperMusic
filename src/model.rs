@@ -34,6 +34,9 @@ pub struct Track {
     /// A Listen Together suggestion, not a user-queued copy of the same song.
     #[serde(skip)]
     pub room_hint: bool,
+    /// Belongs to this queued copy, even when the same song also occurs in an album.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub queued_by_user: bool,
 }
 
 impl Track {
@@ -158,6 +161,19 @@ pub struct Queue {
 }
 
 impl Queue {
+    pub fn enqueue(&mut self, tracks: impl IntoIterator<Item = Track>, first: bool) {
+        let index = if first { 0 } else { self.upcoming.len() };
+        self.upcoming.splice(index..index, tracks.into_iter().map(|mut track| {
+            track.queued_by_user = true;
+            track.room_hint = false;
+            track
+        }));
+    }
+
+    pub fn has_manual_tracks(&self) -> bool {
+        self.upcoming.iter().any(|track| track.queued_by_user)
+    }
+
     fn remember(&mut self, track: Track) {
         self.history.push(track);
         if self.history.len() > HISTORY_LIMIT {
@@ -167,6 +183,7 @@ impl Queue {
 
     pub fn start(&mut self, mut track: Track) -> Track {
         track.room_hint = false;
+        track.queued_by_user = false;
         if let Some(last) = self.current.replace(track.clone())
             && !last.same_song(&track)
         {
@@ -824,11 +841,13 @@ pub enum PinKind {
     Artist,
 }
 
-/// One pinned track, album, playlist, or artist shown at the top of the library and sidebar.
+/// One pinned track, album, playlist, or artist shown at the top of the library.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct MusicPin {
     pub id: String,
+    /// Library artists keep their r.* ID for mutations and open by catalog ID.
+    pub catalog_artist_id: Option<String>,
     pub kind: PinKind,
     pub resource_kind: String,
     pub name: String,
@@ -845,6 +864,7 @@ impl Default for MusicPin {
     fn default() -> Self {
         Self {
             id: String::new(),
+            catalog_artist_id: None,
             kind: PinKind::Playlist,
             resource_kind: String::new(),
             name: String::new(),
@@ -1654,6 +1674,7 @@ impl Settings {
             settings.read_only = true;
             LoadIssue::Newer { version: migration.from }
         });
+        settings.music_pins.truncate(MAX_MUSIC_PINS);
         settings.sidebar_width = settings.sidebar_width.clamp(128.0, 330.0);
         settings.ui_scale = clamp_ui_scale(settings.ui_scale);
         settings.window[0] = settings.window[0].clamp(650.0, 3000.0);

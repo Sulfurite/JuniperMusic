@@ -602,6 +602,29 @@ mod whole_app {
     }
 
     #[test]
+    fn wheel_scrolls_album_and_navigation_independently() {
+        let runtime = runtime();
+        let _runtime = runtime.enter();
+        let (mut doc, ui) = open(1140, 480);
+        go(&mut doc, ui, Route::Collection("albums"));
+        for scale in [1.0, 1.5, 0.75] {
+            doc.update(|| ui.settings(|s| {
+                s.ui_scale = scale;
+                s.extensions.cosmic_sky = true;
+            }));
+            doc.resize(1140, 400);
+            doc.scroll("#juniper-content", 0., -5000.);
+            doc.scroll("#sidebar-list", 0., -5000.);
+            doc.hover(42., 151.);
+            assert!(doc.wheel_down("#sidebar-list", 42., 151.) > 0., "sidebar at {scale}");
+            // A route change or popup closing can leave the old hover under the cursor.
+            assert!(doc.wheel_down("#juniper-content", 580., 165.) > 0., "album at {scale}");
+            doc.hover(580., 165.);
+            assert!(doc.wheel_down("#juniper-content", 580., 165.) > 0., "hover at {scale}");
+        }
+    }
+
+    #[test]
     fn browse_region_needs_an_explicit_choice() {
         let runtime = runtime();
         let _runtime = runtime.enter();
@@ -1403,7 +1426,12 @@ mod whole_app {
                         // The left column: clear of the corner buttons; below the title bar,
                         // down to the name and buttons at the hero's foot.
                         let hero = doc.rect(".artist-hero").unwrap();
-                        let ratios: Vec<_> = portrait_ratios(&mut doc, 0.1).into_iter()
+                        let ratios = portrait_ratios(&mut doc, 0.1);
+                        if stars {
+                            assert!(ratios.last().is_some_and(|(_, ratio)| *ratio < 0.65),
+                                "{case}: missing portrait fade under the songs: {:?}", ratios.last());
+                        }
+                        let ratios: Vec<_> = ratios.into_iter()
                             .filter(|&(y, _)| f64::from(y) > 70.0 && f64::from(y) < hero.y + hero.height * 0.7)
                             .collect();
                         let shown = format!("{:?}", ratios.iter().map(|(y, r)| format!("{y}:{r:.2}")).collect::<Vec<_>>());

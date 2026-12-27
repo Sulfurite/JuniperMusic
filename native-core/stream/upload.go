@@ -9,6 +9,7 @@ import (
 	"io"
 	"math"
 	"net/http"
+	"strconv"
 	"time"
 
 	"github.com/Eyevinn/mp4ff/mp4"
@@ -54,11 +55,17 @@ func PrepareUpload(ctx context.Context, url, extension string, start float64) (*
 	}
 	defer response.Body.Close()
 	if response.StatusCode != 200 {
-		return nil, errors.New("upload download failed: HTTP " + response.Status)
+		return nil, errors.New("upload download failed: HTTP " + strconv.Itoa(response.StatusCode))
+	}
+	if response.ContentLength > maxUpload {
+		return nil, errors.New("upload is too large")
 	}
 	data, err := io.ReadAll(io.LimitReader(response.Body, maxUpload+1))
 	if err != nil {
 		return nil, errors.New("media read failed")
+	}
+	if len(data) == 0 {
+		return nil, errors.New("empty upload")
 	}
 	if len(data) > maxUpload {
 		return nil, errors.New("upload is too large")
@@ -68,6 +75,9 @@ func PrepareUpload(ctx context.Context, url, extension string, start float64) (*
 
 // Decode has the callbacks of Prepared.Decode. An unencrypted file needs no keys.
 func (u *Upload) Decode(ctx context.Context, _ Keys, onFormat func(codec.Format) error, emit func([]byte) error) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
 	if u.mp3 {
 		return u.decodeMP3(ctx, onFormat, emit)
 	}
@@ -81,6 +91,10 @@ func (u *Upload) decodeMP3(ctx context.Context, onFormat func(codec.Format) erro
 	}
 	// The decoder always gives 16-bit stereo.
 	rate := decoder.SampleRate()
+	// go-mp3 indexes frameStarts without checking a seek against the file length.
+	if rate <= 0 || u.start*float64(rate) >= float64(decoder.Length()/4) {
+		return errors.New("seek outside track")
+	}
 	if _, err := decoder.Seek(int64(u.start*float64(rate))*4, io.SeekStart); err != nil {
 		return errors.New("seek outside track")
 	}
@@ -131,10 +145,13 @@ func (u *Upload) decodeAAC(ctx context.Context, onFormat func(codec.Format) erro
 	}
 	defer decoder.Close()
 	format := decoder.Format()
+	frame := int(format.Channels) * int(format.Bits/8)
+	if frame == 0 || format.SampleRate == 0 || u.start*float64(format.SampleRate) >= float64(math.MaxInt64/int64(frame)) {
+		return errors.New("seek outside track")
+	}
 	if err := onFormat(format); err != nil {
 		return err
 	}
-	frame := int(format.Channels) * int(format.Bits/8)
 	skip := int64(u.start*float64(format.SampleRate)) * int64(frame)
 
 	var chunks []uint64
@@ -147,6 +164,10 @@ func (u *Upload) decodeAAC(ctx context.Context, onFormat func(codec.Format) erro
 	}
 	sample := uint32(1)
 	count := table.Stsz.SampleNumber
+	if count == 0 || uint64(count) > uint64(len(u.data)) {
+		return errors.New("invalid M4A sample count")
+	}
+	emitted := false
 	entry := 0
 	for index, offset := range chunks {
 		entries := table.Stsc.Entries
@@ -167,7 +188,7 @@ func (u *Upload) decodeAAC(ctx context.Context, onFormat func(codec.Format) erro
 				}
 				size = table.Stsz.SampleSize[sample-1]
 			}
-			if offset > uint64(len(u.data)) || uint64(size) > uint64(len(u.data))-offset {
+			if size == 0 || offset > uint64(len(u.data)) || uint64(size) > uint64(len(u.data))-offset {
 				return errors.New("truncated M4A")
 			}
 			pcm, err := decoder.Decode(u.data[offset : offset+uint64(size)])
@@ -182,11 +203,18 @@ func (u *Upload) decodeAAC(ctx context.Context, onFormat func(codec.Format) erro
 			}
 			pcm, skip = pcm[skip:], 0
 			if len(pcm) > 0 {
+				emitted = true
 				if err := emit(pcm); err != nil {
 					return err
 				}
 			}
 		}
+	}
+	if sample <= count {
+		return errors.New("truncated M4A")
+	}
+	if !emitted {
+		return errors.New("seek outside track")
 	}
 	return nil
 }

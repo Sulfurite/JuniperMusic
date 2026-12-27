@@ -76,7 +76,11 @@ body:has(#juniper[data-stars="true"]) { background: #050505; }
 #juniper[data-stars="true"]:not([data-lyrics-style="spicy"]) :is(.lyrics-panel, .lyrics-stage, .lyrics-stage-lines) {
     --stage-fade: #05060a; background: transparent;
 }
-#juniper[data-stars="true"] .artist-hero { --artist-floor: transparent; }
+/* Fade the portrait into the sky's base colour, keeping the page itself transparent. */
+#juniper[data-stars="true"] .artist-hero {
+    --artist-floor: #050505;
+    --artist-shade: linear-gradient(to top, #050505 0px, #050505ed 120px, #050505be 240px, #05050555 390px, #05050500 540px);
+}
 /* Pages coloured by the cover or the theme (the header stripes upstream removes) stay black. */
 #juniper[data-stars="true"] .collection-hero { background: none; }
 

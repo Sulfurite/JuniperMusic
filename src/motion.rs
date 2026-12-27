@@ -6,6 +6,35 @@ use reqwest::{Client, Url};
 const MAX_PLAYLIST: usize = 128 * 1024;
 #[cfg_attr(not(windows), allow(dead_code))]
 pub(crate) const MAX_VIDEO: usize = 12 * 1024 * 1024;
+/// The full-size loop of a cover shown large.
+#[cfg_attr(not(windows), allow(dead_code))]
+pub(crate) const MAX_LARGE_VIDEO: usize = 72 * 1024 * 1024;
+
+/// How big a loop is wanted: a small one on a card, the sharpest one over the whole window.
+#[cfg_attr(not(windows), allow(dead_code))]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Detail {
+    Card,
+    Large,
+}
+
+#[cfg_attr(not(windows), allow(dead_code))]
+impl Detail {
+    pub(crate) fn max_bytes(self) -> usize {
+        match self {
+            Self::Card => MAX_VIDEO,
+            Self::Large => MAX_LARGE_VIDEO,
+        }
+    }
+
+    /// The longest side of a frame that is decoded.
+    fn max_side(self) -> u32 {
+        match self {
+            Self::Card => 512,
+            Self::Large => 1440,
+        }
+    }
+}
 
 pub fn manifest_url(raw: &str) -> Option<Url> {
     let url = Url::parse(raw).ok()?;
@@ -27,40 +56,48 @@ async fn read_playlist(client: &Client, url: Url) -> Option<String> {
     String::from_utf8(limited_body(response, MAX_PLAYLIST).await.ok()?).ok()
 }
 
+/// The H.264 variant of a master playlist to play: on a card the smallest sharp enough one,
+/// large the biggest, at its best bit rate. HEVC, which Apple uses above that, needs a
+/// decoder Windows does not ship.
 #[cfg_attr(not(windows), allow(dead_code))]
-pub(crate) async fn download(client: &Client, raw: &str) -> Option<Vec<u8>> {
+fn variant(master: &Url, text: &str, detail: Detail) -> Option<Url> {
+    let lines: Vec<_> = text.lines().collect();
+    let fitting = lines.windows(2).filter_map(|pair| {
+        let tags = pair[0].strip_prefix("#EXT-X-STREAM-INF:")?;
+        if !tags.contains("avc1.") {
+            return None;
+        }
+        let res = tags
+            .split(',')
+            .find_map(|part| part.strip_prefix("RESOLUTION="))?;
+        let (width, height) = res.split_once('x')?;
+        let width = width.parse::<u32>().ok()?;
+        let height = height.parse::<u32>().ok()?;
+        let bandwidth = tags
+            .split(',')
+            .find_map(|part| part.strip_prefix("BANDWIDTH="))
+            .and_then(|value| value.parse::<u64>().ok());
+        let url = master.join(pair[1]).ok()?;
+        (width >= 240
+            && height >= 240
+            && width <= detail.max_side()
+            && height <= detail.max_side()
+            && is_media_url(&url)
+            && url.path().ends_with(".m3u8"))
+        .then_some((u64::from(width) * u64::from(height), bandwidth, url))
+    });
+    match detail {
+        Detail::Card => fitting.min_by_key(|(area, bandwidth, _)| (*area, bandwidth.unwrap_or(u64::MAX))),
+        Detail::Large => fitting.max_by_key(|(area, bandwidth, _)| (*area, bandwidth.unwrap_or(0))),
+    }
+    .map(|(_, _, url)| url)
+}
+
+#[cfg_attr(not(windows), allow(dead_code))]
+pub(crate) async fn download(client: &Client, raw: &str, detail: Detail) -> Option<Vec<u8>> {
     let master = manifest_url(raw)?;
     let text = read_playlist(client, master.clone()).await?;
-    let lines: Vec<_> = text.lines().collect();
-    let variant = lines
-        .windows(2)
-        .filter_map(|pair| {
-            let tags = pair[0].strip_prefix("#EXT-X-STREAM-INF:")?;
-            if !tags.contains("avc1.") {
-                return None;
-            }
-            let res = tags
-                .split(',')
-                .find_map(|part| part.strip_prefix("RESOLUTION="))?;
-            let (width, height) = res.split_once('x')?;
-            let width = width.parse::<u32>().ok()?;
-            let height = height.parse::<u32>().ok()?;
-            let bandwidth = tags
-                .split(',')
-                .find_map(|part| part.strip_prefix("BANDWIDTH="))
-                .and_then(|value| value.parse::<u64>().ok())
-                .unwrap_or(u64::MAX);
-            let url = master.join(pair[1]).ok()?;
-            (width >= 240
-                && height >= 240
-                && width <= 512
-                && height <= 512
-                && is_media_url(&url)
-                && url.path().ends_with(".m3u8"))
-            .then_some((width * height, bandwidth, url))
-        })
-        .min_by_key(|(area, bandwidth, _)| (*area, *bandwidth))?
-        .2;
+    let variant = variant(&master, &text, detail)?;
 
     // Apple motion playlists index a single fragmented MP4 via byte ranges.
     let text = read_playlist(client, variant.clone()).await?;
@@ -86,14 +123,18 @@ pub(crate) async fn download(client: &Client, raw: &str) -> Option<Vec<u8>> {
     {
         return None;
     }
-    let response = client
-        .get(file)
+    let mut request = client.get(file);
+    if detail == Detail::Large {
+        // Tens of megabytes: longer than the client allows an ordinary request.
+        request = request.timeout(std::time::Duration::from_secs(120));
+    }
+    let response = request
         .send()
         .await
         .ok()?
         .error_for_status()
         .ok()?;
-    limited_body(response, MAX_VIDEO).await.ok()
+    limited_body(response, detail.max_bytes()).await.ok()
 }
 
 #[cfg(windows)]
@@ -198,7 +239,7 @@ pub(crate) struct DecodedFrame {
 
 #[cfg(windows)]
 impl FrameReader {
-    fn open(path: PCWSTR, hardware: bool) -> Option<Self> {
+    fn open(path: PCWSTR, hardware: bool, max_side: u32) -> Option<Self> {
         use mf::*;
 
         // The current thread has initialized COM and Media Foundation.
@@ -227,7 +268,9 @@ impl FrameReader {
             let dimensions = format.GetUINT64(&MF_MT_FRAME_SIZE).ok()?;
             let width = (dimensions >> 32) as usize;
             let height = dimensions as u32 as usize;
-            if !(1..=512).contains(&width) || !(1..=512).contains(&height) {
+            // A decoder pads a frame to whole 16-pixel blocks.
+            let room = max_side.next_multiple_of(16) as usize;
+            if !(1..=room).contains(&width) || !(1..=room).contains(&height) {
                 return None;
             }
             let stride = format
@@ -347,6 +390,7 @@ unsafe fn configure_hardware(attributes: &mf::IMFAttributes) -> Option<()> {
 #[cfg(windows)]
 pub(crate) fn stream_file(
     path: &std::path::Path,
+    detail: Detail,
     cancelled: impl Fn() -> bool,
     mut present: impl FnMut(DecodedFrame),
 ) {
@@ -354,14 +398,16 @@ pub(crate) fn stream_file(
 
     // Reopen the buffered fMP4 on loop. Its fragments do not always support seeking.
     let _ = with_media_foundation(path, |path| {
-        // These are tiny AVC clips. Avoid creating a D3D device per card and per loop.
-        let mut hardware = false;
+        // Cards play tiny AVC clips: avoid creating a D3D device per card and per loop. A
+        // large one is worth the graphics card. Either falls back to the other.
+        let mut hardware = detail == Detail::Large;
+        let mut switched = false;
         while !cancelled() {
             let mut first = None;
             let mut last = None;
             let mut start = Instant::now();
             let result = (|| {
-                let mut reader = FrameReader::open(path, hardware)?;
+                let mut reader = FrameReader::open(path, hardware, detail.max_side())?;
                 for _ in 0..1_200 {
                     if cancelled() {
                         return None;
@@ -398,10 +444,13 @@ pub(crate) fn stream_file(
             if cancelled() {
                 break;
             }
-            match (result, hardware) {
-                (Some(_), _) => std::thread::sleep(Duration::from_millis(32)),
-                (None, false) => hardware = true,
-                (None, true) => break,
+            match result {
+                Some(_) => std::thread::sleep(Duration::from_millis(32)),
+                None if !switched => {
+                    switched = true;
+                    hardware = !hardware;
+                }
+                None => break,
             }
         }
         Some(())
@@ -511,7 +560,32 @@ fn bgra_frame(bytes: &[u8], visible: Visible, first: usize, stride: i32) -> Opti
 
 #[cfg(test)]
 mod tests {
-    use super::{Visible, bgra_frame, first_row};
+    use super::{Detail, Visible, bgra_frame, first_row, manifest_url, variant};
+
+    #[test]
+    fn a_card_takes_the_smallest_loop_and_a_large_cover_the_sharpest() {
+        let master = manifest_url("https://mvod.itunes.apple.com/a/master.m3u8").unwrap();
+        let stream = |size: &str, rate: u32, codec: &str, name: &str| {
+            format!("#EXT-X-STREAM-INF:BANDWIDTH={rate},CODECS=\"{codec}\",RESOLUTION={size}\n{name}.m3u8\n")
+        };
+        let text = [
+            stream("360x360", 900, "avc1.64001e", "small-fine"),
+            stream("360x360", 500, "avc1.64001e", "small"),
+            stream("1080x1080", 6000, "avc1.640028", "large"),
+            stream("1080x1080", 9000, "avc1.640028", "large-fine"),
+            stream("2160x2160", 20000, "hvc1.2.4", "hevc"),
+        ]
+        .concat();
+        let picked = |detail| variant(&master, &text, detail).unwrap().path().to_owned();
+        assert_eq!(picked(Detail::Card), "/a/small.m3u8");
+        assert_eq!(picked(Detail::Large), "/a/large-fine.m3u8");
+        let full = stream("1440x1440", 12000, "avc1.640032", "full");
+        let bad = stream("4294967295x4294967295", 50000, "avc1.640032", "overflow")
+            + &stream("1441x1440", 15000, "avc1.640032", "oversize");
+        assert!(variant(&master, &bad, Detail::Large).is_none());
+        assert!(variant(&master, &full, Detail::Card).is_none());
+        assert_eq!(variant(&master, &(text + &bad + &full), Detail::Large).unwrap().path(), "/a/full.m3u8");
+    }
 
     #[cfg(windows)]
     #[test]

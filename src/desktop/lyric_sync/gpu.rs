@@ -728,7 +728,9 @@ mod tests {
                 failed |= values.iter().enumerate().any(|(slot, &v)| (v > 170) != (slot < i));
             }
             if let Some(dir) = std::env::var_os("JUNIPER_SNAPSHOTS") {
-                film.save(std::path::PathBuf::from(dir).join(format!("fill-{variant:?}.png"))).unwrap();
+                let dir = std::path::PathBuf::from(dir);
+                std::fs::create_dir_all(&dir).expect("create GPU snapshot folder");
+                film.save(dir.join(format!("fill-{variant:?}.png"))).expect("save lyric GPU snapshot");
             }
         }
         assert!(!failed, "the white edge must move across each word in order");

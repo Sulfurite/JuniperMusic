@@ -38,9 +38,6 @@ fn PinTile(pin: crate::model::MusicPin) -> Element {
     let click_pin = pin.clone();
     let unpin_id = pin.id.clone();
     let artist = pin.kind == crate::model::PinKind::Artist;
-    let action_override = pin.action;
-    let pin_id_actions = pin.id.clone();
-    let open_pin = pin.clone();
     rsx! {
         div {
             class: "pin-tile",
@@ -60,37 +57,6 @@ fn PinTile(pin: crate::model::MusicPin) -> Element {
                 }
             }
             ContextMenu { scope: menu, label: t("Действия с закреплённым"), class: "pin-menu",
-                button { onclick: move |_| ui.update(|p| p.activate_pin(&open_pin)),
-                    {t("Открыть")}
-                }
-                hr {}
-                for mode in crate::model::PinClickAction::ALL {
-                    {
-                        let pid = pin_id_actions.clone();
-                        let selected = action_override == Some(mode);
-                        rsx! {
-                            button {
-                                key: "{mode.key()}",
-                                role: "menuitemradio",
-                                "aria-checked": selected.to_string(),
-                                onclick: move |_| ui.update(|p| p.set_pin_action(&pid, Some(mode))),
-                                if selected { Glyph { name: "check" } } else { span { class: "glyph" } }
-                                "{mode.label()}"
-                            }
-                        }
-                    }
-                }
-                if action_override.is_some() {
-                    {
-                        let pid = pin_id_actions.clone();
-                        rsx! {
-                            button { onclick: move |_| ui.update(|p| p.set_pin_action(&pid, None)),
-                                {t("По умолчанию")}
-                            }
-                        }
-                    }
-                }
-                hr {}
                 button { class: "pin-remove-item",
                     onclick: move |_| ui.update(|p| p.remove_pin(&unpin_id)),
                     {t("Открепить")}

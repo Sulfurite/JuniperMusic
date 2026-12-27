@@ -212,17 +212,21 @@ struct PendingCall<'a> {
 
 impl Drop for PendingCall<'_> {
     fn drop(&mut self) {
-        self.transport.pending.lock().unwrap().calls.remove(&self.id);
+        self.transport.pending().calls.remove(&self.id);
     }
 }
 
 impl Transport {
+    fn pending(&self) -> std::sync::MutexGuard<'_, Pending> {
+        self.pending.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
     fn closed(&self) -> bool {
-        self.pending.lock().unwrap().closed
+        self.pending().closed
     }
 
     fn disconnect(&self) {
-        let mut pending = self.pending.lock().unwrap();
+        let mut pending = self.pending();
         pending.closed = true;
         for (_, reply) in pending.calls.drain() {
             let _ = reply.send(Err(CoreError::Pipe));
@@ -230,7 +234,7 @@ impl Transport {
     }
 
     fn dispatch(&self, response: Response) {
-        let sender = self.pending.lock().unwrap().calls.remove(&response.id);
+        let sender = self.pending().calls.remove(&response.id);
         if let Some(sender) = sender {
             let reply = if response.ok {
                 Ok(response.result.unwrap_or(Value::Null))
@@ -269,7 +273,7 @@ impl Transport {
         }
         let (reply, receiver) = oneshot::channel();
         {
-            let mut pending = self.pending.lock().unwrap();
+            let mut pending = self.pending();
             if pending.closed {
                 return Err(CoreError::Pipe);
             }
@@ -470,7 +474,7 @@ impl Core {
             CoreError::Pipe
         })?;
         #[cfg(windows)]
-        job::assign(&child);
+        job::assign(&child)?;
         crate::journal::info("core", format!("started {} (pid {})", paths.exe.display(), child.id().unwrap_or(0)));
         if let Some(stderr) = child.stderr.take() {
             tokio::spawn(async move {
@@ -537,12 +541,14 @@ impl Core {
             .0
             .exchange::<Value>("close", None, Duration::from_secs(2));
         let _ = timeout(Duration::from_secs(3), close).await;
-        self.rpc.0.writer.lock().await.take();
+        if let Ok(mut writer) = timeout(Duration::from_secs(1), self.rpc.0.writer.lock()).await {
+            writer.take();
+        }
         if timeout(Duration::from_secs(2), self.child.wait())
             .await
             .is_err()
         {
-            let _ = self.child.kill().await;
+            let _ = self.child.start_kill();
         }
         self.reader.abort();
         self.rpc.0.disconnect();
@@ -603,19 +609,62 @@ mod job {
         }
     }
 
+    impl Drop for KillOnClose {
+        fn drop(&mut self) {
+            // SAFETY: this wrapper is the sole owner of the handle.
+            let _ = unsafe { CloseHandle(self.handle()) };
+        }
+    }
+
     static JOB: OnceLock<Option<KillOnClose>> = OnceLock::new();
 
-    pub fn assign(child: &Child) {
-        let Some(job) = JOB.get_or_init(KillOnClose::create).as_ref() else {
-            return;
-        };
-        let Some(raw) = child.raw_handle() else {
-            return;
-        };
+    pub fn assign(child: &Child) -> Result<(), super::CoreError> {
+        // Never start an untracked helper. Core::open sets kill_on_drop
+        // before spawning, so returning an error also terminates this child.
+        let job = JOB.get_or_init(KillOnClose::create).as_ref().ok_or(super::CoreError::Pipe)?;
+        attach(job, child)
+    }
+
+    fn attach(job: &KillOnClose, child: &Child) -> Result<(), super::CoreError> {
+        let raw = child.raw_handle().ok_or(super::CoreError::Pipe)?;
         // SAFETY: both handles are valid OS handles owned by this process.
         if let Err(error) = unsafe { AssignProcessToJobObject(job.handle(), HANDLE(raw)) } {
             crate::journal::warn("core", format!("could not assign Native Core to job object: {error}"));
+            return Err(super::CoreError::Pipe);
         }
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn closing_the_job_terminates_its_child() {
+        use tokio::io::AsyncBufReadExt;
+        if std::env::var_os("JUNIPER_JOB_TEST_CHILD").is_some() {
+            println!("job-child-ready");
+            std::thread::sleep(std::time::Duration::from_secs(30));
+            return;
+        }
+        let job = KillOnClose::create().expect("create test job");
+        let mut child = tokio::process::Command::new(std::env::current_exe().unwrap())
+            .args(["--nocapture", "--exact", "core::job::closing_the_job_terminates_its_child"])
+            .env("JUNIPER_JOB_TEST_CHILD", "1")
+            .stdout(std::process::Stdio::piped())
+            .kill_on_drop(true)
+            .spawn().unwrap();
+        assert!(attach(&job, &child).is_ok());
+        let mut lines = tokio::io::BufReader::new(child.stdout.take().unwrap()).lines();
+        let deadline = std::time::Duration::from_secs(10);
+        tokio::time::timeout(deadline, async {
+            while let Some(line) = lines.next_line().await.unwrap() {
+                if line.contains("job-child-ready") {
+                    return;
+                }
+            }
+            panic!("test child did not start");
+        }).await.unwrap();
+        assert!(child.try_wait().unwrap().is_none());
+        drop(job);
+        tokio::time::timeout(std::time::Duration::from_secs(5), child.wait())
+            .await.expect("child outlived its job").unwrap();
     }
 }
 

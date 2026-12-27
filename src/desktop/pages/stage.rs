@@ -60,10 +60,17 @@ pub(in crate::desktop) fn LyricsStage() -> Element {
             if now.is_some() || (!artwork && buttons) || progress {
                 div { class: "lyrics-stage-now",
                     if let Some(track) = now {
-                        div { class: "lyrics-stage-title",
-                            h1 { title: "{track.title}", "{track.title}" }
-                            p { class: "subtle", title: "{track.artist}", "{track.artist}"
-                                super::super::release_date::ReleaseDate { placement: super::super::release_date::Placement::Lyrics }
+                        div { class: "lyrics-stage-head",
+                            div { class: "lyrics-stage-title",
+                                h1 { title: "{track.title}", "{track.title}" }
+                                p { class: "subtle", title: "{track.artist}", "{track.artist}"
+                                    super::super::release_date::ReleaseDate { placement: super::super::release_date::Placement::Lyrics }
+                                }
+                            }
+                            div { class: "lyrics-stage-quick",
+                                super::super::controls::FavoriteButton { class: "stage-favorite",
+                                    target: crate::catalog::FavoriteTarget::Song(track.clone()) }
+                                super::super::controls::Volume {}
                             }
                         }
                     }

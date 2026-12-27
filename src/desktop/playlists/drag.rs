@@ -1,6 +1,4 @@
-//! Blitz sends mouse events to the element under the pointer throughout a drag.
-//! Supports both single-row in-playlist reordering and dragging 1 or more tracks
-//! from any track list onto an editable playlist in the left sidebar.
+//! Blitz sends mouse events to the row under the pointer throughout a drag.
 use super::*;
 use crate::desktop::shell;
 use dioxus::html::{
@@ -11,41 +9,20 @@ use std::sync::Arc;
 
 struct Press {
     request: u64,
-    page: Option<Arc<Page>>,
-    /// Set only when dragging a single row inside an editable playlist to reorder it.
-    reorder_from: Option<usize>,
-    /// Tracks carried by the drag (1 for a single row, N for multi-select).
-    tracks: Vec<Track>,
-    start_x: f64,
-    start_y: f64,
+    page: Arc<Page>,
+    from: usize,
+    y: f64,
     scroll: i8,
 }
 
 impl Press {
     fn current(&self, player: &Player) -> bool {
-        if self.request != player.request {
-            return false;
-        }
-        match &self.page {
-            Some(page) => player
+        self.request == player.request
+            && player
                 .page
                 .as_ref()
                 .and_then(|result| result.as_ref().ok())
-                .is_some_and(|current| Arc::ptr_eq(current, page)),
-            None => true,
-        }
-    }
-
-    fn moved_past_threshold(&self, x: f64, y: f64) -> bool {
-        (self.start_x - x).abs() >= 4.0 || (self.start_y - y).abs() >= 4.0
-    }
-
-    fn catalog_tracks(&self) -> Vec<Track> {
-        self.tracks
-            .iter()
-            .filter(|track| track.in_catalog())
-            .cloned()
-            .collect()
+                .is_some_and(|page| Arc::ptr_eq(page, &self.page))
     }
 }
 
@@ -55,8 +32,6 @@ pub(in crate::desktop) struct Drag {
     // Track pointer motion separately so only the floating label follows every move.
     pointer: Signal<Option<(f64, f64)>>,
     marker: Signal<Option<(usize, usize)>>,
-    /// Highlighted sidebar playlist ID while hovering a drag over the left sidebar.
-    sidebar_target: Signal<Option<String>>,
 }
 
 pub(in crate::desktop) fn provide() -> Drag {
@@ -64,7 +39,6 @@ pub(in crate::desktop) fn provide() -> Drag {
         press: CopyValue::new(None),
         pointer: Signal::new(None),
         marker: Signal::new(None),
-        sidebar_target: Signal::new(None),
     })
 }
 
@@ -82,16 +56,6 @@ pub(in crate::desktop) fn marker(index: usize) -> Option<&'static str> {
     }
 }
 
-pub(in crate::desktop) fn is_sidebar_target(playlist_id: &str) -> bool {
-    let Some(drag) = try_consume_context::<Drag>() else {
-        return false;
-    };
-    drag.sidebar_target
-        .read()
-        .as_deref()
-        == Some(playlist_id)
-}
-
 #[component]
 pub(in crate::desktop) fn DragLabel() -> Element {
     let drag = use_context::<Drag>();
@@ -99,14 +63,10 @@ pub(in crate::desktop) fn DragLabel() -> Element {
         return rsx! {};
     };
     let press = drag.press.peek();
-    let Some(p) = press.as_ref() else {
-        return rsx! {};
-    };
-    let label = if p.tracks.len() > 1 {
-        tn(p.tracks.len() as u64, "{n} трек|{n} трека|{n} треков")
-    } else if let Some(track) = p.tracks.first() {
-        track.title.clone()
-    } else {
+    let Some(track) = press
+        .as_ref()
+        .and_then(|p| p.page.groups.first()?.tracks.get(p.from))
+    else {
         return rsx! {};
     };
     let [width, height] = shell::window().viewport();
@@ -115,7 +75,7 @@ pub(in crate::desktop) fn DragLabel() -> Element {
     rsx! {
         div { class: "playlist-drag-label", "aria-hidden": "true", style: "left:{left}px;top:{top}px",
             Glyph { name: "note" }
-            span { "{label}" }
+            span { "{track.title}" }
         }
     }
 }
@@ -130,9 +90,6 @@ impl Drag {
         }
         if self.pointer.peek().is_some() {
             self.pointer.set(None);
-        }
-        if self.sidebar_target.peek().is_some() {
-            self.sidebar_target.set(None);
         }
         true
     }
@@ -173,14 +130,8 @@ impl Drag {
     }
 }
 
-pub(in crate::desktop) fn start(
-    ui: Ui,
-    index: usize,
-    reorder: bool,
-    tracks: Vec<Track>,
-    event: &MouseEvent,
-) {
-    if event.trigger_button() != Some(MouseButton::Primary) || tracks.is_empty() {
+pub(in crate::desktop) fn start(ui: Ui, index: usize, event: &MouseEvent) {
+    if event.trigger_button() != Some(MouseButton::Primary) {
         return;
     }
     let Some(mut drag) = try_consume_context::<Drag>() else {
@@ -190,23 +141,13 @@ pub(in crate::desktop) fn start(
     if player.playlists.busy() {
         return;
     }
-    // Outside editable playlists, only start a drag when at least one track can be added to a playlist.
-    if !reorder && !tracks.iter().any(Track::in_catalog) {
-        return;
-    }
-    let page = player.page.as_ref().and_then(|r| r.as_ref().ok()).cloned();
-    if reorder && page.is_none() {
-        return;
-    }
-    let coords = event.client_coordinates();
+    let Some(Ok(page)) = &player.page else { return };
     drag.cancel();
     drag.press.set(Some(Press {
         request: player.request,
-        page,
-        reorder_from: reorder.then_some(index),
-        tracks,
-        start_x: coords.x,
-        start_y: coords.y,
+        page: page.clone(),
+        from: index,
+        y: event.client_coordinates().y,
         scroll: 0,
     }));
 }
@@ -216,7 +157,7 @@ pub(in crate::desktop) fn over(ui: Ui, index: usize, event: MouseEvent) {
         return;
     };
     let point = event.client_coordinates();
-    let reorder_from = {
+    let from = {
         let press = drag.press.peek();
         let Some(p) = press.as_ref() else { return };
         if !p.current(&ui.player.peek()) || !event.held_buttons().contains(MouseButton::Primary) {
@@ -225,15 +166,12 @@ pub(in crate::desktop) fn over(ui: Ui, index: usize, event: MouseEvent) {
             return;
         }
         event.stop_propagation();
-        if drag.pointer.peek().is_none() && !p.moved_past_threshold(point.x, point.y) {
+        if drag.pointer.peek().is_none() && (p.y - point.y).abs() < 4.0 {
             return;
         }
-        p.reorder_from
+        p.from
     };
-    if drag.sidebar_target.peek().is_some() {
-        drag.sidebar_target.set(None);
-    }
-    let marker = reorder_from.map(|from| (from, index));
+    let marker = Some((from, index));
     if *drag.marker.peek() != marker {
         drag.marker.set(marker);
     }
@@ -241,14 +179,10 @@ pub(in crate::desktop) fn over(ui: Ui, index: usize, event: MouseEvent) {
     if *drag.pointer.peek() != pointer {
         drag.pointer.set(pointer);
     }
-    let direction = if reorder_from.is_some() {
-        if point.y > shell::window().viewport()[1] - 34.0 {
-            1
-        } else if point.y < 115.0 {
-            -1
-        } else {
-            0
-        }
+    let direction = if point.y > shell::window().viewport()[1] - 34.0 {
+        1
+    } else if point.y < 115.0 {
+        -1
     } else {
         0
     };
@@ -262,13 +196,12 @@ pub(in crate::desktop) fn release(ui: Ui, index: usize, event: MouseEvent) {
     let Some(drag) = try_consume_context::<Drag>() else {
         return;
     };
-    let point = event.client_coordinates();
-    let (reorder_from, moved, current) = {
+    let (from, moved, current) = {
         let press = drag.press.peek();
         let Some(p) = press.as_ref() else { return };
         (
-            p.reorder_from,
-            drag.pointer.peek().is_some() || p.moved_past_threshold(point.x, point.y),
+            p.from,
+            drag.pointer.peek().is_some() || (p.y - event.client_coordinates().y).abs() >= 4.,
             p.current(&ui.player.peek()),
         )
     };
@@ -276,91 +209,13 @@ pub(in crate::desktop) fn release(ui: Ui, index: usize, event: MouseEvent) {
     if moved || !current {
         event.prevent_default();
         event.stop_propagation();
-        if current
-            && let Some(from) = reorder_from
-            && from != index
-        {
+        if current && from != index {
             ui.update(|p| p.move_playlist_song(from, index));
         }
     }
 }
 
-pub(in crate::desktop) fn over_sidebar_playlist(
-    ui: Ui,
-    playlist_id: &str,
-    event: &MouseEvent,
-) {
-    let Some(mut drag) = try_consume_context::<Drag>() else {
-        return;
-    };
-    let point = event.client_coordinates();
-    let can_drop = {
-        let press = drag.press.peek();
-        let Some(p) = press.as_ref() else { return };
-        if !p.current(&ui.player.peek()) || !event.held_buttons().contains(MouseButton::Primary) {
-            drop(press);
-            drag.cancel();
-            return;
-        }
-        if drag.pointer.peek().is_none() && !p.moved_past_threshold(point.x, point.y) {
-            return;
-        }
-        p.tracks.iter().any(Track::in_catalog)
-    };
-    event.stop_propagation();
-    if let Some(press) = drag.press.write().as_mut() {
-        press.scroll = 0;
-    }
-    if drag.marker.peek().is_some() {
-        drag.marker.set(None);
-    }
-    let pointer = Some((point.x, point.y));
-    if *drag.pointer.peek() != pointer {
-        drag.pointer.set(pointer);
-    }
-    let target = can_drop.then(|| playlist_id.to_owned());
-    if *drag.sidebar_target.peek() != target {
-        drag.sidebar_target.set(target);
-    }
-}
-
-pub(in crate::desktop) fn drop_on_sidebar_playlist(
-    ui: Ui,
-    target: Collection,
-    event: &MouseEvent,
-) -> bool {
-    if event.trigger_button() != Some(MouseButton::Primary) {
-        return false;
-    }
-    let Some(drag) = try_consume_context::<Drag>() else {
-        return false;
-    };
-    let point = event.client_coordinates();
-    let tracks = {
-        let press = drag.press.peek();
-        let Some(p) = press.as_ref() else {
-            return false;
-        };
-        let moved = drag.pointer.peek().is_some() || p.moved_past_threshold(point.x, point.y);
-        if !moved || !p.current(&ui.player.peek()) {
-            return false;
-        }
-        p.catalog_tracks()
-    };
-    drag.cancel();
-    event.prevent_default();
-    event.stop_propagation();
-    if !tracks.is_empty() && target.can_edit {
-        ui.update(|p| p.add_to_playlist(target, tracks));
-        if let Some(selection) = try_consume_context::<crate::desktop::pages::TrackSelection>() {
-            selection.clear();
-        }
-        return true;
-    }
-    false
-}
-
-pub(in crate::desktop) fn outside(ui: Ui, event: &MouseEvent, released: bool) {
+pub(in crate::desktop) fn outside(event: &MouseEvent, released: bool) {
     let Some(mut drag) = try_consume_context::<Drag>() else {
         return;
     };
@@ -373,29 +228,14 @@ pub(in crate::desktop) fn outside(ui: Ui, event: &MouseEvent, released: bool) {
         }
         drag.cancel();
     } else {
-        let point = event.client_coordinates();
-        let active = {
-            let mut press = drag.press.write();
-            let Some(p) = press.as_mut() else { return };
-            if !p.current(&ui.player.peek()) {
-                drop(press);
-                drag.cancel();
-                return;
-            }
-            p.scroll = 0;
-            drag.pointer.peek().is_some() || p.moved_past_threshold(point.x, point.y)
-        };
+        if let Some(press) = drag.press.write().as_mut() {
+            press.scroll = 0;
+        }
         if drag.marker.peek().is_some() {
             drag.marker.set(None);
         }
-        if drag.sidebar_target.peek().is_some() {
-            drag.sidebar_target.set(None);
-        }
-        if active {
-            let pointer = Some((point.x, point.y));
-            if *drag.pointer.peek() != pointer {
-                drag.pointer.set(pointer);
-            }
+        if drag.pointer.peek().is_some() {
+            drag.pointer.set(None);
         }
     }
 }

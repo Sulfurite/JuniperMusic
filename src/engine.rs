@@ -89,7 +89,6 @@ pub enum Event {
     AuthorizedDevices(Result<Vec<catalog::AuthorizedDevice>, ApiError>),
     DeviceDeauthorized(String, bool, Result<(), ApiError>),
     Playlists(u64, Result<Vec<catalog::Collection>, ApiError>),
-    SidebarPlaylists(Result<Vec<catalog::Collection>, ApiError>),
     PlaylistSaved(u64, Result<Option<Box<catalog::Collection>>, ApiError>),
     PlaylistArtwork(String, Result<(String, bool), ApiError>),
     Pins(Vec<crate::model::MusicPin>),
@@ -169,7 +168,6 @@ pub enum Command {
     /// Every song, album and playlist in the Apple Music library.
     LibraryIds,
     Playlists(u64),
-    SidebarPlaylists,
     RecoverablePlaylists(u64),
     RestorePlaylist(u64, Box<catalog::Collection>),
     CreatePlaylist(u64, String, String, Vec<Track>),
@@ -180,7 +178,6 @@ pub enum Command {
     Pins,
     PinAdd(String),
     PinRemove(String),
-    PinAction(String, crate::model::PinClickAction),
     EditSongInfo(Box<catalog::SongInfoEdit>, Option<Vec<u8>>),
     UploadLocalFiles(Vec<std::path::PathBuf>),
     AuthorizedDevices,
@@ -501,7 +498,6 @@ impl Actor {
             | Command::CheckUpdate
             | Command::InstallUpdate(_)
             | Command::Playlists(_)
-            | Command::SidebarPlaylists
             | Command::RecoverablePlaylists(_)
             | Command::RestorePlaylist(..)
             | Command::CreatePlaylist(..)
@@ -512,7 +508,6 @@ impl Actor {
             | Command::Pins
             | Command::PinAdd(_)
             | Command::PinRemove(_)
-            | Command::PinAction(..)
             | Command::EditSongInfo(..)
             | Command::UploadLocalFiles(_)
             | Command::AuthorizedDevices
@@ -1031,25 +1026,6 @@ impl Actor {
                     events.send(Event::Playlists(id, result));
                 }));
             }
-            Command::SidebarPlaylists => {
-                let catalog = self.catalog.clone();
-                let events = self.events.clone();
-                self.library_adds.retain(|task| !task.is_finished());
-                self.library_adds.push(tokio::spawn(async move {
-                    let result = match catalog {
-                        Some(catalog) => {
-                            let preview_events = events.clone();
-                            catalog
-                                .editable_playlists(move |items| {
-                                    preview_events.send(Event::SidebarPlaylists(Ok(items)));
-                                })
-                                .await
-                        }
-                        None => Err(ApiError::NoSession),
-                    };
-                    events.send(Event::SidebarPlaylists(result));
-                }));
-            }
             Command::UploadPlaylistArtwork(playlist_id, bytes) => {
                 self.library_adds.retain(|task| !task.is_finished());
                 let catalog = self.catalog.clone();
@@ -1093,17 +1069,6 @@ impl Actor {
                         && let Err(error) = catalog.remove_pin(&id).await
                     {
                         crate::journal::info("pins", format!("remote pin remove failed for {id}: {error:?}"));
-                    }
-                }));
-            }
-            Command::PinAction(id, action) => {
-                let catalog = self.catalog.clone();
-                self.library_adds.retain(|task| !task.is_finished());
-                self.library_adds.push(tokio::spawn(async move {
-                    if let Some(catalog) = catalog
-                        && let Err(error) = catalog.set_pin_action(&id, action).await
-                    {
-                        crate::journal::info("pins", format!("remote pin action failed for {id}: {error:?}"));
                     }
                 }));
             }
@@ -1389,7 +1354,9 @@ impl Actor {
             }
         })?);
         self.core = Some(core);
-        let core = self.core.as_ref().unwrap();
+        let Some(core) = &self.core else {
+            return Err(Connection::Fault(CoreError::Pipe));
+        };
         let hello: Hello = core
             .rpc
             .call("hello", None)
@@ -1627,7 +1594,9 @@ impl Actor {
                 result.map_err(|_| t("Apple Music отклонил вход. Проверьте пароль и код.")),
             ));
         }
-        self.catalog = None;
+        if let Some(catalog) = self.catalog.take() {
+            catalog.invalidate_get_cache_user_scoped();
+        }
         self.report(Connection::Connecting(t("Проверяем аккаунт…")));
         self.open_catalog().await;
     }
@@ -1971,7 +1940,9 @@ impl Actor {
         }
         abort(&mut self.lyrics);
         abort(&mut self.auth);
-        self.catalog = None;
+        if let Some(catalog) = self.catalog.take() {
+            catalog.invalidate_get_cache_user_scoped();
+        }
         self.hello = None;
         self.active = None;
         self.requested = None;

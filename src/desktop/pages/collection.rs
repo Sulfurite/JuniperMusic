@@ -233,7 +233,7 @@ pub(in crate::desktop) fn ZoomedCover(art: String, motion: Option<String>) -> El
             "aria-label": t("Увеличить обложку"),
             onclick: close,
             div { class: "cover-zoomed", onclick: move |event| event.stop_propagation(),
-                Cover { art: Some(art), motion, pixels: 1600, class: "cover-large", eager: true }
+                Cover { art: Some(art), motion, pixels: 1600, class: "cover-large", eager: true, large_motion: true }
             }
         }
     }

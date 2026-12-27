@@ -2,6 +2,29 @@
 
 use super::*;
 
+fn linked_artist_id(page: &Envelope) -> Option<&str> {
+    page.data.iter().find(|row| row.kind == "artists" && !row.id.is_empty()
+        && row.id.bytes().all(|b| b.is_ascii_digit())).map(|row| row.id.as_str())
+}
+
+fn has_songs(page: &Envelope) -> bool {
+    page.data.iter().any(|row| row.song_id().is_some_and(|id| !id.is_empty())
+        && !row.attributes.name.trim().is_empty())
+}
+
+#[cfg(test)]
+#[test]
+fn artist_links_and_empty_song_views_are_checked_by_type() {
+    let response: Envelope = serde_json::from_str(r#"{"data":[{"type":"albums","id":"32"},
+        {"type":"artists","id":"r.123"},{"type":"artists","id":"456"}]}"#).unwrap();
+    assert_eq!(linked_artist_id(&response), Some("456"));
+    assert!(!has_songs(&response));
+    let view: Envelope = serde_json::from_str(r#"{"data":[{"type":"songs","id":"11",
+        "attributes":{"name":"Łódź 音楽 — Дора"}}]}"#).unwrap();
+    assert!(has_songs(&view));
+    assert_eq!(linked_artist_id(&view), None);
+}
+
 impl Catalog {
     pub async fn page(self: &Arc<Self>, query: ViewQuery) -> Result<Arc<Page>, ApiError> {
         let mut collection = None;
@@ -259,8 +282,27 @@ impl Catalog {
         } else {
             item
         };
+        let linked;
+        let item = if item.kind == "artists" && item.id.starts_with("r.") {
+            let path = ["me", "library", "artists", &item.id, "catalog"];
+            let request = self.get::<Envelope>(&path, &[]);
+            linked = {
+                let mut artist = item.clone();
+                if let Ok(Ok(response)) = tokio::time::timeout(Duration::from_secs(4), request).await
+                    && let Some(id) = linked_artist_id(&response)
+                {
+                    artist.id = id.to_owned();
+                } else {
+                    artist.kind = "library-artists".into();
+                }
+                artist
+            };
+            &linked
+        } else {
+            item
+        };
         let id = item.id.as_str();
-        let store = item.store.as_str();
+        let store = if valid_store(&item.store) { item.store.as_str() } else { &self.store };
         match item.kind.as_str() {
             "library-playlists" => {
                 // Older library cards and search hits may lack canEdit. Fetch the
@@ -340,6 +382,16 @@ impl Catalog {
                 };
                 let mut artist = response.data.into_iter().next().ok_or(ApiError::Invalid)?;
                 let detail = artist.collection(store).unwrap_or_else(|| item.clone());
+                let top = ArtistSection::TopSongs.api_view();
+                if !artist.views.get(top).is_some_and(has_songs) {
+                    let path = ["catalog", store, "artists", id, "view", top];
+                    let songs = self.get::<Envelope>(&path, &[]);
+                    if let Ok(Ok(view)) = tokio::time::timeout(Duration::from_secs(4), songs).await
+                        && has_songs(&view)
+                    {
+                        artist.views.insert(top.to_owned(), view);
+                    }
+                }
                 let mut groups = Vec::new();
                 for (kind, label) in [
                     (

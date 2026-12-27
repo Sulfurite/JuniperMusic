@@ -6,7 +6,6 @@ import (
 	"fmt"
 	"github.com/InkCitrus/apple-music-native-core/catalog"
 	"github.com/InkCitrus/apple-music-native-core/codec"
-	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -230,20 +229,18 @@ func TestHelperOutlivesErrorsItDidNotCause(t *testing.T) {
 	}
 }
 
-func TestSanitizeErrorStripsSecretsAndQueries(t *testing.T) {
-	raw := errors.New("GET https://user:pass@audio.itunes.apple.com/hls/track.m3u8?token=secret123&sig=abc#frag failed: Bearer eyJhbGciOiJFUzI1NiJ9.eyJzdWIiOiIxMjM0NTY3ODkwIn0.signature\nMusic-User-Token: Ag8kL2pQ9xZr7Tm3Wn5Yb1Hc6Fd4Js0Gv8Ke2Lp7Qa9Rt3Uy5Io1Pe6Sa4Dz8Xc2Vb")
-	got := sanitizeError(raw)
-	for _, forbidden := range []string{"user:pass", "secret123", "sig=abc", "#frag", "eyJhbGci", "Ag8kL2pQ9xZr", "\n"} {
-		if strings.Contains(got, forbidden) {
-			t.Fatalf("sanitized error leaked %q: %s", forbidden, got)
+func TestPlaybackErrorCodeCannotEchoCredentials(t *testing.T) {
+	for _, raw := range []string{
+		"GET https://user:pass@audio.example/stream?token=short#frag",
+		"Cookie: session=abc; foo=bar\nAuthorization: Bearer abc",
+		"Music-User-Token: xyz",
+	} {
+		if got := classify(errors.New(raw)); got != "unavailable" {
+			t.Fatalf("unexpected error code %q", got)
 		}
-	}
-	if !strings.Contains(got, "https://audio.itunes.apple.com/hls/track.m3u8") {
-		t.Fatalf("sanitized error dropped safe URL path: %s", got)
-	}
-	plain := sanitizeError(errors.New("media range status 503"))
-	if plain != "media range status 503" {
-		t.Fatalf("plain message altered: %q", plain)
+		if got := classify(errors.New("media range status 503 " + raw)); got != "serverUnavailable" {
+			t.Fatalf("unexpected HTTP error code %q", got)
+		}
 	}
 }
 

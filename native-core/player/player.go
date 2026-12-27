@@ -11,7 +11,6 @@ import (
 	"github.com/InkCitrus/apple-music-native-core/native"
 	"github.com/InkCitrus/apple-music-native-core/stream"
 	"math"
-	"net/url"
 	"os"
 	"regexp"
 	"strings"
@@ -52,9 +51,9 @@ type Resolver interface {
 }
 type Config struct {
 	Native               native.Config
-	Resolver             Resolver                                                      // nil uses the profile's native session
-	OpenKeys             func() (Keys, error)                                          // nil starts the SDK helper
-	OpenOutput           func(codec.Format, float32) (Output, error)                   // nil uses the system output
+	Resolver             Resolver                                    // nil uses the profile's native session
+	OpenKeys             func() (Keys, error)                        // nil starts the SDK helper
+	OpenOutput           func(codec.Format, float32) (Output, error) // nil uses the system output
 	OpenOutputWithConfig func(codec.Format, float32, audio.OutputConfig) (Output, error)
 }
 type job struct {
@@ -304,7 +303,12 @@ func (p *Player) SetCrossfade(cfg CrossfadeConfig) error {
 	if err != nil {
 		return err
 	}
-	p.crossfade.Store(&clean)
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if p.Crossfade() != clean {
+		p.state.AutoFadeMs = 0
+		p.crossfade.Store(&clean)
+	}
 	return nil
 }
 
@@ -719,6 +723,7 @@ func (p *Player) run(j *job, resolver Resolver, id, quality string, ahead *prepa
 		var callbackErr error
 		var pipeline *audioPipeline
 		var fadeAnalyzer *AutoCrossfadeAnalyzer
+		var analyzed *CrossfadeConfig
 		err = input.Decode(j.ctx, keys, func(f codec.Format) error {
 			if !offline && !uploaded && (quality == "aac") != (f.Codec == "aac") {
 				callbackErr = errors.New("selected quality does not match the audio codec")
@@ -731,11 +736,18 @@ func (p *Player) run(j *job, resolver Resolver, id, quality string, ahead *prepa
 			callbackErr = p.openOutput(j, f)
 			return callbackErr
 		}, func(pcm []byte) error {
-			if fadeAnalyzer != nil && p.Crossfade().Mode == CrossfadeModeAuto {
+			cfg := p.crossfade.Load()
+			if fadeAnalyzer != nil && cfg != nil && cfg.Mode == CrossfadeModeAuto {
+				if cfg != analyzed {
+					fadeAnalyzer.Reset()
+					analyzed = cfg
+				}
 				fadeAnalyzer.Measure(pcm)
 				rec := fadeAnalyzer.RecommendedFadeMs(duration, 0)
 				p.mu.Lock()
-				p.state.AutoFadeMs = rec
+				if p.job == j && p.crossfade.Load() == cfg && p.state.Status != "paused" {
+					p.state.AutoFadeMs = rec
+				}
 				p.mu.Unlock()
 			}
 			if pipeline != nil {
@@ -908,8 +920,8 @@ func (p *Player) finishJob(j *job, err error) {
 			p.clearAheadLocked()
 			p.state.Status = "error"
 			p.state.Error = classify(err)
-			// The RPC status carries a classified code; stderr reaches the host log with secrets scrubbed.
-			fmt.Fprintf(os.Stderr, "playback failed: %s\n", sanitizeError(err))
+			// Only fixed codes may reach stderr. Even a short error can contain credentials.
+			fmt.Fprintf(os.Stderr, "playback failed: %s\n", p.state.Error)
 			if !p.state.Live && j.keysSuspect && p.keys != nil {
 				discard = p.keys
 				p.keys = nil
@@ -935,61 +947,6 @@ func (p *Player) paused() bool {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	return p.state.Status == "paused"
-}
-
-var (
-	urlPattern        = regexp.MustCompile(`(?i)\b(?:https?|skd)://[^\s"'<>]+`)
-	authHeaderPattern = regexp.MustCompile(`(?i)\b(Bearer|Authorization|Music-User-Token)\s*[:= ]\s*([^\s"',;]+)`)
-	secretParamRe     = regexp.MustCompile(`(?i)\b(media-user-token|access_token|token|api_key|api_secret|signature|sig|key)=([^\s&"',;]+)`)
-	jwtPattern        = regexp.MustCompile(`\beyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}(?:\.[A-Za-z0-9_-]*)?`)
-	longTokenPattern  = regexp.MustCompile(`\b[A-Za-z0-9+/_=-]{40,}\b`)
-)
-
-// sanitizeError removes URL credentials/query/fragments, auth tokens, and newlines
-// before writing playback error details to stderr.
-func sanitizeError(err error) string {
-	if err == nil {
-		return ""
-	}
-	msg := strings.NewReplacer("\r", " ", "\n", " ").Replace(err.Error())
-	msg = urlPattern.ReplaceAllStringFunc(msg, func(raw string) string {
-		trimmed := strings.TrimRight(raw, ".,;:)]}")
-		suffix := raw[len(trimmed):]
-		parsed, parseErr := url.Parse(trimmed)
-		if parseErr != nil || parsed.Host == "" {
-			if idx := strings.IndexAny(trimmed, "?#"); idx >= 0 {
-				return trimmed[:idx] + suffix
-			}
-			return raw
-		}
-		parsed.User = nil
-		parsed.RawQuery = ""
-		parsed.ForceQuery = false
-		parsed.Fragment = ""
-		return parsed.String() + suffix
-	})
-	msg = jwtPattern.ReplaceAllString(msg, "[redacted]")
-	msg = authHeaderPattern.ReplaceAllString(msg, "$1 [redacted]")
-	msg = secretParamRe.ReplaceAllString(msg, "$1=[redacted]")
-	msg = longTokenPattern.ReplaceAllStringFunc(msg, func(word string) string {
-		var hasUpper, hasLower, hasDigit bool
-		for i := 0; i < len(word); i++ {
-			c := word[i]
-			switch {
-			case c >= 'A' && c <= 'Z':
-				hasUpper = true
-			case c >= 'a' && c <= 'z':
-				hasLower = true
-			case c >= '0' && c <= '9':
-				hasDigit = true
-			}
-		}
-		if hasUpper && hasLower && hasDigit {
-			return "[redacted]"
-		}
-		return word
-	})
-	return strings.TrimSpace(msg)
 }
 
 func classify(err error) string {
@@ -1088,6 +1045,12 @@ func (p *Player) Pause(paused bool) error {
 		}
 	}
 	if paused {
+		if cfg := p.crossfade.Load(); cfg != nil && cfg.Mode == CrossfadeModeAuto {
+			// Invalidate measurements already in flight on the decoder goroutine.
+			next := *cfg
+			p.crossfade.Store(&next)
+			p.state.AutoFadeMs = 0
+		}
 		p.state.Status = "paused"
 	} else {
 		p.state.Status = "playing"

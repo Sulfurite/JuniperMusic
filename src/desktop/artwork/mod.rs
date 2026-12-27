@@ -18,13 +18,15 @@ use tokio::sync::{OnceCell, Semaphore, oneshot, watch};
 
 use crate::{
     catalog,
-    motion::{self, DecodedFrame},
+    motion::{self, DecodedFrame, Detail},
 };
 
 // About two shelves of compressed video ahead of the viewport, with no decoder running.
 const PREFETCH_MARGIN: f32 = 480.0;
 static NEXT_ID: AtomicUsize = AtomicUsize::new(0);
 static DOWNLOADS: Semaphore = Semaphore::const_new(6);
+// A zoomed cover can use the entire download budget of six cards.
+static LARGE_DOWNLOAD: Semaphore = Semaphore::const_new(1);
 static PREFETCH: Semaphore = Semaphore::const_new(2);
 static FRAMES: tokio::sync::Notify = tokio::sync::Notify::const_new();
 #[cfg(test)]
@@ -60,7 +62,7 @@ thread_local! {
 }
 
 #[component]
-pub(in crate::desktop) fn MotionArtwork(url: String) -> Element {
+pub(in crate::desktop) fn MotionArtwork(url: String, #[props(default)] large: bool) -> Element {
     let visibility = use_signal(|| Visibility::Hidden);
     let (id, element) = use_hook(|| {
         let id = NEXT_ID.fetch_add(1, Ordering::Relaxed);
@@ -75,8 +77,8 @@ pub(in crate::desktop) fn MotionArtwork(url: String) -> Element {
     });
     rsx! {
         span { id: element, "aria-hidden": "true", style: "position:absolute;inset:0;pointer-events:none;",
-            if visibility() != Visibility::Hidden {
-                MotionClip { url, visible: visibility() == Visibility::Visible }
+            if visibility() == Visibility::Visible || (!large && visibility() == Visibility::Near) {
+                MotionClip { url, large, visible: visibility() == Visibility::Visible }
             }
         }
     }
@@ -85,7 +87,8 @@ pub(in crate::desktop) fn MotionArtwork(url: String) -> Element {
 /// Keep the same request when a preloaded cover enters view. Dropping this component
 /// cancels a download, while leaving just the visible area stops only the decoder.
 #[component]
-fn MotionClip(url: String, visible: bool) -> Element {
+fn MotionClip(url: String, large: bool, visible: bool) -> Element {
+    let detail = if large { Detail::Large } else { Detail::Card };
     let mut loaded = use_signal(|| None);
     let mut failed = use_signal(|| false);
     let visibility = use_hook(|| watch::Sender::new(visible));
@@ -94,12 +97,12 @@ fn MotionClip(url: String, visible: bool) -> Element {
         let url = url.clone();
         let mut visibility = visibility.subscribe();
         async move {
-            let mut clip = compressed_clip(&url, &mut visibility).await;
+            let mut clip = compressed_clip(&url, detail, &mut visibility).await;
             if clip.is_none() {
                 // Retry a failed prefetch once, and only if the cover is on screen.
                 tokio::time::sleep(Duration::from_secs(1)).await;
                 if visibility.wait_for(|v| *v).await.is_ok() {
-                    clip = compressed_clip(&url, &mut visibility).await;
+                    clip = compressed_clip(&url, detail, &mut visibility).await;
                 }
             }
             loaded.set(clip);
@@ -108,14 +111,15 @@ fn MotionClip(url: String, visible: bool) -> Element {
     rsx! {
         if visible && !failed() {
             if let Some(clip) = loaded() {
-                MotionStream { clip, on_failure: move |_| failed.set(true) }
+                MotionStream { clip, large, on_failure: move |_| failed.set(true) }
             }
         }
     }
 }
 
 #[component]
-fn MotionStream(clip: Clip, on_failure: EventHandler<()>) -> Element {
+fn MotionStream(clip: Clip, large: bool, on_failure: EventHandler<()>) -> Element {
+    let detail = if large { Detail::Large } else { Detail::Card };
     let mut ready = use_signal(|| false);
     let cancelled = use_hook(|| Arc::new(AtomicBool::new(false)));
     let output: LatestFrame = use_hook(Default::default);
@@ -134,6 +138,7 @@ fn MotionStream(clip: Clip, on_failure: EventHandler<()>) -> Element {
                 STREAMS.fetch_add(1, Ordering::SeqCst);
                 motion::stream_file(
                     clip.path(),
+                    detail,
                     || cancelled.load(Ordering::Relaxed),
                     |frame| {
                         let Some(previous) = output.swap(frame) else {
@@ -162,14 +167,14 @@ fn MotionStream(clip: Clip, on_failure: EventHandler<()>) -> Element {
     });
     rsx! {
         if ready() {
-            MotionCanvas { output }
+            MotionCanvas { output, large }
         }
     }
 }
 
 #[component]
-fn MotionCanvas(output: LatestFrame) -> Element {
-    let paint = gpu::use_frame_source(output);
+fn MotionCanvas(output: LatestFrame, large: bool) -> Element {
+    let paint = gpu::use_frame_source(output, large);
     rsx! {
         canvas {
             "data-juniper-managed": "true", "data-paint-source": "{paint}",
@@ -234,12 +239,12 @@ impl Clip {
         }
     }
 
-    fn open(path: &Path) -> Option<Self> {
+    fn open(path: &Path, detail: Detail) -> Option<Self> {
         use std::{io::Read, os::windows::fs::OpenOptionsExt};
         // FILE_SHARE_READ: a playing loop cannot be replaced under the decoder.
         let mut file = std::fs::File::options().read(true).share_mode(1).open(path).ok()?;
         let meta = file.metadata().ok()?;
-        if !meta.is_file() || meta.len() > motion::MAX_VIDEO as u64
+        if !meta.is_file() || meta.len() > detail.max_bytes() as u64
             || meta.modified().ok()?.elapsed().is_ok_and(|age| age > Duration::from_secs(30 * 86400))
         {
             return None;
@@ -249,12 +254,12 @@ impl Clip {
         (&header[4..] == b"ftyp").then(|| Self(Arc::new(ClipFile::Cached(path.to_owned(), Some(file), AtomicBool::new(false)))))
     }
 
-    fn store(path: &Path, bytes: &[u8]) -> Option<Self> {
-        if bytes.get(4..8)? != b"ftyp" || bytes.len() > motion::MAX_VIDEO {
+    fn store(path: &Path, bytes: &[u8], detail: Detail) -> Option<Self> {
+        if bytes.get(4..8)? != b"ftyp" || bytes.len() > detail.max_bytes() {
             return None;
         }
         if crate::art::write_clip(path, bytes).is_ok()
-            && let Some(clip) = Self::open(path)
+            && let Some(clip) = Self::open(path, detail)
         {
             return Some(clip);
         }
@@ -266,13 +271,24 @@ type PendingClips = HashMap<String, std::sync::Weak<OnceCell<Option<Clip>>>>;
 static PENDING: LazyLock<Mutex<PendingClips>> = LazyLock::new(Default::default);
 static CLIENT: LazyLock<Option<reqwest::Client>> = LazyLock::new(|| catalog::http_client().ok());
 
-async fn compressed_clip(url: &str, visibility: &mut watch::Receiver<bool>) -> Option<Clip> {
+// The disk index recognises only 64 hex digits. Preserve existing card cache keys.
+fn clip_key(url: &str, detail: Detail) -> String {
     use sha2::{Digest, Sha256};
+    let mut hash = Sha256::new();
+    if detail == Detail::Large {
+        hash.update(b"large\0");
+    }
+    hash.update(url.as_bytes());
+    format!("{:x}", hash.finalize())
+}
+
+async fn compressed_clip(url: &str, detail: Detail, visibility: &mut watch::Receiver<bool>) -> Option<Clip> {
     let url = motion::manifest_url(url)?;
+    let key = clip_key(url.as_str(), detail);
     let entry = {
         let mut pending = PENDING.lock().ok()?;
         pending.retain(|_, entry| entry.strong_count() > 0);
-        let slot = pending.entry(url.to_string()).or_default();
+        let slot = pending.entry(key.clone()).or_default();
         slot.upgrade().unwrap_or_else(|| {
             let entry = Arc::new(OnceCell::new());
             *slot = Arc::downgrade(&entry);
@@ -281,9 +297,9 @@ async fn compressed_clip(url: &str, visibility: &mut watch::Receiver<bool>) -> O
     };
     entry.get_or_init(|| async {
         let path = crate::model::app_data().join("motion-artwork")
-            .join(format!("{:x}.mp4", Sha256::digest(url.as_str().as_bytes())));
+            .join(format!("{key}.mp4"));
         let cached = path.clone();
-        if let Some(clip) = tokio::task::spawn_blocking(move || Clip::open(&cached)).await.ok()? {
+        if let Some(clip) = tokio::task::spawn_blocking(move || Clip::open(&cached, detail)).await.ok()? {
             return Some(clip);
         }
         // Promote a queued prefetch immediately as its row enters the viewport.
@@ -292,9 +308,17 @@ async fn compressed_clip(url: &str, visibility: &mut watch::Receiver<bool>) -> O
             visible = visibility.wait_for(|v| *v) => { visible.ok()?; None }
             permit = PREFETCH.acquire() => Some(permit.ok()?),
         };
-        let _slot = DOWNLOADS.acquire().await.ok()?;
-        let bytes = motion::download(CLIENT.as_ref()?, url.as_str()).await?;
-        tokio::task::spawn_blocking(move || Clip::store(&path, &bytes)).await.ok()?
+        let slot = if detail == Detail::Large {
+            LARGE_DOWNLOAD.acquire().await.ok()?
+        } else {
+            DOWNLOADS.acquire().await.ok()?
+        };
+        let bytes = motion::download(CLIENT.as_ref()?, url.as_str(), detail).await?;
+        tokio::task::spawn_blocking(move || {
+            // Hold the permit until the buffer is released, even if the viewer closes.
+            let _slot = slot;
+            Clip::store(&path, &bytes, detail)
+        }).await.ok()?
     }).await.clone()
 }
 
@@ -451,7 +475,7 @@ mod tests {
             let url = url.to_owned();
             runtime.spawn(async move {
                 let begin = std::time::Instant::now();
-                let clip = compressed_clip(&url, &mut watch::channel(true).1).await.expect("clip");
+                let clip = compressed_clip(&url, Detail::Card, &mut watch::channel(true).1).await.expect("clip");
                 let load = begin.elapsed();
                 tokio::task::spawn_blocking(move || {
                     use std::cell::Cell;
@@ -459,7 +483,7 @@ mod tests {
                     let mut first = None;
                     let mut different = false;
                     let start = std::time::Instant::now();
-                    motion::stream_file(clip.path(), || frames.get() >= 20 || start.elapsed().as_secs() >= 6, |frame| {
+                    motion::stream_file(clip.path(), Detail::Card, || frames.get() >= 20 || start.elapsed().as_secs() >= 6, |frame| {
                         frames.set(frames.get() + 1);
                         let initial = first.get_or_insert_with(|| (start.elapsed(), frame.bgra.clone()));
                         different |= initial.1 != frame.bgra;
@@ -479,18 +503,30 @@ mod tests {
     }
 
     #[test]
+    fn zoom_and_card_clips_have_separate_indexable_keys() {
+        use sha2::{Digest, Sha256};
+        let url = "https://mvod.itunes.apple.com/a/master.m3u8";
+        let card = clip_key(url, Detail::Card);
+        let large = clip_key(url, Detail::Large);
+        assert_eq!(card, format!("{:x}", Sha256::digest(url.as_bytes())));
+        assert_ne!(card, large);
+        assert_eq!(large.len(), 64);
+        assert!(large.bytes().all(|b| b.is_ascii_hexdigit()));
+    }
+
+    #[test]
     fn motion_clips_reopen_from_disk_and_reject_bad_headers() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join(format!("{:064x}.mp4", 1));
         let bytes = b"\0\0\0\x18ftypisom";
-        assert!(Clip::open(&path).is_none());
-        assert!(Clip::store(&path, b"not a clip").is_none());
-        let clip = Clip::store(&path, bytes).unwrap();
+        assert!(Clip::open(&path, Detail::Card).is_none());
+        assert!(Clip::store(&path, b"not a clip", Detail::Card).is_none());
+        let clip = Clip::store(&path, bytes, Detail::Card).unwrap();
         assert_eq!(clip.path(), path);
         drop(clip);
-        assert_eq!(std::fs::read(Clip::open(&path).unwrap().path()).unwrap(), bytes);
+        assert_eq!(std::fs::read(Clip::open(&path, Detail::Card).unwrap().path()).unwrap(), bytes);
         std::fs::write(&path, b"bad").unwrap();
-        assert!(Clip::open(&path).is_none());
+        assert!(Clip::open(&path, Detail::Card).is_none());
     }
 
     #[test]
