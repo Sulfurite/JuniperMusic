@@ -6,6 +6,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"github.com/InkCitrus/apple-music-native-core/audio"
 	"github.com/InkCitrus/apple-music-native-core/auth"
 	"github.com/InkCitrus/apple-music-native-core/catalog"
 	"github.com/InkCitrus/apple-music-native-core/codec"
@@ -158,6 +159,17 @@ func (s *Server) Call(ctx context.Context, r Request) (any, error) {
 		Percent     *float64 `json:"percent"`
 		Mode        string   `json:"mode"`
 		Quality     string   `json:"quality"`
+		DeviceID    string   `json:"deviceId"`
+		Exclusive   bool     `json:"exclusive"`
+		Enabled     bool     `json:"enabled"`
+		PreampDB    float64  `json:"preampDb"`
+		Bands       []struct {
+			Enabled *bool   `json:"enabled"`
+			Type    string  `json:"type"`
+			Freq    float64 `json:"freq"`
+			GainDB  float64 `json:"gainDb"`
+			Q       float64 `json:"q"`
+		} `json:"bands"`
 	}
 	if len(r.Params) > 0 && json.Unmarshal(r.Params, &p) != nil {
 		return nil, errors.New("invalid")
@@ -168,7 +180,24 @@ func (s *Server) Call(ctx context.Context, r Request) (any, error) {
 		if codec.HasAAC {
 			formats = append(formats, "aac")
 		}
-		return map[string]any{"protocol": ProtocolVersion, "version": Version, "formats": formats, "liveRadio": codec.HasAAC, "embeddedAuth": true, "prepareTrack": true, "normalization": true, "devices": []string{"default"}}, nil
+		devs := audio.Devices()
+		deviceIDs := make([]string, 0, len(devs))
+		for _, d := range devs {
+			deviceIDs = append(deviceIDs, d.ID)
+		}
+		return map[string]any{
+			"protocol":        ProtocolVersion,
+			"version":         Version,
+			"formats":         formats,
+			"liveRadio":       codec.HasAAC,
+			"embeddedAuth":    true,
+			"prepareTrack":    true,
+			"normalization":   true,
+			"deviceSelection": true,
+			"exclusiveMode":   true,
+			"equalizer":       true,
+			"devices":         deviceIDs,
+		}, nil
 	case "doctor":
 		_, he := os.Stat(s.config.Native.Helper)
 		_, te := catalog.LoadTokens(s.config.Native.Profile)
@@ -176,7 +205,12 @@ func (s *Server) Call(ctx context.Context, r Request) (any, error) {
 	case "state":
 		return s.player.State(), nil
 	case "devices":
-		return []map[string]any{{"id": "default", "name": "System Audio Output", "active": true}}, nil
+		return audio.Devices(), nil
+	case "outputConfig", "setOutput":
+		return true, s.player.SetOutputConfig(ctx, audio.OutputConfig{
+			DeviceID:  p.DeviceID,
+			Exclusive: p.Exclusive,
+		})
 	case "prepareRadio":
 		return true, s.player.PrepareRadio(ctx, p.StationID)
 	case "playRadio":
@@ -219,6 +253,26 @@ func (s *Server) Call(ctx context.Context, r Request) (any, error) {
 		return true, s.player.Volume(*p.Percent)
 	case "normalization":
 		return true, s.player.Normalization(p.Mode)
+	case "equalizer":
+		bands := make([]player.EQBand, len(p.Bands))
+		for i, b := range p.Bands {
+			enabled := true
+			if b.Enabled != nil {
+				enabled = *b.Enabled
+			}
+			bands[i] = player.EQBand{
+				Enabled: enabled,
+				Type:    player.EQFilterType(b.Type),
+				Freq:    b.Freq,
+				GainDB:  b.GainDB,
+				Q:       b.Q,
+			}
+		}
+		return true, s.player.SetEqualizer(player.EQConfig{
+			Enabled:  p.Enabled,
+			PreampDB: p.PreampDB,
+			Bands:    bands,
+		})
 	case "stop":
 		s.player.Stop()
 		return true, nil

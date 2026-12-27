@@ -290,6 +290,11 @@ pub(super) struct Player {
     pub(super) update: Option<crate::update::Release>,
     pub(super) update_state: UpdateState,
     pub(super) normalization_supported: Option<bool>,
+    pub(super) device_selection_supported: Option<bool>,
+    pub(super) exclusive_mode_supported: Option<bool>,
+    pub(super) equalizer_supported: Option<bool>,
+    pub(super) audio_devices: Vec<crate::signal_path::AudioDevice>,
+    last_fallback_notice: Option<(u64, bool, String)>,
     pub(super) playlists: super::playlists::Playlists,
     pub(super) generation: u64,
     pub(super) end_gate: EndGate,
@@ -391,6 +396,11 @@ impl Player {
             update: None,
             update_state: UpdateState::Idle,
             normalization_supported: None,
+            device_selection_supported: None,
+            exclusive_mode_supported: None,
+            equalizer_supported: None,
+            audio_devices: vec![crate::signal_path::AudioDevice::system_default()],
+            last_fallback_notice: None,
             playlists: Default::default(),
             generation: 0,
             end_gate: EndGate::default(),
@@ -644,6 +654,22 @@ impl Player {
             }
             Event::Storefronts(Err(error)) => self.stores_error = Some(error),
             Event::NormalizationSupported(supported) => self.normalization_supported = Some(supported),
+            Event::AudioCapabilities {
+                device_selection,
+                exclusive_mode,
+                equalizer,
+            } => {
+                self.device_selection_supported = Some(device_selection);
+                self.exclusive_mode_supported = Some(exclusive_mode);
+                self.equalizer_supported = Some(equalizer);
+            }
+            Event::AudioDevices(devices) => {
+                self.audio_devices = if devices.is_empty() {
+                    vec![crate::signal_path::AudioDevice::system_default()]
+                } else {
+                    devices
+                };
+            }
             Event::Playlists(id, result) => self.playlists.receive(id, result),
             Event::PlaylistSaved(id, result) => {
                 if self.playlists.moving() {
@@ -685,6 +711,25 @@ impl Player {
                     self.settings.queue.log_playback();
                     self.logged_playback = Some(generation);
                     self.changed();
+                }
+                if let Some(sp) = &state.signal_path {
+                    let key = (
+                        generation,
+                        sp.output.device_fallback,
+                        sp.output.exclusive_fallback.clone(),
+                    );
+                    if (sp.output.device_fallback || !sp.output.exclusive_fallback.is_empty())
+                        && self.last_fallback_notice.as_ref() != Some(&key)
+                    {
+                        self.last_fallback_notice = Some(key);
+                        if let Some(msg) =
+                            crate::signal_path::exclusive_fallback_notice(&sp.output.exclusive_fallback)
+                        {
+                            self.notice(msg);
+                        } else if sp.output.device_fallback {
+                            self.notice(crate::signal_path::device_fallback_notice());
+                        }
+                    }
                 }
                 self.state = state;
                 self.synced = Instant::now();
@@ -1156,14 +1201,57 @@ impl Player {
         self.stores_error = None;
         self.connection = Connection::Connecting(t("Проверяем Native Core…"));
         self.normalization_supported = None;
+        self.device_selection_supported = None;
+        self.exclusive_mode_supported = None;
+        self.equalizer_supported = None;
+        self.last_fallback_notice = None;
         self.send(Command::Connect(
             self.settings.core.clone(),
             self.effective_volume(),
             self.settings.prewarm,
         ));
+        let output_cfg = crate::signal_path::OutputConfig {
+            device_id: self.settings.audio_device_id.clone(),
+            exclusive: self.settings.wasapi_exclusive,
+        }
+        .normalized();
+        if output_cfg.device_id != "default" || output_cfg.exclusive {
+            self.send(Command::OutputConfig(output_cfg));
+        }
         if self.settings.normalization != crate::model::Normalization::Off {
             self.send(Command::Normalization(self.settings.normalization));
         }
+        if self.settings.eq.enabled {
+            self.send(Command::Equalizer(Box::new(self.settings.eq.clone())));
+        }
+    }
+
+    pub(super) fn refresh_audio_devices(&mut self) {
+        self.send(Command::RefreshDevices);
+    }
+
+    pub(super) fn sync_equalizer(&mut self) {
+        self.settings.eq.ensure_valid();
+        self.changed();
+        self.send(Command::Equalizer(Box::new(self.settings.eq.clone())));
+    }
+
+    pub(super) fn set_audio_output(&mut self, device_id: String, exclusive: bool) {
+        let cfg = crate::signal_path::OutputConfig {
+            device_id,
+            exclusive,
+        }
+        .normalized();
+        let device_changed = self.settings.audio_device_id != cfg.device_id;
+        self.settings.audio_device_id = cfg.device_id.clone();
+        self.settings.wasapi_exclusive = cfg.exclusive;
+        self.last_fallback_notice = None;
+        if device_changed && self.settings.eq.apply_device_binding(&cfg.device_id).is_some() {
+            self.send(Command::Equalizer(Box::new(self.settings.eq.clone())));
+            self.notice(t("Применён пресет эквалайзера для выбранного устройства."));
+        }
+        self.changed();
+        self.send(Command::OutputConfig(cfg));
     }
 
     pub(super) fn retry_when_due(&mut self) {

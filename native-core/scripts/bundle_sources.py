@@ -47,6 +47,7 @@ def main():
                      'audio/LICENSE.miniaudio', 'third_party/LICENSE.mp4ff',
                      'third_party/LICENSE.Adam']:
         shutil.copy2(ROOT/relative, licenses/Path(relative).name)
+    shutil.copy2(ROOT/'third_party/go-mp3/LICENSE', licenses/'LICENSE.go-mp3')
     for path in (ROOT/'third_party/libhybris-win').glob('LICENSE.*'):
         shutil.copy2(path, licenses/path.name)
     shutil.copytree(ROOT/'third_party/macos-notices', licenses/'macos', dirs_exist_ok=True)

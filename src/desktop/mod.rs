@@ -2,6 +2,7 @@
 mod artwork;
 mod controls;
 mod device_watch;
+mod eq_ui;
 mod hotkeys;
 mod listen_together;
 mod lyric_sync;
@@ -19,6 +20,7 @@ mod qa;
 mod radio;
 mod search;
 mod shell;
+mod signal_path_ui;
 mod system_media;
 mod starfield;
 mod tray;

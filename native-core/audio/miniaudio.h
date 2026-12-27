@@ -23771,24 +23771,63 @@ static ma_result ma_device_init_internal__wasapi(ma_context* pContext, ma_device
     result = MA_FORMAT_NOT_SUPPORTED;
     if (pData->shareMode == ma_share_mode_exclusive) {
     #if defined(MA_WIN32_DESKTOP) || defined(MA_WIN32_GDK)
-        /* In exclusive mode on desktop we always use the backend's native format. */
-        ma_IPropertyStore* pStore = NULL;
-        hr = ma_IMMDevice_OpenPropertyStore(pDeviceInterface, STGM_READ, &pStore);
-        if (SUCCEEDED(hr)) {
-            MA_PROPVARIANT prop;
-            ma_PropVariantInit(&prop);
-            hr = ma_IPropertyStore_GetValue(pStore, &MA_PKEY_AudioEngine_DeviceFormat, &prop);
+        hr = S_FALSE;
+        /* When noAutoConvertSRC is requested in exclusive mode, try matching the stream's exact sample rate and bit depth first. */
+        if (pData->noAutoConvertSRC && pData->sampleRateIn != 0 && pData->channelsIn != 0 && pData->channelsIn <= MA_MAX_CHANNELS) {
+            typedef struct { WORD containerBits; WORD validBits; } ma_wasapi_bit_candidate;
+            static const ma_wasapi_bit_candidate s16Order[4] = { {16, 16}, {32, 24}, {24, 24}, {32, 32} };
+            static const ma_wasapi_bit_candidate s24Order[4] = { {24, 24}, {32, 24}, {32, 32}, {16, 16} };
+            static const ma_wasapi_bit_candidate s32Order[4] = { {32, 32}, {32, 24}, {24, 24}, {16, 16} };
+            const ma_wasapi_bit_candidate* candidates = s32Order;
+            if (pData->formatIn == ma_format_s16) {
+                candidates = s16Order;
+            } else if (pData->formatIn == ma_format_s24) {
+                candidates = s24Order;
+            }
+            ma_channel requestedMap[MA_MAX_CHANNELS];
+            ma_channel_map_init_standard(ma_standard_channel_map_microsoft, requestedMap, ma_countof(requestedMap), pData->channelsIn);
+            DWORD channelMask = ma_channel_map_to_channel_mask__win32(requestedMap, pData->channelsIn);
+            for (ma_uint32 ci = 0; ci < 4; ++ci) {
+                MA_WAVEFORMATEXTENSIBLE probe;
+                MA_ZERO_OBJECT(&probe);
+                probe.wFormatTag = WAVE_FORMAT_EXTENSIBLE;
+                probe.nChannels = (WORD)pData->channelsIn;
+                probe.nSamplesPerSec = pData->sampleRateIn;
+                probe.wBitsPerSample = candidates[ci].containerBits;
+                probe.nBlockAlign = (WORD)(probe.nChannels * (probe.wBitsPerSample / 8));
+                probe.nAvgBytesPerSec = probe.nSamplesPerSec * probe.nBlockAlign;
+                probe.cbSize = sizeof(MA_WAVEFORMATEXTENSIBLE) - sizeof(MA_WAVEFORMATEX);
+                probe.Samples.wValidBitsPerSample = candidates[ci].validBits;
+                probe.dwChannelMask = channelMask;
+                probe.SubFormat = MA_GUID_KSDATAFORMAT_SUBTYPE_PCM;
+                HRESULT probeHr = ma_IAudioClient_IsFormatSupported((ma_IAudioClient*)pData->pAudioClient, MA_AUDCLNT_SHAREMODE_EXCLUSIVE, (MA_WAVEFORMATEX*)&probe, NULL);
+                if (probeHr == S_OK) {
+                    MA_COPY_MEMORY(&wf, &probe, sizeof(MA_WAVEFORMATEXTENSIBLE));
+                    hr = S_OK;
+                    break;
+                }
+            }
+        }
+        if (hr != S_OK) {
+            /* Fall back to the backend's configured exclusive format when the exact stream rate/depth is unsupported. */
+            ma_IPropertyStore* pStore = NULL;
+            hr = ma_IMMDevice_OpenPropertyStore(pDeviceInterface, STGM_READ, &pStore);
             if (SUCCEEDED(hr)) {
-                MA_WAVEFORMATEX* pActualFormat = (MA_WAVEFORMATEX*)prop.blob.pBlobData;
-                hr = ma_IAudioClient_IsFormatSupported((ma_IAudioClient*)pData->pAudioClient, MA_AUDCLNT_SHAREMODE_EXCLUSIVE, pActualFormat, NULL);
+                MA_PROPVARIANT prop;
+                ma_PropVariantInit(&prop);
+                hr = ma_IPropertyStore_GetValue(pStore, &MA_PKEY_AudioEngine_DeviceFormat, &prop);
                 if (SUCCEEDED(hr)) {
-                    MA_COPY_MEMORY(&wf, pActualFormat, sizeof(MA_WAVEFORMATEXTENSIBLE));
+                    MA_WAVEFORMATEX* pActualFormat = (MA_WAVEFORMATEX*)prop.blob.pBlobData;
+                    hr = ma_IAudioClient_IsFormatSupported((ma_IAudioClient*)pData->pAudioClient, MA_AUDCLNT_SHAREMODE_EXCLUSIVE, pActualFormat, NULL);
+                    if (SUCCEEDED(hr)) {
+                        MA_COPY_MEMORY(&wf, pActualFormat, sizeof(MA_WAVEFORMATEXTENSIBLE));
+                    }
+
+                    ma_PropVariantClear(pContext, &prop);
                 }
 
-                ma_PropVariantClear(pContext, &prop);
+                ma_IPropertyStore_Release(pStore);
             }
-
-            ma_IPropertyStore_Release(pStore);
         }
     #else
         /*

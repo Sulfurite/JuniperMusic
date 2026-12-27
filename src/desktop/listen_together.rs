@@ -61,7 +61,7 @@ fn clean(text: &str) -> String {
 
 /// A song of the player as the protocol carries it; `None` for what cannot be played from the catalogue.
 fn song_of(track: &Track) -> Option<Song> {
-    if !track.playable() || track.id.len() > crate::listen_together::protocol::MAX_ID {
+    if !track.in_catalog() || track.id.len() > crate::listen_together::protocol::MAX_ID {
         return None;
     }
     let store_ok = (1..=8).contains(&track.store.len()) && track.store.bytes().all(|byte| byte.is_ascii_lowercase() || byte.is_ascii_digit() || byte == b'-');
@@ -72,7 +72,8 @@ fn song_of(track: &Track) -> Option<Song> {
         artist: clean(&track.artist),
         album: clean(&track.album),
         duration: track.duration.min(MAX_TIME),
-        art: track.art.clone().filter(|art| art.starts_with("https://") && art.len() <= MAX_URL && !art.chars().any(|c| c.is_whitespace() || c.is_control())),
+        art: track.art.clone().filter(|art| art.starts_with("https://") && art.len() <= MAX_URL && !art.chars().any(|c| c.is_whitespace() || c.is_control())
+            && !crate::catalog::artwork_url(art, 128).is_some_and(|url| crate::catalog::private_artwork(&url))),
     })
 }
 

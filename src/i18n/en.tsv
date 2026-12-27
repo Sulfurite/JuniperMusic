@@ -1013,3 +1013,87 @@ Spotify (из кэша)	Spotify (cached)
 Пауза при отключении аудиоустройства	Pause when audio device disconnects
 Приостанавливать воспроизведение, если наушники или колонки отключились.	Pause playback when headphones or speakers disconnect.
 Воспроизведение приостановлено: аудиоустройство отключено	Playback paused: audio device disconnected
+# Stage 2-3: Audio, Signal Path & EQ
+С обработкой DSP	DSP Enhanced
+Высокое качество	High Quality
+Стандартное качество	Standard Quality
+Источник · {}	Source · {}
+Обработка DSP	DSP Processing
+Отключена (прямой поток)	Bypassed (direct path)
+Передискретизация ОС	OS Resampling
+{} кГц → {} кГц	{} kHz → {} kHz
+Общий режим (Shared)	Shared Mode
+Системное устройство по умолчанию	System Default Device
+Вывод · {}	Output · {}
+Моно	Mono
+Стерео	Stereo
+Многоканальный	Multichannel
+{} бит	{}-bit
+{} кГц	{} kHz
+Эквалайзер	Equalizer
+Лимитер пиков	Peak Limiter
+Выбранное аудиоустройство недоступно. Воспроизведение переключено на системное устройство по умолчанию.	The selected audio device is unavailable. Playback fell back to the system default device.
+Эксклюзивный режим WASAPI недоступен: устройство занято другим приложением. Используется общий режим.	WASAPI Exclusive mode is unavailable: the device is in use by another app. Using Shared mode.
+Эксклюзивный режим WASAPI запрещён настройками устройства. Используется общий режим.	WASAPI Exclusive mode is denied by device settings. Using Shared mode.
+Устройство не поддерживает эксклюзивный режим WASAPI для этого формата. Используется общий режим.	The device does not support WASAPI Exclusive mode for this format. Using Shared mode.
+Не удалось включить эксклюзивный режим WASAPI. Используется общий режим.	Could not enable WASAPI Exclusive mode. Using Shared mode.
+Путь сигнала и качество звука	Signal path and audio quality
+Путь сигнала	Signal Path
+Поток передаётся на ЦАП без передискретизации и DSP-обработки.	Stream reaches the DAC without resampling or DSP alterations.
+устройство вывод wasapi exclusive эксклюзивный цап bit-perfect эквалайзер autoeq	device output wasapi exclusive dac bit-perfect equalizer eq autoeq
+{} (по умолчанию)	{} (default)
+Отключённое устройство (переход на системное)	Disconnected device (using system default)
+Вывод звука	Audio Output
+Устройство воспроизведения	Playback device
+Для выбора устройства обновите Native Core из полного архива Juniper Music.	To choose an output device, update Native Core from the full Juniper Music download.
+Выберите устройство вывода звука. Если выбранное устройство отключится, воспроизведение перейдёт на системное по умолчанию.	Choose the audio output device. If it disconnects, playback safely falls back to the system default.
+Обновить	Refresh
+Эксклюзивный режим WASAPI	WASAPI Exclusive mode
+Для эксклюзивного режима обновите Native Core из полного архива Juniper Music.	To use Exclusive mode, update Native Core from the full Juniper Music download.
+Обходит системный микшер Windows для прямого вывода на ЦАП (Bit-Perfect). Пока режим включён, другие приложения не смогут воспроизводить звук на этом устройстве.	Bypasses the Windows mixer for direct DAC output (Bit-Perfect). While enabled, other apps cannot play audio on this device.
+Плоский	Flat
+Усиление баса	Bass Boost
+Вокал	Vocal
+Акустика	Acoustic
+Электроника	Electronic
+Рок	Rock
+Классика	Classical
+Высокие частоты	Treble Boost
+{} Гц	{} Hz
+{} дБ	{} dB
+Профиль AutoEQ пуст.	The AutoEQ profile is empty.
+Файл профиля AutoEQ слишком большой.	The AutoEQ profile file is too large.
+В профиле AutoEQ слишком много фильтров (максимум 64).	The AutoEQ profile has too many filters (maximum 64).
+Некорректная строка Preamp (строка {}).	Invalid Preamp line (line {}).
+Некорректная строка фильтра AutoEQ (строка {}).	Invalid AutoEQ filter line (line {}).
+В тексте не найдено ни одного фильтра формата AutoEQ / EqualizerAPO.	No valid AutoEQ / EqualizerAPO filters were found in the text.
+Применён пресет эквалайзера для выбранного устройства.	Applied equalizer preset bound to the selected device.
+Пользовательский	Custom
+Импортирован профиль AutoEQ «{}» ({} фильтров).	Imported AutoEQ profile “{}” ({} filters).
+Работает в реальном времени без перезапуска трека и с защитой от клиппинга (−1 dBFS).	Applies live without restarting playback and protects against clipping (−1 dBFS).
+Включить эквалайзер	Enable equalizer
+Для эквалайзера обновите Native Core из полного архива Juniper Music.	To use the equalizer, update Native Core from the full Juniper Music download.
+10-полосный графический и параметрический эквалайзер с импортом AutoEQ.	10-band graphic and parametric equalizer with AutoEQ profile import.
+Пресет	Preset
+Пресет эквалайзера	Equalizer preset
+Привязка к устройству	Device preset binding
+Для «{}» назначен пресет «{}».	Device “{}” uses preset “{}”.
+Автоматически выбирать пресет при переключении на «{}».	Automatically switch preset when selecting “{}”.
+Отвязать	Unbind
+Пресет эквалайзера привязан к текущему устройству.	Equalizer preset bound to the current device.
+Привязать текущий	Bind current
+Предусиление (Preamp)	Preamp
+Снизьте при сильном усилении полос для запаса громкости.	Lower when boosting bands heavily to preserve headroom.
+Параметрический профиль · {} фильтров	Parametric profile · {} filters
+10-полосный режим	10-band mode
+Усиление полосы эквалайзера	Equalizer band gain
+Сохранить как пресет	Save as preset
+Название пресета	Preset name
+Пресет эквалайзера сохранён.	Equalizer preset saved.
+Импорт AutoEQ (EqualizerAPO .txt)	Import AutoEQ (EqualizerAPO .txt)
+Скопируйте профиль Oratory1990 / Crinacle / AutoEQ в буфер обмена или укажите путь к файлу .txt.	Copy an Oratory1990 / Crinacle / AutoEQ profile to the clipboard or enter a .txt file path.
+Вставить из буфера	Paste from clipboard
+Не удалось прочитать текст из буфера обмена.	Could not read text from the clipboard.
+Путь к файлу .txt или текст AutoEQ	Path to .txt file or AutoEQ text
+Не удалось прочитать файл профиля AutoEQ.	Could not read the AutoEQ profile file.
+Импортировать	Import

@@ -6,6 +6,7 @@ The root MIT license covers new orchestration code, not every file in this tree.
 | --- | --- | --- |
 | Apple ALAC decoder, decode-only subset | `codec/` | `codec/LICENSE.Apple-ALAC`, Apache 2.0 |
 | mp4ff | `github.com/Eyevinn/mp4ff` v0.50.0, Go checksum in `go.sum` | `third_party/LICENSE.mp4ff`, MIT |
+| go-mp3 | `github.com/hajimehoshi/go-mp3` v0.3.4, decoder only, in `third_party/go-mp3` | `third_party/go-mp3/LICENSE`, Apache-2.0 |
 | miniaudio | `audio/miniaudio.h` | `audio/LICENSE.miniaudio`, original dual-license text |
 | libxaac (decoder only) | `third_party/aac-lock.json` pins the upstream source | Apache-2.0; upstream LICENSE and NOTICE in `licenses/libxaac/` |
 | Adam native DRM client and wrapper sources, locally patched | `silentone12725/apple-music-linux` at `dea30e5e56a05d742feb4f21c4f982b2bbd59c41` | `third_party/LICENSE.Adam`, MIT; preserve nested source headers |

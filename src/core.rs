@@ -119,6 +119,12 @@ pub struct Hello {
     pub live_radio: bool,
     #[serde(default)]
     pub normalization: bool,
+    #[serde(default, rename = "deviceSelection")]
+    pub device_selection: bool,
+    #[serde(default, rename = "exclusiveMode")]
+    pub exclusive_mode: bool,
+    #[serde(default)]
+    pub equalizer: bool,
 }
 
 #[derive(Serialize)]

@@ -9,7 +9,7 @@ impl Catalog {
         #[derive(Deserialize)]
         struct LyricEnvelope { data: Vec<LyricResource> }
 
-        if !track.playable() { return None; }
+        if !track.in_catalog() { return None; }
         let store = if valid_store(&track.store) { &track.store } else { &self.store };
         let relationship = if syllable_timing { "syllable-lyrics" } else { "lyrics" };
         let mut url = endpoint(&["catalog", store, "songs", &track.id, relationship]).ok()?;
@@ -27,7 +27,7 @@ impl Catalog {
     }
 
     pub(crate) async fn lyric_aliases(&self, track: &Track) -> Vec<Track> {
-        if !track.playable() {
+        if !track.in_catalog() {
             return Vec::new();
         }
         let store = if valid_store(&track.store) { track.store.as_str() } else { &self.store };

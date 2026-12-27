@@ -22,7 +22,7 @@ mod stations;
 
 pub use api::{http_client, limited_body};
 pub(crate) use api::public_music_url;
-pub use artwork::artwork_url;
+pub use artwork::{artwork_identity, artwork_url, private_artwork};
 use self::{api::*, artwork::*, library::*, snapshot::*};
 #[cfg(test)]
 use self::{search::*, stations::*};
@@ -184,7 +184,7 @@ pub struct FavoriteKey {
 
 impl FavoriteKey {
     pub fn song(track: &Track) -> Option<Self> {
-        track.playable().then(|| Self { kind: FavoriteKind::Song, id: track.id.clone() })
+        track.in_catalog().then(|| Self { kind: FavoriteKind::Song, id: track.id.clone() })
     }
 
     pub fn collection(item: &Collection) -> Option<Self> {
@@ -548,6 +548,9 @@ impl Resource {
                 .and_then(|params| params.catalog_id.as_deref())
                 .filter(|id| !id.is_empty())
                 .or_else(|| self.relationships.get("catalog")?.data.first().map(|song| song.id.as_str()))
+                // An uploaded file plays by its library ID; without play parameters it
+                // cannot be streamed at all.
+                .or_else(|| self.attributes.play_params.as_ref().map(|_| self.id.as_str()))
                 .unwrap_or_default()),
             _ => None,
         }
@@ -825,6 +828,13 @@ mod tests {
         assert!(artwork_url("https://is1-ssl.mzstatic.com/a.jpg?l=en&token=example", 64).is_none());
         assert!(artwork_url("https://is1-ssl.mzstatic.com/a.jpg?token=example", 64).is_none());
         assert!(artwork_url("https://mzstatic.com.other.test/a.png", 64).is_none());
+        // An uploaded song's cover: signed, private, and the same file under any signature.
+        let first = artwork_url("https://store-1.blobstore.apple.com/a/b?X-Amz-Expires=86399&X-Amz-Signature=1", 64).unwrap();
+        let later = artwork_url("https://store-1.blobstore.apple.com/a/b?X-Amz-Signature=2", 64).unwrap();
+        assert!(private_artwork(&first));
+        assert_eq!(artwork_identity(&first), artwork_identity(&later));
+        assert!(artwork_url("http://store-1.blobstore.apple.com/a", 64).is_none());
+        assert!(artwork_url("https://blobstore.apple.com.other.test/a", 64).is_none());
     }
 
     #[test]
@@ -859,6 +869,10 @@ mod tests {
         let import: Resource =
             serde_json::from_str(r#"{"type":"library-songs","id":"i.2"}"#).unwrap();
         assert!(!import.track("us").unwrap().playable());
+        let upload: Resource =
+            serde_json::from_str(r#"{"type":"library-songs","id":"i.vMX3","attributes":{"name":"Own","playParams":{}}}"#).unwrap();
+        let upload = upload.track("us").unwrap();
+        assert!(upload.playable() && upload.uploaded() && !upload.in_catalog());
     }
 
     #[test]

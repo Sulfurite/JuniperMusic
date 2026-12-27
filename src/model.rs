@@ -39,7 +39,19 @@ pub struct Track {
 
 impl Track {
     pub fn playable(&self) -> bool {
+        self.in_catalog() || self.uploaded()
+    }
+
+    /// A song of the Apple Music catalog.
+    pub fn in_catalog(&self) -> bool {
         !self.id.is_empty() && self.id.bytes().all(|byte| byte.is_ascii_digit())
+    }
+
+    /// The user's own file in their cloud library, which the catalog does not know.
+    pub fn uploaded(&self) -> bool {
+        self.id
+            .strip_prefix("i.")
+            .is_some_and(|rest| !rest.is_empty() && rest.bytes().all(|byte| byte.is_ascii_alphanumeric()))
     }
 
     pub fn same_song(&self, other: &Self) -> bool {
@@ -392,6 +404,7 @@ impl AudioFormat {
             "alac" if self.sample_rate > 48_000 => Some("Hi-Res Lossless"),
             "alac" => Some("Lossless"),
             "aac" => Some("AAC"),
+            "mp3" => Some("MP3"),
             _ => None,
         }
     }
@@ -407,6 +420,7 @@ pub struct State {
     pub format: Option<AudioFormat>,
     pub output_rate: Option<f64>,
     pub error: Option<String>,
+    pub signal_path: Option<crate::signal_path::SignalPath>,
 }
 
 #[derive(Default)]
@@ -943,6 +957,9 @@ pub struct Settings {
     /// Seconds over which a song fades out and the next fades in; 0 turns it off.
     pub crossfade: u8,
     pub normalization: Normalization,
+    pub audio_device_id: String,
+    pub wasapi_exclusive: bool,
+    pub eq: crate::audio_eq::EqSettings,
     pub quality: Quality,
     pub repeat: Repeat,
     pub shuffle: bool,
@@ -1001,6 +1018,9 @@ impl Default for Settings {
             volume: 25.0,
             crossfade: 0,
             normalization: Normalization::Off,
+            audio_device_id: "default".into(),
+            wasapi_exclusive: false,
+            eq: crate::audio_eq::EqSettings::default(),
             quality: Quality::default(),
             repeat: Repeat::default(),
             shuffle: false,
@@ -1212,6 +1232,7 @@ impl Settings {
         settings.volume = settings.volume.clamp(0.0, 100.0);
         settings.lyrics_size = settings.lyrics_size.clamp(16.0, 36.0);
         settings.lyrics_offset_ms = settings.lyrics_offset_ms.clamp(-5000, 5000);
+        settings.eq.ensure_valid();
         settings.queue.restore_play_counts();
         if migration.rewrite && issue.is_none() {
             let _ = settings.save(path);

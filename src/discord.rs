@@ -111,6 +111,7 @@ pub fn presence(
             .art
             .as_deref()
             .and_then(|template| crate::catalog::artwork_url(template, 512))
+            .filter(|url| !crate::catalog::private_artwork(url))
             .map(|url| url.to_string()),
         url: track.url.clone(),
         playback_ms,

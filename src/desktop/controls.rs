@@ -58,7 +58,7 @@ pub(super) fn Overlay() -> Element {
     rsx! {}
 }
 
-fn use_native_overlay(id: u64, panel: Option<Element>) {
+pub(super) fn use_native_overlay(id: u64, panel: Option<Element>) {
     let ui = use_context::<Ui>();
     let NativeControls { mut overlay, .. } = use_context();
     use_effect(use_reactive((&panel,), move |(panel,)| {
@@ -214,9 +214,9 @@ pub(super) fn Loading(label: &'static str, #[props(default)] inline: bool) -> El
 /// Identifies one context menu, so a row's right-click can open the menu inside it.
 #[derive(Clone, Copy, PartialEq)]
 pub(super) struct MenuScope {
-    id: u64,
+    pub(super) id: u64,
     /// Viewport position the menu opens from, and whether it hangs below a button.
-    origin: Signal<(f64, f64, bool)>,
+    pub(super) origin: Signal<(f64, f64, bool)>,
 }
 
 impl MenuScope {
@@ -254,11 +254,11 @@ impl MenuScope {
         }
     }
 
-    fn anchor_id(self) -> String {
+    pub(super) fn anchor_id(self) -> String {
         format!("native-menu-trigger-{}", self.id)
     }
 
-    fn open_from_trigger(self, ui: Ui, window: shell::Window, event: MouseEvent, flyout: bool) {
+    pub(super) fn open_from_trigger(self, ui: Ui, window: shell::Window, event: MouseEvent, flyout: bool) {
         let point = event.client_coordinates();
         self.open_measured(ui, window, (point.x, point.y + 5.0, !flyout), flyout);
     }
@@ -521,7 +521,7 @@ pub(super) fn Popover(
 }
 
 #[component]
-fn NativePopover(
+pub(super) fn NativePopover(
     body: &'static str,
     origin: Signal<(f64, f64, bool)>,
     children: Element,
@@ -987,6 +987,7 @@ pub(super) fn Transport() -> Element {
             if !mini && super::themes::edge_progress(player.settings.palette) { NowProgress {} }
             div { class: "title-end",
               div { class: "player-tools",
+                if !mini { super::signal_path_ui::QualityBadge {} }
                 Volume {}
                 if !mini {
                     IconButton { icon: "lyrics", label: t("Текст песни"), active: player.lyrics_open, action: move |_| ui.update(Player::toggle_lyrics) }
@@ -1091,7 +1092,7 @@ fn use_native_window_drag(ui: Ui, window: shell::Window) -> impl FnMut(MouseEven
     }
 }
 
-fn stop_window_drag(event: MouseEvent) {
+pub(super) fn stop_window_drag(event: MouseEvent) {
     if event.trigger_button() == Some(MouseButton::Primary) {
         event.stop_propagation();
     }
@@ -1375,7 +1376,7 @@ fn NowPlaying() -> Element {
     let art = track.as_ref().and_then(|track| track.art.clone());
     let title_action = track
         .as_ref()
-        .is_some_and(|track| track.playable() && !album.is_empty())
+        .is_some_and(|track| track.in_catalog() && !album.is_empty())
         && catalog;
     let artist_action = track
         .clone()

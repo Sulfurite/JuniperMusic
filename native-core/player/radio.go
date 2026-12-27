@@ -65,24 +65,38 @@ func (p *Player) PlayRadio(ctx context.Context, id string) error {
 	}
 	p.stopLocked()
 	child, cancel := context.WithCancel(ctx)
-	j := &job{ctx: child, cancel: cancel, done: make(chan struct{})}
+	j := &job{ctx: child, cancel: cancel, done: make(chan struct{}), reopenable: true}
 	p.mu.Lock()
 	p.clearAheadLocked()
 	if p.radio == prepared {
 		p.radio = nil
 	}
 	p.job = j
+	p.lastOutputInfo = nil
 	p.state = State{Status: "buffering", TrackID: id, Live: true, Volume: p.state.Volume}
 	p.mu.Unlock()
 	go func() {
 		defer close(j.done)
 		var format codec.Format
+		var pipeline *audioPipeline
 		err := prepared.Decode(j.ctx, func(f codec.Format) error {
 			format = f
+			pipeline = newAudioPipeline(f, "", id, "aac", false, false)
 			return p.openOutput(j, f)
 		}, func(pcm []byte) error {
+			if pipeline != nil {
+				pcm = pipeline.process(nil, pcm, 0, p.eqConfig.Load(), false)
+				if len(pcm) == 0 {
+					return nil
+				}
+			}
 			return p.writeOutput(j, format, pcm)
 		})
+		if pipeline != nil && err == nil && j.ctx.Err() == nil {
+			if tail := pipeline.process(nil, nil, 0, p.eqConfig.Load(), true); len(tail) != 0 {
+				err = p.writeOutput(j, format, tail)
+			}
+		}
 		p.finishJob(j, err)
 	}()
 	return nil

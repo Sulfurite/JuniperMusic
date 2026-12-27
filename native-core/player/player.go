@@ -31,6 +31,7 @@ type State struct {
 	OutputRate  float64       `json:"outputRate,omitempty"`
 	Error       string        `json:"error,omitempty"`
 	OutputStats *audio.Stats  `json:"outputStats,omitempty"`
+	SignalPath  *SignalPath   `json:"signalPath,omitempty"`
 }
 type Output interface {
 	Write([]byte) error
@@ -49,19 +50,23 @@ type Resolver interface {
 	Resolve(context.Context, string, string) (catalog.Plan, error)
 }
 type Config struct {
-	Native     native.Config
-	Resolver   Resolver                                    // nil uses the profile's native session
-	OpenKeys   func() (Keys, error)                        // nil starts the SDK helper
-	OpenOutput func(codec.Format, float32) (Output, error) // nil uses the system output
+	Native               native.Config
+	Resolver             Resolver                                                      // nil uses the profile's native session
+	OpenKeys             func() (Keys, error)                                          // nil starts the SDK helper
+	OpenOutput           func(codec.Format, float32) (Output, error)                   // nil uses the system output
+	OpenOutputWithConfig func(codec.Format, float32, audio.OutputConfig) (Output, error)
 }
 type job struct {
-	ctx    context.Context
-	cancel context.CancelFunc
-	done   chan struct{}
-	sink   Output
-	offset int64
-	frames int64
-	nextID string
+	ctx        context.Context
+	cancel     context.CancelFunc
+	done       chan struct{}
+	sink       Output
+	outputInfo *audio.OutputInfo
+	offset     int64
+	frames     int64
+	nextID     string
+	quality    string
+	reopenable bool
 	// keysSuspect is set when decoding failed on its own (not the output, the catalog or
 	// the download): only then is the native helper restarted after the error.
 	keysSuspect bool
@@ -83,20 +88,43 @@ type keyStartup struct {
 }
 
 type Player struct {
-	op          sync.Mutex
-	playRequest uint64 // protected by op
-	mu          sync.Mutex
-	config      Config
-	state       State
-	job         *job
-	ahead       *preparedTrack
-	radio       *stream.PreparedRadio
-	keys        Keys
-	keyStartup  *keyStartup
-	closed      bool
-	plans       map[string]cachedPlan
-	targetLUFS  atomic.Int32
-	loudness    loudnessCache // accessed only by the single active song decoder
+	op             sync.Mutex
+	playRequest    uint64 // protected by op
+	mu             sync.Mutex
+	config         Config
+	state          State
+	outputCfg      audio.OutputConfig
+	lastOutputInfo *audio.OutputInfo
+	job            *job
+	ahead          *preparedTrack
+	radio          *stream.PreparedRadio
+	keys           Keys
+	keyStartup     *keyStartup
+	closed         bool
+	plans          map[string]cachedPlan
+	targetLUFS     atomic.Int32
+	eqConfig       atomic.Pointer[EQConfig]
+	eqVersion      atomic.Uint64
+	loudness       loudnessCache // accessed only by the single active song decoder
+	upload         *downloadedUpload
+}
+
+// The file of the uploaded song playing now, kept so that a seek or a replay does not
+// download it again.
+type downloadedUpload struct {
+	id, account string
+	duration    int64
+	file        *stream.Upload
+}
+
+// uploader is a resolver that can also find the files of uploaded library songs.
+type uploader interface {
+	Upload(context.Context, string) (catalog.Upload, error)
+}
+
+// decoding is a track whose audio is ready: a catalog stream or an uploaded file.
+type decoding interface {
+	Decode(context.Context, stream.Keys, func(codec.Format) error, func([]byte) error) error
 }
 
 // A resolved track: Resolve costs four round trips (storefront, song, master and media
@@ -179,20 +207,121 @@ func accountOf(resolver Resolver) string {
 	return ""
 }
 
-func New(c Config) *Player { return &Player{config: c, state: State{Status: "idle", Volume: 100}} }
+func New(c Config) *Player {
+	return &Player{
+		config:    c,
+		state:     State{Status: "idle", Volume: 100},
+		outputCfg: audio.OutputConfig{DeviceID: "default"},
+	}
+}
+
+func (p *Player) OutputConfig() audio.OutputConfig {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	return p.outputCfg
+}
+
+// SetOutputConfig updates the target audio device and WASAPI Exclusive preference.
+// When playback is currently active, it reopens output at the current position.
+func (p *Player) SetOutputConfig(ctx context.Context, cfg audio.OutputConfig) error {
+	cfg = cfg.Normalize()
+	if len(cfg.DeviceID) > 255 || strings.ContainsAny(cfg.DeviceID, "\x00\r\n") {
+		return errors.New("invalid")
+	}
+	p.mu.Lock()
+	if p.closed {
+		p.mu.Unlock()
+		return errors.New("closed")
+	}
+	if p.outputCfg == cfg {
+		p.mu.Unlock()
+		return nil
+	}
+	p.outputCfg = cfg
+	reopen := false
+	live := p.state.Live
+	trackID := p.state.TrackID
+	quality := ""
+	paused := p.state.Status == "paused"
+	pos := p.state.Position
+	if p.job != nil && p.job.reopenable &&
+		(p.state.Status == "playing" || p.state.Status == "paused" || p.state.Status == "buffering") {
+		reopen = true
+		quality = p.job.quality
+		if p.job.sink != nil {
+			pos = p.job.offset + int64(math.Max(0, p.job.sink.Position())*1000)
+			if p.state.Duration > 0 && pos >= p.state.Duration {
+				pos = max(int64(0), p.state.Duration-1000)
+			}
+		}
+	}
+	p.mu.Unlock()
+	if !reopen || trackID == "" {
+		return nil
+	}
+	if live {
+		err := p.PlayRadio(ctx, trackID)
+		if err == nil && paused {
+			_ = p.Pause(true)
+		}
+		return err
+	}
+	if quality == "" {
+		return nil
+	}
+	return p.Seek(ctx, pos, quality)
+}
+
+// SetEqualizer updates the live parametric EQ configuration without restarting playback.
+func (p *Player) SetEqualizer(cfg EQConfig) error {
+	clean, err := ValidateEQConfig(cfg)
+	if err != nil {
+		return err
+	}
+	clean.version = p.eqVersion.Add(1)
+	p.eqConfig.Store(&clean)
+	return nil
+}
+
+// Equalizer returns a copy of the currently active EQ configuration.
+func (p *Player) Equalizer() EQConfig {
+	cfg := p.eqConfig.Load()
+	if cfg == nil {
+		return EQConfig{}
+	}
+	out := *cfg
+	if len(cfg.Bands) > 0 {
+		out.Bands = append([]EQBand(nil), cfg.Bands...)
+	}
+	return out
+}
+
 func (p *Player) State() State {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	s := p.state
-	if p.job != nil && p.job.sink != nil {
-		if output, ok := p.job.sink.(interface{ Stats() audio.Stats }); ok {
-			stats := output.Stats()
-			s.OutputStats = &stats
+	outInfo := p.lastOutputInfo
+	if p.job != nil {
+		if p.job.outputInfo != nil {
+			outInfo = p.job.outputInfo
 		}
-		s.Position = p.job.offset + int64(math.Max(0, p.job.sink.Position())*1000)
-		if s.Duration > 0 && s.Position > s.Duration {
-			s.Position = s.Duration
+		if p.job.sink != nil {
+			if output, ok := p.job.sink.(interface{ Stats() audio.Stats }); ok {
+				stats := output.Stats()
+				s.OutputStats = &stats
+			}
+			s.Position = p.job.offset + int64(math.Max(0, p.job.sink.Position())*1000)
+			if s.Duration > 0 && s.Position > s.Duration {
+				s.Position = s.Duration
+			}
 		}
+	}
+	if s.Format != nil {
+		var extra []DSPStage
+		if stage, ok := p.eqConfig.Load().DSPStage(); ok {
+			extra = append(extra, stage)
+		}
+		s.SignalPath = BuildSignalPath(s.Format, outInfo, s.OutputRate, s.Live, p.targetLUFS.Load(), extra...)
 	}
 	return s
 }
@@ -234,7 +363,7 @@ func (p *Player) Play(ctx context.Context, id string, position int64, quality st
 }
 
 func (p *Player) PlayWithNext(ctx context.Context, id string, position int64, quality, nextID string) error {
-	if !catalogID.MatchString(id) {
+	if !catalogID.MatchString(id) && !catalog.IsLibraryID(id) {
 		return errors.New("unsupported")
 	}
 	if position < 0 {
@@ -263,7 +392,7 @@ func (p *Player) PlayWithNext(ctx context.Context, id string, position int64, qu
 	p.playRequest++
 	p.stopLocked()
 	child, cancel := context.WithCancel(ctx)
-	j := &job{ctx: child, cancel: cancel, done: make(chan struct{}), offset: position, nextID: nextID}
+	j := &job{ctx: child, cancel: cancel, done: make(chan struct{}), offset: position, nextID: nextID, quality: quality, reopenable: true}
 	p.mu.Lock()
 	var ahead *preparedTrack
 	if a := p.ahead; a != nil {
@@ -276,6 +405,10 @@ func (p *Player) PlayWithNext(ctx context.Context, id string, position int64, qu
 		}
 	}
 	p.job = j
+	p.lastOutputInfo = nil
+	if p.upload != nil && p.upload.id != id {
+		p.upload = nil // another song: the file's memory goes back
+	}
 	p.state = State{Status: "buffering", TrackID: id, Position: position, Volume: p.state.Volume}
 	p.mu.Unlock()
 	go p.run(j, resolver, id, quality, ahead)
@@ -362,6 +495,40 @@ func (p *Player) prepareLocked(parent context.Context, resolver Resolver, id, qu
 	}()
 }
 
+// uploadedSong is the file of an uploaded song from start seconds, downloaded once.
+func (p *Player) uploadedSong(ctx context.Context, resolver Resolver, id string, start float64) (*stream.Upload, int64, error) {
+	account := accountOf(resolver)
+	p.mu.Lock()
+	kept := p.upload
+	if kept != nil && (kept.id != id || kept.account != account) {
+		kept, p.upload = nil, nil
+	}
+	p.mu.Unlock()
+	if kept != nil {
+		file, err := kept.file.At(start)
+		return file, kept.duration, err
+	}
+	files, ok := resolver.(uploader)
+	if !ok {
+		return nil, 0, errors.New("uploaded songs are not supported")
+	}
+	where, err := files.Upload(ctx, id)
+	if err != nil {
+		return nil, 0, err
+	}
+	file, err := stream.PrepareUpload(ctx, where.URL, where.Extension, start)
+	if err != nil {
+		return nil, 0, err
+	}
+	p.mu.Lock()
+	// A download that a newer song has replaced must not take that song's place.
+	if ctx.Err() == nil {
+		p.upload = &downloadedUpload{id, account, where.DurationMs, file}
+	}
+	p.mu.Unlock()
+	return file, where.DurationMs, nil
+}
+
 func (p *Player) run(j *job, resolver Resolver, id, quality string, ahead *preparedTrack) {
 	defer close(j.done)
 	var keys Keys
@@ -377,7 +544,8 @@ func (p *Player) run(j *job, resolver Resolver, id, quality string, ahead *prepa
 			}
 		}
 	}
-	var input *stream.Prepared
+	var input decoding
+	uploaded := catalog.IsLibraryID(id)
 	var duration int64
 	if err == nil && ahead != nil && ahead.account == accountOf(resolver) {
 		// A preparation still under way is the same work a fresh start would do again;
@@ -385,7 +553,9 @@ func (p *Player) run(j *job, resolver Resolver, id, quality string, ahead *prepa
 		select {
 		case <-ahead.ready:
 			if time.Now().Before(ahead.until) {
-				input, duration = ahead.input, ahead.duration
+				if ahead.input != nil {
+					input, duration = ahead.input, ahead.duration
+				}
 			}
 		case <-j.ctx.Done():
 		}
@@ -393,18 +563,27 @@ func (p *Player) run(j *job, resolver Resolver, id, quality string, ahead *prepa
 	if ahead != nil {
 		ahead.cancel()
 	}
+	if err == nil && uploaded && j.ctx.Err() == nil {
+		var ready *stream.Upload
+		if ready, duration, err = p.uploadedSong(j.ctx, resolver, id, float64(j.offset)/1000); err == nil {
+			input = ready
+		}
+	}
 	if err == nil && input == nil && j.ctx.Err() == nil {
 		var plan catalog.Plan
 		plan, err = p.resolve(j.ctx, resolver, id, quality)
 		if err == nil {
 			duration = plan.DurationMs
-			input, err = stream.Prepare(j.ctx, plan, float64(j.offset)/1000, 0)
+			var ready *stream.Prepared
+			if ready, err = stream.Prepare(j.ctx, plan, float64(j.offset)/1000, 0); err == nil {
+				input = ready
+			}
 			if err != nil && j.ctx.Err() == nil {
 				p.forgetPlan(resolver, id, quality)
 			}
 		}
 	}
-	if err == nil && keys == nil && j.ctx.Err() == nil {
+	if err == nil && !uploaded && keys == nil && j.ctx.Err() == nil {
 		keys, err = p.openKeys(j.ctx)
 	}
 	var format codec.Format
@@ -414,25 +593,19 @@ func (p *Player) run(j *job, resolver Resolver, id, quality string, ahead *prepa
 		p.mu.Unlock()
 		startedAhead, checkedEnd := false, false
 		var callbackErr error
-		var level *normalizer
+		var pipeline *audioPipeline
 		err = input.Decode(j.ctx, keys, func(f codec.Format) error {
-			if (quality == "aac") != (f.Codec == "aac") {
+			if !uploaded && (quality == "aac") != (f.Codec == "aac") {
 				callbackErr = errors.New("selected quality does not match the audio codec")
 				return callbackErr
 			}
 			format = f
+			pipeline = newAudioPipeline(f, p.config.Native.Profile, id, quality, j.offset == 0, true)
 			callbackErr = p.openOutput(j, f)
 			return callbackErr
 		}, func(pcm []byte) error {
-			target := p.targetLUFS.Load()
-			if level == nil && target != 0 {
-				level = p.loudness.start(p.config.Native.Profile, id, quality, format, j.offset == 0 && j.frames == 0)
-				if level != nil && j.frames != 0 {
-					level.gain = 1 // fade from the unprocessed samples already queued
-				}
-			}
-			if level != nil {
-				pcm = level.process(pcm, target, false)
+			if pipeline != nil {
+				pcm = pipeline.process(&p.loudness, pcm, p.targetLUFS.Load(), p.eqConfig.Load(), false)
 				if len(pcm) == 0 {
 					return nil
 				}
@@ -451,13 +624,13 @@ func (p *Player) run(j *job, resolver Resolver, id, quality string, ahead *prepa
 			}
 			return nil
 		})
-		if level != nil && err == nil && j.ctx.Err() == nil {
-			if tail := level.process(nil, p.targetLUFS.Load(), true); len(tail) != 0 {
+		if pipeline != nil && err == nil && j.ctx.Err() == nil {
+			if tail := pipeline.process(&p.loudness, nil, p.targetLUFS.Load(), p.eqConfig.Load(), true); len(tail) != 0 {
 				callbackErr = p.writeOutput(j, format, tail)
 				err = callbackErr
 			}
-			if err == nil && j.ctx.Err() == nil {
-				p.loudness.remember(p.config.Native.Profile, level)
+			if err == nil && j.ctx.Err() == nil && pipeline.level != nil {
+				p.loudness.remember(p.config.Native.Profile, pipeline.level)
 			}
 		}
 		if err != nil && j.ctx.Err() == nil && (callbackErr == nil || !errors.Is(err, callbackErr)) {
@@ -501,16 +674,19 @@ func (p *Player) openOutput(j *job, f codec.Format) error {
 	// must still reach the player while the driver is working.
 	p.mu.Lock()
 	volume := p.state.Volume
+	outputCfg := p.outputCfg
 	p.mu.Unlock()
 	var sink Output
 	var err error
-	if p.config.OpenOutput != nil {
+	if p.config.OpenOutputWithConfig != nil {
+		sink, err = p.config.OpenOutputWithConfig(f, float32(volume/100), outputCfg)
+	} else if p.config.OpenOutput != nil {
 		sink, err = p.config.OpenOutput(f, float32(volume/100))
 	} else {
 		// A failed device returns a nil *audio.Sink; stored in the interface it would not
 		// compare equal to nil, and Stats/Position on it would crash the core.
 		var device *audio.Sink
-		if device, err = audio.New(f.SampleRate, f.Channels, f.Bits, float32(volume/100)); err == nil && device != nil {
+		if device, err = audio.NewWithConfig(f.SampleRate, f.Channels, f.Bits, float32(volume/100), outputCfg); err == nil && device != nil {
 			sink = device
 		}
 	}
@@ -521,6 +697,26 @@ func (p *Player) openOutput(j *job, f codec.Format) error {
 		return errors.New("audio output unavailable")
 	}
 	rate := audio.HardwareRate()
+	var outInfo audio.OutputInfo
+	if provider, ok := sink.(interface{ Info() audio.OutputInfo }); ok {
+		outInfo = provider.Info()
+		if outInfo.SampleRate > 0 {
+			rate = float64(outInfo.SampleRate)
+		}
+	} else {
+		mode := "shared"
+		if outputCfg.Exclusive {
+			mode = "exclusive"
+		}
+		outInfo = audio.OutputInfo{
+			DeviceID:   outputCfg.Normalize().DeviceID,
+			DeviceName: "System Audio Output",
+			Mode:       mode,
+			SampleRate: uint32(math.Round(max(0, rate))),
+			Bits:       f.Bits,
+			Channels:   f.Channels,
+		}
+	}
 	p.mu.Lock()
 	if j.ctx.Err() != nil || p.job != j {
 		p.mu.Unlock()
@@ -530,6 +726,9 @@ func (p *Player) openOutput(j *job, f codec.Format) error {
 	}
 	defer p.mu.Unlock()
 	j.sink = sink
+	infoCopy := outInfo
+	j.outputInfo = &infoCopy
+	p.lastOutputInfo = &infoCopy
 	p.state.Format = &f
 	p.state.OutputRate = rate
 	if volume != p.state.Volume {
@@ -806,6 +1005,8 @@ func (p *Player) Stop() {
 	p.mu.Lock()
 	p.clearAheadLocked()
 	p.radio = nil
+	p.upload = nil
+	p.lastOutputInfo = nil
 	p.state = State{Status: "idle", Volume: p.state.Volume}
 	p.mu.Unlock()
 }
@@ -821,6 +1022,8 @@ func (p *Player) release(closed bool) {
 	p.radio = nil
 	p.closed = closed
 	p.loudness = loudnessCache{}
+	p.upload = nil
+	p.lastOutputInfo = nil
 	p.state = State{Status: "idle", Volume: p.state.Volume}
 	keys := p.keys
 	startup := p.keyStartup

@@ -61,7 +61,7 @@ impl Catalog {
     }
 
     pub async fn resolve(&self, mut track: Track) -> Result<Track, ApiError> {
-        if !track.playable() {
+        if !track.in_catalog() {
             return Err(ApiError::Region);
         }
         if track.store.is_empty() || track.store == self.store {

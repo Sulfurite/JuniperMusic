@@ -75,3 +75,93 @@ func TestSongNormalizationProtocol(t *testing.T) {
 		}
 	}
 }
+
+func TestDevicesAndOutputConfigProtocol(t *testing.T) {
+	s := New(Config{})
+	defer s.player.Close()
+	ctx := context.Background()
+
+	hello, err := s.Call(ctx, Request{Method: "hello"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	h := hello.(map[string]any)
+	if h["deviceSelection"] != true || h["exclusiveMode"] != true {
+		t.Fatalf("expected deviceSelection/exclusiveMode capabilities in hello: %+v", h)
+	}
+
+	rawDevices, err := s.Call(ctx, Request{Method: "devices"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	b, err := json.Marshal(rawDevices)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var devs []struct {
+		ID      string `json:"id"`
+		Name    string `json:"name"`
+		Default bool   `json:"default"`
+		Active  bool   `json:"active"`
+	}
+	if err := json.Unmarshal(b, &devs); err != nil {
+		t.Fatal(err)
+	}
+	if len(devs) == 0 || devs[0].ID != "default" || !devs[0].Active {
+		t.Fatalf("expected default playback device first, got %+v", devs)
+	}
+
+	ok, err := s.Call(ctx, Request{
+		Method: "outputConfig",
+		Params: json.RawMessage(`{"deviceId":"default","exclusive":true}`),
+	})
+	if err != nil || ok != true {
+		t.Fatalf("outputConfig failed: ok=%v err=%v", ok, err)
+	}
+	if cfg := s.player.OutputConfig(); cfg.DeviceID != "default" || !cfg.Exclusive {
+		t.Fatalf("unexpected player output config: %+v", cfg)
+	}
+	if _, err := s.Call(ctx, Request{
+		Method: "setOutput",
+		Params: json.RawMessage(`{"deviceId":"","exclusive":false}`),
+	}); err != nil {
+		t.Fatalf("setOutput alias failed: %v", err)
+	}
+	if cfg := s.player.OutputConfig(); cfg.DeviceID != "default" || cfg.Exclusive {
+		t.Fatalf("expected reset config: %+v", cfg)
+	}
+}
+
+func TestEqualizerProtocol(t *testing.T) {
+	s := New(Config{})
+	defer s.player.Close()
+	ctx := context.Background()
+
+	hello, err := s.Call(ctx, Request{Method: "hello"})
+	if err != nil || hello.(map[string]any)["equalizer"] != true {
+		t.Fatalf("equalizer capability not advertised: %+v %v", hello, err)
+	}
+
+	req := Request{
+		Method: "equalizer",
+		Params: json.RawMessage(`{"enabled":true,"preampDb":-4.5,"bands":[{"type":"lowshelf","freq":105,"gainDb":4.5,"q":0.7},{"enabled":false,"type":"peaking","freq":1000,"gainDb":-2.0,"q":1.41}]}`),
+	}
+	if ok, err := s.Call(ctx, req); err != nil || ok != true {
+		t.Fatalf("equalizer call failed: ok=%v err=%v", ok, err)
+	}
+	got := s.player.Equalizer()
+	if !got.Enabled || got.PreampDB != -4.5 || len(got.Bands) != 2 || !got.Bands[0].Enabled || got.Bands[1].Enabled {
+		t.Fatalf("unexpected equalizer state: %+v", got)
+	}
+
+	// Invalid filter type and out-of-range preamp must return "invalid".
+	for _, bad := range []string{
+		`{"enabled":true,"preampDb":25,"bands":[]}`,
+		`{"enabled":true,"preampDb":0,"bands":[{"type":"notch","freq":1000,"gainDb":2,"q":1}]}`,
+		`{"enabled":true,"preampDb":0,"bands":[{"type":"peaking","freq":5,"gainDb":2,"q":1}]}`,
+	} {
+		if _, err := s.Call(ctx, Request{Method: "equalizer", Params: json.RawMessage(bad)}); err == nil || err.Error() != "invalid" {
+			t.Fatalf("bad=%s expected invalid, got %v", bad, err)
+		}
+	}
+}

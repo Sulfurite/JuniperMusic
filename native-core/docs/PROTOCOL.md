@@ -8,12 +8,12 @@ Error codes: `invalid`, `unsupported`, `setup`, `signIn`, `busy`, `unavailable`.
 
 | Method | Parameters | Result |
 | --- | --- | --- |
-| `hello` | none | protocol version, core version, formats, `liveRadio` and `normalization` capabilities, device IDs |
+| `hello` | none | protocol version, core version, formats, `liveRadio`, `normalization`, `deviceSelection`, `exclusiveMode` and `equalizer` capabilities, device IDs |
 | `doctor` | none | helper/session presence, without account values |
 | `setup` | none | download and verify runtime dependencies |
 | `auth` | none | open local account/password/OTP dialogs and persist native session |
 | `session` | none | private `developerToken`, `mediaUserToken` for the embedding application's catalog API |
-| `play` | `trackId` (catalog ID), `position` (ms), optional `quality`, optional `nextTrackId` (catalog ID) | accept a new buffering job, replacing old playback |
+| `play` | `trackId` (catalog ID or uploaded library ID `i.*`), `position` (ms), optional `quality`, optional `nextTrackId` (catalog ID) | accept a new buffering job, replacing old playback |
 | `prepareRadio` | `stationId` (Apple Music station ID) | verify a playable live segment before updating a queue |
 | `playRadio` | `stationId` (Apple Music station ID) | verify or reuse a prepared segment and start the broadcast |
 | `state` | none | current state |
@@ -21,8 +21,10 @@ Error codes: `invalid`, `unsupported`, `setup`, `signIn`, `busy`, `unavailable`.
 | `seek` | `position` (ms), optional `quality` | seek in the current song and retain pause and volume |
 | `volume` | `percent` (finite 0–100) | change volume, including mute |
 | `normalization` | `mode` of `off` (default), `quiet`, `normal` or `loud` | adjust perceived song loudness independently of output volume |
+| `equalizer` | `enabled` (bool), `preampDb` (−24..+12), `bands` (`[{enabled?, type, freq, gainDb, q}]`) | apply live parametric/graphic biquad EQ without restarting playback |
 | `quality` | `quality`: `hires`, `lossless` or `aac` | quality used for the next play/seek; `aac` requires `hello.formats` to include `aac` |
-| `devices` | none | system default output |
+| `devices` | none | active playback devices (`[{id, name, default, active}]`), starting with `"default"` |
+| `outputConfig` (`setOutput`) | `deviceId` (string, `"default"` for system default), `exclusive` (bool) | select output playback device and WASAPI Exclusive mode |
 | `stop` | none | discard queued PCM; keep the SDK helper for reuse |
 | `logout` | none | stop audio, release helper, remove only the dedicated account directory |
 | `close` | none | acknowledge and shut down all owned processes |
@@ -32,10 +34,14 @@ Error codes: `invalid`, `unsupported`, `setup`, `signIn`, `busy`, `unavailable`.
 State example:
 
 ```json
-{"status":"playing","trackId":"123456789","position":12500,"duration":240000,"volume":50,"format":{"sampleRate":96000,"channels":2,"bits":24,"framesPerPacket":4096},"outputRate":48000}
+{"status":"playing","trackId":"123456789","position":12500,"duration":240000,"volume":50,"format":{"sampleRate":96000,"channels":2,"bits":24,"framesPerPacket":4096},"outputRate":96000,"signalPath":{"source":{"codec":"alac","sampleRate":96000,"bits":24,"channels":2,"quality":"hires"},"output":{"mode":"exclusive","deviceId":"default","deviceName":"USB Audio DAC","sampleRate":96000,"bits":32,"channels":2},"bitPerfect":true}}
 ```
 
-Statuses: `idle`, `buffering`, `playing`, `paused`, `ended`, `error`. `buffering` is active playback intent and is not an end-of-track signal. `error` includes a safe error category. `format` describes the decoded source; `outputRate` reports the backend's available output-rate measurement, which is not proof of end-to-end device format or bit-perfect output.
+Statuses: `idle`, `buffering`, `playing`, `paused`, `ended`, `error`. `buffering` is active playback intent and is not an end-of-track signal. `error` includes a safe error category. `format` describes the decoded source; `outputRate` reports the backend's available output-rate measurement. `signalPath` reports the decoded source, active DSP stages (`normalization`, `equalizer`), negotiated output mode (`shared` or `exclusive`), actual device rate/bit depth/name, fallback flags (`deviceFallback`, `exclusiveFallback`), and whether playback is `bitPerfect` (lossless/hi-res ALAC + exclusive mode + matching sample rate + no bit truncation + no active DSP).
+
+When `hello.deviceSelection` / `hello.exclusiveMode` are true, `devices` enumerates active playback endpoints (with `"default"` always first) and `outputConfig` selects the target device and WASAPI Exclusive mode. In Exclusive mode on Windows, `amcore` probes the device for the stream's exact sample rate and bit depth (`noAutoConvertSRC`). If the selected device is unavailable, playback falls back safely to the system default (`deviceFallback: true`). If Exclusive mode fails (for example `busy`, `accessDenied`, `unsupported`, or `unavailable`), playback falls back automatically to Shared mode and reports `exclusiveFallback` in `signalPath.output`.
+
+When `hello.equalizer` is true, `equalizer` accepts a live parametric biquad configuration (`peaking`, `lowshelf`, `highshelf` bands + `preampDb`) processed in double precision after decoding and before the linked −1 dBFS lookahead limiter. Parameter updates crossfade over 15 ms without restarting playback or clicking, and LUFS loudness measurements remain pre-EQ.
 
 Native outputs may add `outputStats` with `underruns`, `queuedFrames`, and `capacityFrames`. Frames use the source sample rate. The underrun counter records an empty output queue while active, excluding intentional pause, cancellation and normal end-of-input. These are local output-health counters, without credentials, URLs or audio samples; they do not prove bit-perfect output or replace a listening check. Output capacity is approximately two seconds at each source sample rate. At most one encrypted HLS segment is prefetched ahead of the current segment, and it is discarded on cancellation.
 

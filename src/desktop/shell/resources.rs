@@ -114,7 +114,8 @@ fn route(url: &Url) -> Option<Route> {
                 }
             }
             let (template, pixels) = (template?, pixels?);
-            if template.len() > 2_048 || !super::super::media::ART_SIZES.contains(&pixels) {
+            // A signed address of an uploaded song's cover is longer than a template.
+            if template.len() > 4_096 || !super::super::media::ART_SIZES.contains(&pixels) {
                 return None;
             }
             catalog::artwork_url(&template, pixels)?;

@@ -418,7 +418,7 @@ impl Cache {
 
 /// The cached details of `track`, asking the engine for them once per song.
 fn details(player: &Player, track: &Track) -> Option<ReleaseInfo> {
-    if !track.playable() {
+    if !track.in_catalog() {
         return None;
     }
     let mut cache = CACHE.lock().ok()?;

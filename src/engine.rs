@@ -70,6 +70,12 @@ pub enum Event {
     Update(Result<Option<crate::update::Release>, crate::update::UpdateError>),
     UpdatePrepared(Result<(), crate::update::UpdateError>),
     NormalizationSupported(bool),
+    AudioCapabilities {
+        device_selection: bool,
+        exclusive_mode: bool,
+        equalizer: bool,
+    },
+    AudioDevices(Vec<crate::signal_path::AudioDevice>),
     Playlists(u64, Result<Vec<catalog::Collection>, ApiError>),
     PlaylistSaved(u64, Result<Option<Box<catalog::Collection>>, ApiError>),
 }
@@ -118,6 +124,9 @@ pub enum Command {
     },
     Volume(f32),
     Normalization(crate::model::Normalization),
+    Equalizer(Box<crate::audio_eq::EqSettings>),
+    RefreshDevices,
+    OutputConfig(crate::signal_path::OutputConfig),
     /// Moves the volume to `to` over `over`, once the requested song plays; `Volume` cancels it.
     Fade { to: f32, over: Duration },
     /// Adds (`true`) or removes an item from the Apple Music favorites.
@@ -413,6 +422,9 @@ impl Actor {
             | Command::Seek { .. }
             | Command::Volume(_)
             | Command::Normalization(_)
+            | Command::Equalizer(_)
+            | Command::RefreshDevices
+            | Command::OutputConfig(_)
             | Command::Fade { .. } => self.playback_command(command, resolved).await,
             Command::Lyrics(..)
             | Command::CoverTone(_) => self.lyrics_command(command),
@@ -497,7 +509,7 @@ impl Actor {
                     let catalog = self.catalog.clone();
                     let next_id = next
                         .filter(|next| {
-                            next.playable()
+                            next.in_catalog()
                                 && !next.same_song(&track)
                                 && catalog.as_ref().is_some_and(|cat| {
                                     next.store.is_empty() || next.store == cat.store
@@ -568,7 +580,7 @@ impl Actor {
             }
             Command::Warm(track, quality) => {
                 if self.supports(quality)
-                    && track.playable()
+                    && track.in_catalog()
                     && self.starting_audio.is_none()
                     && matches!(self.state.status, Playback::Idle | Playback::Ended)
                     && self.catalog.as_ref().is_some_and(|catalog| {
@@ -640,6 +652,48 @@ impl Actor {
                     && let Err(error) = core.rpc.call::<bool>("normalization", Some(json!({"mode": mode.wire()}))).await
                 {
                     self.handle_control_error(error).await;
+                }
+            }
+            Command::Equalizer(eq) => {
+                if self.hello.as_ref().is_some_and(|hello| hello.equalizer)
+                    && let Some(core) = &self.core
+                {
+                    match core.rpc.call::<bool>("equalizer", Some(eq.to_wire_json())).await {
+                        Ok(_) => {
+                            if self.active.is_some() {
+                                self.poll().await;
+                            }
+                        }
+                        Err(error) => self.handle_control_error(error).await,
+                    }
+                }
+            }
+            Command::RefreshDevices => {
+                self.refresh_devices().await;
+            }
+            Command::OutputConfig(cfg) => {
+                let cfg = cfg.normalized();
+                if self.hello.as_ref().is_some_and(|hello| hello.device_selection || hello.exclusive_mode)
+                    && let Some(core) = &self.core
+                {
+                    match core
+                        .rpc
+                        .call::<Value>(
+                            "outputConfig",
+                            Some(json!({
+                                "deviceId": cfg.device_id,
+                                "exclusive": cfg.exclusive,
+                            })),
+                        )
+                        .await
+                    {
+                        Ok(_) => {
+                            if self.active.is_some() {
+                                self.poll().await;
+                            }
+                        }
+                        Err(error) => self.handle_control_error(error).await,
+                    }
                 }
             }
             Command::Volume(percent) => {
@@ -1010,12 +1064,21 @@ impl Actor {
             }
         }
         self.events.send(Event::NormalizationSupported(hello.normalization));
+        self.events.send(Event::AudioCapabilities {
+            device_selection: hello.device_selection,
+            exclusive_mode: hello.exclusive_mode,
+            equalizer: hello.equalizer,
+        });
+        let can_list_devices = hello.device_selection;
         self.hello = Some(hello);
         let _: Value = core
             .rpc
             .call("volume", Some(json!({"percent": volume})))
             .await
             .map_err(Connection::Fault)?;
+        if can_list_devices {
+            self.refresh_devices().await;
+        }
         if doctor.session_present {
             self.open_catalog().await;
         } else {
@@ -1024,6 +1087,34 @@ impl Actor {
             });
         }
         Ok(())
+    }
+
+    async fn refresh_devices(&mut self) {
+        let Some(core) = &self.core else {
+            self.events
+                .send(Event::AudioDevices(vec![crate::signal_path::AudioDevice::system_default()]));
+            return;
+        };
+        let devices = match core
+            .rpc
+            .call::<Vec<crate::signal_path::AudioDevice>>("devices", None)
+            .await
+        {
+            Ok(mut list) if !list.is_empty() => {
+                if !list.iter().any(|d| d.id == "default") {
+                    list.insert(0, crate::signal_path::AudioDevice::system_default());
+                }
+                list
+            }
+            Ok(_) => vec![crate::signal_path::AudioDevice::system_default()],
+            Err(error) => {
+                if error.connection_lost() {
+                    self.handle_control_error(error).await;
+                }
+                vec![crate::signal_path::AudioDevice::system_default()]
+            }
+        };
+        self.events.send(Event::AudioDevices(devices));
     }
 
     fn warm(&mut self, params: Option<Value>) {
@@ -1361,15 +1452,7 @@ impl Actor {
         }
         match core.rpc.call::<State>("state", None).await {
             Ok(state) if active.radio || state.track_id == active.id => {
-                if !active.radio && state.format.as_ref().is_some_and(|f| {
-                    !f.codec.is_empty()
-                        && f.codec
-                            != if active.quality == Quality::Aac {
-                                "aac"
-                            } else {
-                                "alac"
-                            }
-                }) {
+                if !active.radio && state.format.as_ref().is_some_and(|f| !expected_codec(&active.id, active.quality, &f.codec)) {
                     let generation = active.generation;
                     self.active = None;
                     let _ = self.control::<Value>("stop", None).await;
@@ -1541,6 +1624,18 @@ fn abort<T>(task: &mut Option<JoinHandle<T>>) {
     }
 }
 
+/// Whether the core plays what was asked for. An uploaded file comes as it is, whatever
+/// quality is chosen.
+fn expected_codec(id: &str, quality: Quality, codec: &str) -> bool {
+    let uploaded = Track { id: id.into(), ..Track::default() }.uploaded();
+    codec.is_empty()
+        || if uploaded {
+            matches!(codec, "mp3" | "aac")
+        } else {
+            codec == if quality == Quality::Aac { "aac" } else { "alac" }
+        }
+}
+
 #[cfg(test)]
 mod tests {
     #[test]
@@ -1628,5 +1723,14 @@ mod tests {
             radio_request(Some(&hello(true)), &broken),
             Err(crate::radio::INVALID)
         );
+    }
+
+    #[test]
+    fn an_uploaded_file_keeps_its_own_codec() {
+        assert!(expected_codec("i.vMX3", Quality::Aac, "mp3"));
+        assert!(expected_codec("i.vMX3", Quality::HiRes, "aac"));
+        assert!(!expected_codec("123", Quality::Aac, "mp3"));
+        assert!(expected_codec("123", Quality::Aac, "aac"));
+        assert!(!expected_codec("123", Quality::Aac, "alac"));
     }
 }

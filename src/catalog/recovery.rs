@@ -63,7 +63,7 @@ fn playlist(path: &Path, page: Page) -> Option<(Collection, Vec<Track>)> {
     let count = u32::try_from(group.tracks.len()).ok()?;
     if count == 0
         || !group.collections.is_empty()
-        || !group.tracks.iter().all(Track::playable)
+        || !group.tracks.iter().all(Track::in_catalog)
         || item.track_count.is_some_and(|expected| expected != count)
     {
         return None;

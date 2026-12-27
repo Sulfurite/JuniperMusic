@@ -1,0 +1,342 @@
+/* Stage 2-3: Signal Path quality badge, Signal Path popover, Audio Output & Equalizer UI. */
+
+/* Compact clickable quality badge inside .player-tools (never touches .titlebar > .now). */
+.signal-path-anchor {
+    display: flex;
+    align-items: center;
+    flex: none;
+}
+
+.quality-badge {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    gap: 5px;
+    height: 22px;
+    padding: 0 8px;
+    border-radius: 999px;
+    border: 1px solid var(--control-border);
+    background: var(--control-fill);
+    color: var(--muted);
+    font-size: 11px;
+    line-height: 1;
+    font-weight: var(--weight-semibold);
+    letter-spacing: 0.02em;
+    white-space: nowrap;
+    flex: none;
+    cursor: pointer;
+}
+
+.quality-badge:hover,
+.signal-path-anchor[data-open="true"] > .quality-badge {
+    background: var(--hover);
+    color: var(--text);
+}
+
+.quality-badge[data-tier="hires"] {
+    border-color: color-mix(in srgb, #f5a623 48%, var(--control-border));
+    color: #f5b942;
+}
+
+.quality-badge[data-tier="lossless"] {
+    border-color: color-mix(in srgb, var(--accent) 42%, var(--control-border));
+    color: var(--accent-text);
+}
+
+.quality-badge[data-bit-perfect="true"] {
+    background: color-mix(in srgb, #30d158 14%, var(--control-fill));
+    border-color: color-mix(in srgb, #30d158 55%, var(--control-border));
+    color: #30d158;
+}
+
+.quality-dot {
+    width: 6px;
+    height: 6px;
+    border-radius: 50%;
+    background: #30d158;
+    flex: none;
+}
+
+/* Signal Path popover body. */
+.native-popover.signal-path-body {
+    width: 312px;
+    padding: 12px;
+    display: flex;
+    flex-direction: column;
+}
+
+.signal-path-panel {
+    display: flex;
+    flex-direction: column;
+    gap: 10px;
+    min-width: 0;
+}
+
+.signal-path-header {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    padding-bottom: 8px;
+    border-bottom: 1px solid var(--border);
+}
+
+.signal-path-title {
+    font-size: var(--type-headline);
+    font-weight: var(--weight-semibold);
+    color: var(--text);
+}
+
+.signal-path-grade {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    height: 22px;
+    padding: 0 9px;
+    border-radius: 999px;
+    background: var(--control-fill);
+    font-size: 11px;
+    font-weight: var(--weight-semibold);
+    color: var(--text);
+    white-space: nowrap;
+}
+
+.signal-path-grade i {
+    display: block;
+    width: 7px;
+    height: 7px;
+    border-radius: 50%;
+    background: var(--muted);
+}
+
+.signal-path-grade[data-tone="bit-perfect"] i { background: #30d158; }
+.signal-path-grade[data-tone="bit-perfect"] { color: #30d158; }
+.signal-path-grade[data-tone="enhanced"] i { background: #0a84ff; }
+.signal-path-grade[data-tone="high"] i { background: #f5b942; }
+.signal-path-grade[data-tone="standard"] i { background: var(--muted); }
+
+.signal-path-stages {
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+}
+
+.signal-path-stage {
+    display: flex;
+    align-items: flex-start;
+    gap: 10px;
+}
+
+.signal-path-node {
+    width: 8px;
+    height: 8px;
+    margin-top: 5px;
+    border-radius: 50%;
+    background: var(--accent);
+    flex: none;
+}
+
+.signal-path-stage[data-kind="dsp-bypass"] .signal-path-node {
+    background: var(--muted);
+    opacity: 0.55;
+}
+
+.signal-path-stage[data-kind="resample"] .signal-path-node {
+    background: #ff9f0a;
+}
+
+.signal-path-stage[data-kind="output"] .signal-path-node {
+    background: #30d158;
+}
+
+.signal-path-stage-body {
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+    min-width: 0;
+    flex: 1 1 auto;
+}
+
+.signal-path-stage-title {
+    font-size: var(--type-secondary);
+    font-weight: var(--weight-semibold);
+    color: var(--text);
+}
+
+.signal-path-stage-detail {
+    font-size: var(--type-caption);
+    color: var(--muted);
+    overflow-wrap: anywhere;
+}
+
+.signal-path-note {
+    margin: 0;
+    padding: 7px 9px;
+    border-radius: 8px;
+    background: color-mix(in srgb, #30d158 10%, var(--control-fill));
+    color: var(--text);
+    font-size: var(--type-caption);
+    line-height: var(--line-caption);
+}
+
+.signal-path-warning {
+    margin: 0;
+    padding: 7px 9px;
+    border-radius: 8px;
+    background: color-mix(in srgb, #ff9f0a 14%, var(--control-fill));
+    border: 1px solid color-mix(in srgb, #ff9f0a 40%, var(--border));
+    color: var(--text);
+    font-size: var(--type-caption);
+    line-height: var(--line-caption);
+}
+
+/* Audio output device selector row. */
+.audio-device-control {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    flex-wrap: nowrap;
+}
+
+/* Equalizer card & bands (Stage 3). */
+.eq-bands {
+    display: flex;
+    flex-direction: column;
+    border-top: 1px solid var(--border);
+    padding: 8px 16px 12px;
+    gap: 6px;
+}
+
+.eq-band-row {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    min-height: 28px;
+}
+
+.eq-band-freq {
+    width: 68px;
+    flex: none;
+    font-size: var(--type-secondary);
+    font-weight: var(--weight-medium);
+    font-variant-numeric: tabular-nums;
+    color: var(--text);
+}
+
+.eq-band-meta {
+    width: 112px;
+    flex: none;
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    font-size: var(--type-caption);
+    color: var(--muted);
+    font-variant-numeric: tabular-nums;
+}
+
+.eq-band-kind {
+    padding: 1px 5px;
+    border-radius: 4px;
+    background: var(--control-fill);
+    color: var(--text);
+    font-weight: var(--weight-semibold);
+}
+
+.eq-band-slider-wrap {
+    flex: 1 1 auto;
+    min-width: 110px;
+    display: flex;
+    align-items: center;
+}
+
+.eq-band-slider-wrap .native-slider {
+    width: 100%;
+    height: 24px;
+}
+
+.eq-band-slider-wrap .native-slider-track {
+    top: 10px;
+    height: 4px;
+    border-radius: 2px;
+}
+
+.eq-band-slider-wrap .native-slider-thumb {
+    top: 5px;
+    width: 14px;
+    height: 14px;
+    left: clamp(0px, calc(var(--level) - 7px), calc(100% - 14px));
+    background: #fff;
+    box-shadow: 0 0 0 1px #0000002e, 0 1px 3px #00000059;
+}
+
+.eq-band-value {
+    width: 58px;
+    flex: none;
+    text-align: right;
+    font-size: var(--type-secondary);
+    font-variant-numeric: tabular-nums;
+    color: var(--muted);
+}
+
+.eq-band-toggle {
+    flex: none;
+    height: 22px;
+    padding: 0 7px;
+    border-radius: 5px;
+    font-size: 11px;
+    font-weight: var(--weight-semibold);
+    border: 1px solid var(--control-border);
+    background: var(--control-fill);
+    color: var(--muted);
+}
+
+.eq-band-toggle[data-active="true"] {
+    background: var(--accent-tint);
+    border-color: color-mix(in srgb, var(--accent) 45%, var(--control-border));
+    color: var(--accent-text);
+}
+
+.eq-preset-save {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    flex-wrap: wrap;
+}
+
+.eq-import-box {
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+    padding: 12px 16px;
+    border-top: 1px solid var(--border);
+}
+
+.eq-import-textarea {
+    width: 100%;
+    min-height: 76px;
+    padding: 8px 10px;
+    border-radius: 8px;
+    border: 1px solid var(--control-border);
+    background: var(--bg);
+    color: var(--text);
+    font-family: inherit;
+    font-size: var(--type-secondary);
+    line-height: 1.4;
+}
+
+.eq-import-actions {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    flex-wrap: wrap;
+}
+
+.eq-status {
+    margin: 0;
+    font-size: var(--type-secondary);
+    color: var(--muted);
+}
+
+.eq-status[data-tone="error"] {
+    color: #ff6b78;
+}

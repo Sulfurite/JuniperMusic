@@ -151,7 +151,7 @@ pub(crate) async fn check_key() -> Result<(), Error> {
 }
 
 pub(super) async fn for_track(track: &Track) -> Option<Lyrics> {
-    if !track.playable() {
+    if !track.in_catalog() {
         return None;
     }
     let (key, generation) = key_with_generation().ok()?;

@@ -69,7 +69,7 @@ impl Catalog {
             candidates.into_iter().flat_map(|group| group.tracks).filter(|track| !owned.contains(track.id.as_str())).collect()
         };
         let mut seen = std::collections::HashSet::new();
-        tracks.retain(|track| track.playable() && track.id != seed.id && seen.insert(track.id.clone()));
+        tracks.retain(|track| track.in_catalog() && track.id != seed.id && seen.insert(track.id.clone()));
         if tracks.iter().any(|track| !recent.contains(&track.id)) {
             tracks.retain(|track| !recent.contains(&track.id));
         }
@@ -124,6 +124,6 @@ pub(super) fn station_songs(page: Envelope, store: &str) -> Vec<Track> {
     page.data
         .iter()
         .filter_map(|item| item.track(store))
-        .filter(|track| track.playable() && seen.insert(track.id.clone()))
+        .filter(|track| track.in_catalog() && seen.insert(track.id.clone()))
         .collect()
 }

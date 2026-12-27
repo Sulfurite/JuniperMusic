@@ -2,6 +2,7 @@
 
 mod art;
 mod artist_data;
+mod audio_eq;
 mod catalog;
 mod core;
 mod credentials;
@@ -18,6 +19,7 @@ mod motion;
 mod radio;
 mod release;
 mod session;
+mod signal_path;
 mod spotify;
 mod update;
 mod watchdog;

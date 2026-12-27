@@ -109,9 +109,23 @@ impl Category {
         }
     }
 
+    fn extra_keywords(self) -> &'static str {
+        match self {
+            Self::Playback => n_("устройство вывод wasapi exclusive эксклюзивный цап bit-perfect эквалайзер autoeq"),
+            _ => "",
+        }
+    }
+
     fn matches(self, filter: &str) -> bool {
         filter.is_empty()
-            || [self.label_key(), self.label(), self.keywords(), t(self.keywords())]
+            || [
+                self.label_key(),
+                self.label(),
+                self.keywords(),
+                t(self.keywords()),
+                self.extra_keywords(),
+                t(self.extra_keywords()),
+            ]
                 .into_iter()
                 .any(|text| text.to_lowercase().contains(filter))
     }
@@ -1123,6 +1137,46 @@ fn AudioSettings() -> Element {
     let supports_aac = !matches!(player.connection, Connection::Ready { aac: false, .. });
     let volume = player.effective_volume();
     let percent = crate::i18n::percent(volume.round() as u32);
+    let selected_device = if player.settings.audio_device_id.trim().is_empty() {
+        "default".to_owned()
+    } else {
+        player.settings.audio_device_id.clone()
+    };
+    let device_selection_disabled = player.device_selection_supported == Some(false);
+    let exclusive_disabled = player.exclusive_mode_supported == Some(false);
+    let device_missing = selected_device != "default"
+        && !player.audio_devices.iter().any(|d| d.id == selected_device);
+    let mut device_options: Vec<DropdownOption> = player
+        .audio_devices
+        .iter()
+        .map(|device| {
+            let label = if device.id == "default" {
+                t("Системное устройство по умолчанию").to_owned()
+            } else if device.default {
+                tf("{} (по умолчанию)", &[&device.name])
+            } else {
+                device.name.clone()
+            };
+            DropdownOption::new(device.id.clone(), label)
+        })
+        .collect();
+    if device_options.is_empty() {
+        device_options.push(DropdownOption::new(
+            "default",
+            t("Системное устройство по умолчанию"),
+        ));
+    }
+    if device_missing {
+        device_options.push(
+            DropdownOption::new(
+                selected_device.clone(),
+                t("Отключённое устройство (переход на системное)"),
+            )
+            .disabled(true),
+        );
+    }
+    let wasapi_exclusive = player.settings.wasapi_exclusive;
+    let selected_device_for_toggle = selected_device.clone();
     rsx! {
         Group { title: t("Звук"),
             SettingRow { label: t("Громкость"),
@@ -1172,6 +1226,45 @@ fn AudioSettings() -> Element {
                 change: move |checked| ui.settings(|s| s.pause_on_device_disconnect = checked),
             }
         }
+        Group { title: t("Вывод звука"),
+            SettingRow { label: t("Устройство воспроизведения"), dropdown: true,
+                hint: if device_selection_disabled {
+                    t("Для выбора устройства обновите Native Core из полного архива Juniper Music.")
+                } else {
+                    t("Выберите устройство вывода звука. Если выбранное устройство отключится, воспроизведение перейдёт на системное по умолчанию.")
+                },
+                div { class: "audio-device-control",
+                    Dropdown { label: t("Устройство воспроизведения"), value: selected_device.clone(),
+                        disabled: device_selection_disabled,
+                        change: move |value: String| {
+                            ui.update(|p| {
+                                let exclusive = p.settings.wasapi_exclusive;
+                                p.set_audio_output(value, exclusive);
+                            });
+                        },
+                        options: device_options,
+                    }
+                    button { class: "button", disabled: device_selection_disabled,
+                        onclick: move |_| ui.update(Player::refresh_audio_devices),
+                        {t("Обновить")}
+                    }
+                }
+            }
+            Switch { label: t("Эксклюзивный режим WASAPI"),
+                hint: if exclusive_disabled {
+                    t("Для эксклюзивного режима обновите Native Core из полного архива Juniper Music.")
+                } else {
+                    t("Обходит системный микшер Windows для прямого вывода на ЦАП (Bit-Perfect). Пока режим включён, другие приложения не смогут воспроизводить звук на этом устройстве.")
+                },
+                checked: wasapi_exclusive,
+                disabled: exclusive_disabled,
+                change: move |enabled| {
+                    let device = selected_device_for_toggle.clone();
+                    ui.update(|p| p.set_audio_output(device, enabled));
+                },
+            }
+        }
+        super::eq_ui::EqualizerSettings {}
         Group { title: t("Качество"),
             SettingRow { label: t("Качество потока"), hint: t("Действует со следующего трека или после перемотки."), dropdown: true,
                 Dropdown { label: t("Качество"), value: player.settings.quality.wire(),

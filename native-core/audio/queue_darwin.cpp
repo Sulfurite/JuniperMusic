@@ -13,17 +13,40 @@ struct Queue {
  AudioQueueRef queue=nullptr;
  std::mutex mutex;std::condition_variable ready;
  std::vector<AudioQueueBufferRef> free;
+ pcm_output_info info{};
  std::atomic<bool> aborted{false},paused{false},inputComplete{false};unsigned queued=0,startThreshold=3;bool started=false,failed=false;uint32_t bytesPerFrame=0;double rate=0;uint64_t completedFrames=0,queuedFrames=0,capacityFrames=0,underruns=0;
 };
 void available(void* user,AudioQueueRef,AudioQueueBufferRef buffer){auto q=static_cast<Queue*>(user);std::lock_guard<std::mutex> lock(q->mutex);auto frames=buffer->mAudioDataByteSize/q->bytesPerFrame;q->completedFrames+=frames;q->queuedFrames-=frames;q->free.push_back(buffer);if(q->queued)--q->queued;if(!q->queued&&!q->inputComplete.load()&&!q->paused.load()&&!q->aborted.load())++q->underruns;q->ready.notify_all();}
 }
+int pcm_list_devices(pcm_device_info* out,int max_devices){
+ if(!out||max_devices<=0)return 0;
+ std::memset(&out[0],0,sizeof(pcm_device_info));
+ std::strncpy(out[0].id,"default",sizeof(out[0].id)-1);
+ std::strncpy(out[0].name,"System Audio Output",sizeof(out[0].name)-1);
+ out[0].is_default=1;out[0].active=1;
+ return 1;
+}
 void* pcm_queue_new(uint32_t rate,uint32_t channels,uint32_t bits,float volume){
+ return pcm_queue_new_ex(rate,channels,bits,volume,"default",0,nullptr);
+}
+void* pcm_queue_new_ex(uint32_t rate,uint32_t channels,uint32_t bits,float volume,const char* device_id,int exclusive,pcm_output_info* out_info){
  auto q=new Queue;q->rate=rate;q->bytesPerFrame=channels*(bits/8);AudioStreamBasicDescription format{};format.mSampleRate=rate;format.mFormatID=kAudioFormatLinearPCM;format.mFormatFlags=kAudioFormatFlagIsSignedInteger|kAudioFormatFlagIsPacked;format.mFramesPerPacket=1;format.mChannelsPerFrame=channels;format.mBitsPerChannel=bits;format.mBytesPerFrame=q->bytesPerFrame;format.mBytesPerPacket=q->bytesPerFrame;
  if(AudioQueueNewOutput(&format,available,q,nullptr,nullptr,0,&q->queue)){delete q;return nullptr;}
  auto count=std::max(8u,(rate*2u+4095u)/4096u);q->capacityFrames=uint64_t(count)*4096u;q->startThreshold=std::max(3u,(rate/4u+4095u)/4096u);
  for(unsigned i=0;i<count;++i){AudioQueueBufferRef buffer=nullptr;if(AudioQueueAllocateBuffer(q->queue,4096*q->bytesPerFrame,&buffer)){AudioQueueDispose(q->queue,true);delete q;return nullptr;}q->free.push_back(buffer);}
- AudioQueueSetParameter(q->queue,kAudioQueueParam_Volume,volume);return q;
+ AudioQueueSetParameter(q->queue,kAudioQueueParam_Volume,volume);
+ std::memset(&q->info,0,sizeof(q->info));
+ std::strncpy(q->info.device_id,"default",sizeof(q->info.device_id)-1);
+ std::strncpy(q->info.device_name,"System Audio Output",sizeof(q->info.device_name)-1);
+ double hw=pcm_queue_hardware_rate();
+ q->info.sample_rate=hw>0?uint32_t(hw):rate;
+ q->info.bits=bits;q->info.channels=channels;q->info.exclusive=0;
+ if(device_id&&device_id[0]!='\0'&&std::strcmp(device_id,"default")!=0){q->info.device_fallback=1;}
+ if(exclusive!=0){std::strncpy(q->info.exclusive_fallback,"unsupported",sizeof(q->info.exclusive_fallback)-1);}
+ if(out_info)*out_info=q->info;
+ return q;
 }
+void pcm_queue_info(void* p,pcm_output_info* out_info){if(!p||!out_info)return;*out_info=static_cast<Queue*>(p)->info;}
 int pcm_queue_write(void* ptr,const void* input,uint32_t bytes){
  auto q=static_cast<Queue*>(ptr);auto data=static_cast<const unsigned char*>(input);if(bytes%q->bytesPerFrame)return -1;
  while(bytes){AudioQueueBufferRef buffer;std::atomic<bool> aborted{false},paused{false};unsigned queued=0;{

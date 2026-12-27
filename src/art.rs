@@ -1,4 +1,4 @@
-use crate::catalog::{artwork_url, limited_body};
+use crate::catalog::{artwork_identity, artwork_url, limited_body, private_artwork};
 use sha2::{Digest, Sha256};
 use std::{
     fs,
@@ -8,6 +8,7 @@ use std::{
     time::SystemTime,
 };
 const MAX_IMAGE_BYTES: usize = 5 * 1024 * 1024;
+const MAX_UPLOADED_COVER_BYTES: usize = 24 * 1024 * 1024;
 const MAX_FILES: usize = 512;
 const MAX_DISK_BYTES: u64 = 96 * 1024 * 1024;
 static DISK: Mutex<Option<ArtworkIndex>> = Mutex::new(None);
@@ -123,8 +124,15 @@ pub(crate) fn cover_tone(bytes: &[u8]) -> Option<[u8; 3]> {
 
 pub(crate) async fn browser_bytes(client: &reqwest::Client, key: &Key) -> Option<Vec<u8>> {
     let url = artwork_url(&key.template, key.pixels)?;
+    // An uploaded song's cover comes in one size and is shrunk here, so each size is its own
+    // file; it stays found after the signature of its address has changed.
+    let private = private_artwork(&url);
+    let mut identity = artwork_identity(&url);
+    if private {
+        identity = format!("{identity}#{}", key.pixels);
+    }
     let path = crate::model::app_data().join("artwork")
-        .join(format!("{:x}.img", Sha256::digest(url.as_str().as_bytes())));
+        .join(format!("{:x}.img", Sha256::digest(identity.as_bytes())));
     let cache = path.clone();
     if let Some(bytes) = tokio::task::spawn_blocking(move || {
         let file = fs::File::open(cache).ok()?;
@@ -135,12 +143,27 @@ pub(crate) async fn browser_bytes(client: &reqwest::Client, key: &Key) -> Option
         return Some(bytes);
     }
     let response = client.get(url).send().await.ok()?.error_for_status().ok()?;
-    let bytes = limited_body(response, MAX_IMAGE_BYTES).await.ok()?;
+    let limit = if private { MAX_UPLOADED_COVER_BYTES } else { MAX_IMAGE_BYTES };
+    let bytes = limited_body(response, limit).await.ok()?;
+    let pixels = key.pixels;
     tokio::task::spawn_blocking(move || {
         image::guess_format(&bytes).ok()?;
+        let bytes = if private { shrink(bytes, pixels)? } else { bytes };
         let _ = write_image(&path, &bytes);
         Some(bytes)
     }).await.ok()?
+}
+
+/// The picture within `pixels` a side, as the window expects artwork to arrive.
+fn shrink(bytes: Vec<u8>, pixels: u32) -> Option<Vec<u8>> {
+    let image = image::load_from_memory(&bytes).ok()?;
+    if image.width() <= pixels && image.height() <= pixels {
+        return Some(bytes);
+    }
+    let small = image.resize(pixels, pixels, image::imageops::FilterType::Lanczos3).into_rgba8();
+    let mut out = std::io::Cursor::new(Vec::new());
+    small.write_to(&mut out, image::ImageFormat::Png).ok()?;
+    Some(out.into_inner())
 }
 
 #[cfg(test)]
