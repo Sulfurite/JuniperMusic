@@ -2886,7 +2886,13 @@ impl Player {
             let start = (now.as_millis() as u64).saturating_sub(self.position());
             (duration > 0).then_some((start, start.saturating_add(duration)))
         });
-        let next = discord::presence(&self.settings, song, playback_ms);
+        let quality = self
+            .state
+            .format
+            .as_ref()
+            .and_then(|fmt| fmt.quality())
+            .or_else(|| Some(self.settings.quality.label()));
+        let next = discord::presence_with_quality(&self.settings, song, playback_ms, quality);
         engine.presence.send_if_modified(|previous| {
             let changed = !discord::same(previous, &next);
             if changed {

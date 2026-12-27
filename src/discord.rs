@@ -5,7 +5,7 @@
 //! setting `JUNIPER_DISCORD_APP_ID` at compile time. The user only turns the presence on; an ID
 //! of their own under "Дополнительно" in the settings replaces the built-in one.
 
-use crate::model::{Settings, Track};
+use crate::model::{DiscordFormatSettings, DiscordTimerMode, Settings, Track};
 use std::sync::LazyLock;
 use tokio::sync::watch;
 
@@ -36,6 +36,62 @@ pub struct Song {
     pub url: Option<String>,
     /// Unix milliseconds when the track started and will end.
     pub playback_ms: Option<(u64, u64)>,
+    pub status_display_type: u8,
+    pub timer_mode: DiscordTimerMode,
+    pub show_button: bool,
+}
+
+/// Values available for custom Discord Rich Presence templates.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct TemplateVars<'a> {
+    pub title: &'a str,
+    pub artist: &'a str,
+    pub album: &'a str,
+    pub quality: &'a str,
+    pub year: &'a str,
+}
+
+/// Formats a user template supporting `{title}`, `{artist}`, `{album}`, `{quality}`, and `{year}`,
+/// collapsing dangling separators when a placeholder is empty.
+pub fn format_template(template: &str, vars: &TemplateVars<'_>) -> String {
+    let raw = template
+        .replace("{title}", vars.title.trim())
+        .replace("{artist}", vars.artist.trim())
+        .replace("{album}", vars.album.trim())
+        .replace("{quality}", vars.quality.trim())
+        .replace("{year}", vars.year.trim());
+    let mut cleaned = raw.trim().to_owned();
+    // Collapse empty separator pairs left by missing optional fields (e.g. `{album} · {quality}`).
+    for sep in [" · ", " — ", " - ", " | ", " • "] {
+        let doubled = format!("{sep}{sep}");
+        while cleaned.contains(&doubled) {
+            cleaned = cleaned.replace(&doubled, sep);
+        }
+        let trimmed_sep = sep.trim();
+        loop {
+            let before = cleaned.clone();
+            if let Some(rest) = cleaned.strip_prefix(trimmed_sep) {
+                cleaned = rest.trim_start().to_owned();
+            }
+            if let Some(rest) = cleaned.strip_suffix(trimmed_sep) {
+                cleaned = rest.trim_end().to_owned();
+            }
+            if cleaned == before {
+                break;
+            }
+        }
+    }
+    cleaned.trim().to_owned()
+}
+
+pub fn format_song_lines(
+    format: &DiscordFormatSettings,
+    vars: &TemplateVars<'_>,
+) -> (String, String, String) {
+    let line1 = format_template(&format.line1_template, vars);
+    let line2 = format_template(&format.line2_template, vars);
+    let large_text = format_template(&format.large_text_template, vars);
+    (line1, line2, large_text)
 }
 
 /// The state of the connection to Discord, for the settings page.
@@ -93,28 +149,57 @@ pub fn application_id(settings: &Settings) -> &str {
 
 /// The presence for the current settings and `playing` track, which started and ends at
 /// `playback_ms`. `None` turns the presence off and disconnects from Discord.
+#[cfg_attr(not(test), allow(dead_code))]
 pub fn presence(
     settings: &Settings,
     playing: Option<&Track>,
     playback_ms: Option<(u64, u64)>,
 ) -> Option<Presence> {
+    presence_with_quality(settings, playing, playback_ms, None)
+}
+
+/// Builds the Discord presence applying the user's custom format templates and active quality label.
+pub fn presence_with_quality(
+    settings: &Settings,
+    playing: Option<&Track>,
+    playback_ms: Option<(u64, u64)>,
+    quality: Option<&str>,
+) -> Option<Presence> {
     if !settings.discord_enabled {
         return None;
     }
     let application_id = application_id(settings).to_owned();
-    let song = playing.map(|track| Song {
-        title: track.title.clone(),
-        artist: track.artist.clone(),
-        album: track.album.clone(),
-        track_id: track.id.clone(),
-        artwork: track
-            .art
-            .as_deref()
-            .and_then(|template| crate::catalog::artwork_url(template, 512))
-            .filter(|url| !crate::catalog::private_artwork(url))
-            .map(|url| url.to_string()),
-        url: track.url.clone(),
-        playback_ms,
+    let fmt = &settings.discord_format;
+    let song = playing.map(|track| {
+        let vars = TemplateVars {
+            title: &track.title,
+            artist: &track.artist,
+            album: &track.album,
+            quality: quality.unwrap_or_default(),
+            year: &track.year,
+        };
+        let (title, artist, album) = format_song_lines(fmt, &vars);
+        let playback_ms = match fmt.timer_mode {
+            DiscordTimerMode::Off => None,
+            DiscordTimerMode::Remaining | DiscordTimerMode::Elapsed => playback_ms,
+        };
+        Song {
+            title,
+            artist,
+            album,
+            track_id: track.id.clone(),
+            artwork: track
+                .art
+                .as_deref()
+                .and_then(|template| crate::catalog::artwork_url(template, 512))
+                .filter(|url| !crate::catalog::private_artwork(url))
+                .map(|url| url.to_string()),
+            url: track.url.clone(),
+            playback_ms,
+            status_display_type: fmt.status_display.wire(),
+            timer_mode: fmt.timer_mode,
+            show_button: fmt.show_button,
+        }
     });
     Some(Presence { application_id, song })
 }
@@ -178,8 +263,6 @@ mod ipc {
     const REJECTED_DELAY: Duration = Duration::from_secs(60);
     /// "Listening to …".
     const LISTENING: u8 = 2;
-    /// The member list shows the activity's `state`, the artist, instead of the app's name.
-    const STATUS_DISPLAY_STATE: u8 = 1;
 
     pub(super) async fn run(
         mut state: watch::Receiver<Option<Presence>>,
@@ -352,14 +435,25 @@ mod ipc {
     }
 
     pub(super) fn activity(item: &Song) -> Value {
-        let mut activity = json!({ "type": LISTENING, "status_display_type": STATUS_DISPLAY_STATE });
+        let mut activity = json!({
+            "type": LISTENING,
+            "status_display_type": item.status_display_type,
+        });
         for (key, text) in [("details", &item.title), ("state", &item.artist)] {
             if let Some(text) = short_text(text) {
                 activity[key] = json!(text);
             }
         }
         if let Some((start, end)) = item.playback_ms {
-            activity["timestamps"] = json!({ "start": start / 1000, "end": end / 1000 });
+            match item.timer_mode {
+                crate::model::DiscordTimerMode::Remaining => {
+                    activity["timestamps"] = json!({ "start": start / 1000, "end": end / 1000 });
+                }
+                crate::model::DiscordTimerMode::Elapsed => {
+                    activity["timestamps"] = json!({ "start": start / 1000 });
+                }
+                crate::model::DiscordTimerMode::Off => {}
+            }
         }
         if let Some(artwork) = &item.artwork {
             let mut assets = json!({ "large_image": artwork });
@@ -370,7 +464,10 @@ mod ipc {
         }
         if let Some(url) = &item.url {
             activity["details_url"] = json!(url);
-            activity["buttons"] = json!([{ "label": crate::i18n::t("Слушать в Apple Music"), "url": url }]);
+            if item.show_button {
+                activity["buttons"] =
+                    json!([{ "label": crate::i18n::t("Слушать в Apple Music"), "url": url }]);
+            }
         }
         activity
     }
@@ -475,6 +572,9 @@ mod ipc {
                 artwork: Some("https://is1-ssl.mzstatic.com/image/thumb/cover/512x512bb.jpg".into()),
                 url: Some("https://music.apple.com/us/song/title/42".into()),
                 playback_ms: Some((100_000, 300_000)),
+                status_display_type: 1,
+                timer_mode: crate::model::DiscordTimerMode::Remaining,
+                show_button: true,
             }
         }
 
@@ -752,5 +852,38 @@ mod tests {
         assert!(!same(&at(10_000), &presence(&settings, None, None)));
         assert!(!same(&at(10_000), &None));
         assert!(same(&None, &None));
+    }
+
+    #[test]
+    fn custom_templates_substitute_placeholders_and_collapse_empty_separators() {
+        let mut settings = Settings::default();
+        settings.discord_format.line1_template = "{title} [{quality}]".into();
+        settings.discord_format.line2_template = "{artist} · {album} · {year}".into();
+        settings.discord_format.large_text_template = "{album} · {quality}".into();
+        settings.discord_format.status_display = crate::model::DiscordStatusDisplay::Title;
+        settings.discord_format.timer_mode = crate::model::DiscordTimerMode::Elapsed;
+        settings.discord_format.show_button = false;
+
+        let mut tr = track();
+        tr.year = "2024".into();
+        let p = presence_with_quality(&settings, Some(&tr), Some((10_000, 190_000)), Some("Lossless"))
+            .unwrap();
+        let s = p.song.unwrap();
+        assert_eq!(s.title, "Song [Lossless]");
+        assert_eq!(s.artist, "Artist · Album · 2024");
+        assert_eq!(s.album, "Album · Lossless");
+        assert_eq!(s.status_display_type, 2);
+        assert_eq!(s.timer_mode, crate::model::DiscordTimerMode::Elapsed);
+        assert!(!s.show_button);
+
+        // Missing optional field collapses trailing separator cleanly.
+        let empty_q = format_template(
+            "{album} · {quality}",
+            &TemplateVars {
+                album: "Discovery",
+                ..Default::default()
+            },
+        );
+        assert_eq!(empty_q, "Discovery");
     }
 }

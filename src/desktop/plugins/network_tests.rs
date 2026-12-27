@@ -411,3 +411,138 @@ mod scrobbler {
         assert_eq!(soft.methods(), ["track.updateNowPlaying", "track.removeNowPlaying", "track.updateNowPlaying"]);
     }
 }
+
+mod listenbrainz {
+    use super::*;
+    use crate::desktop::plugins::{Logic, runtime};
+
+    const T0: i64 = 1_700_000_000_000;
+
+    #[derive(Default)]
+    struct LbSite {
+        requests: Vec<Request>,
+        offline: bool,
+        invalid_token: bool,
+    }
+
+    struct Session {
+        logic: Box<dyn Logic>,
+        context: Context,
+        site: Arc<Mutex<LbSite>>,
+    }
+
+    impl Session {
+        fn start() -> Self {
+            let plugin = package("listenbrainz");
+            let logic = runtime::start(plugin.wasm.as_ref().expect("listenbrainz wasm")).unwrap();
+            let mut context = Context::new(plugin, Map::new(), VecDeque::new());
+            context.clock = Some(T0);
+            let site = Arc::new(Mutex::new(LbSite::default()));
+            let shared = site.clone();
+            context.net.transport = Some(Box::new(move |req: &Request| {
+                let mut site = shared.lock().unwrap();
+                site.requests.push(req.clone());
+                if site.offline {
+                    return Response::failed("нет соединения");
+                }
+                if site.invalid_token {
+                    return Response {
+                        status: 401,
+                        headers: BTreeMap::new(),
+                        body: json!({"code": 401, "error": "Invalid token"}).to_string(),
+                        error: None,
+                    };
+                }
+                if req.url.path().ends_with("/validate-token") {
+                    Response {
+                        status: 200,
+                        headers: BTreeMap::new(),
+                        body: json!({"valid": true, "user_name": "sulfur_lb"}).to_string(),
+                        error: None,
+                    }
+                } else {
+                    Response {
+                        status: 200,
+                        headers: BTreeMap::new(),
+                        body: json!({"status": "ok"}).to_string(),
+                        error: None,
+                    }
+                }
+            }));
+            Self { logic, context, site }
+        }
+
+        fn send(&mut self, event: Value) {
+            self.context.calls.clear();
+            self.context.begin(&event);
+            let result = self.logic.deliver(&event, &mut self.context);
+            assert_eq!(result, Ok(()), "{:?}", self.context.log);
+        }
+
+        fn at(&mut self, ms: i64) -> &mut Self {
+            self.context.clock = Some(T0 + ms);
+            self
+        }
+
+        fn requests(&self) -> Vec<Request> {
+            self.site.lock().unwrap().requests.clone()
+        }
+    }
+
+    #[test]
+    fn listenbrainz_validates_sends_playing_now_scrobbles_with_main_artist_and_retries_offline() {
+        let mut s = Session::start();
+        let track1 = json!({
+            "title": "Roygbiv",
+            "artist": "Boards of Canada, Guest",
+            "main_artist": "Boards of Canada",
+            "album": "MHTRTC - EP",
+            "duration": 150_000
+        });
+        s.send(json!({
+            "type": "start",
+            "api": 1,
+            "state": {
+                "settings": {
+                    "user_token": "LB_TOKEN_123",
+                    "scrobble": true,
+                    "now_playing": true,
+                    "first_artist": true,
+                    "strip_album_suffix": true
+                },
+                "track": track1,
+                "playback": {"state": "playing", "position": 0}
+            }
+        }));
+        let reqs = s.requests();
+        assert_eq!(reqs.len(), 2, "validate-token + playing_now");
+        assert!(reqs[0].url.path().ends_with("/1/validate-token"));
+        assert!(reqs[0].headers.iter().any(|(k, v)| k.eq_ignore_ascii_case("authorization") && v == "Token LB_TOKEN_123"));
+        let np_body: Value = serde_json::from_str(&reqs[1].body).unwrap();
+        assert_eq!(np_body["listen_type"], "playing_now");
+        assert_eq!(np_body["payload"][0]["track_metadata"]["artist_name"], "Boards of Canada");
+        assert_eq!(np_body["payload"][0]["track_metadata"]["release_name"], "MHTRTC");
+
+        // Go offline, cross 50% threshold (75s), skip to track2, then cross threshold on track2.
+        s.site.lock().unwrap().offline = true;
+        let track2 = json!({
+            "title": "Dayvan Cowboy",
+            "artist": "Boards of Canada",
+            "album": "The Campfire Headphase",
+            "duration": 120_000
+        });
+        s.at(80_000).send(json!({"type": "track", "track": track2}));
+        s.at(150_000).send(json!({"type": "playback", "playback": {"state": "ended", "position": 120_000}}));
+
+        // Come back online and press retry: both queued listens go out as a single `import` batch.
+        s.site.lock().unwrap().offline = false;
+        s.at(151_000).send(json!({"type": "action", "id": "retry"}));
+        let final_reqs = s.requests();
+        let last = final_reqs.last().unwrap();
+        let body: Value = serde_json::from_str(&last.body).unwrap();
+        assert_eq!(body["listen_type"], "import");
+        assert_eq!(body["payload"].as_array().unwrap().len(), 2);
+        assert_eq!(body["payload"][0]["track_metadata"]["track_name"], "Roygbiv");
+        assert_eq!(body["payload"][1]["track_metadata"]["track_name"], "Dayvan Cowboy");
+    }
+}

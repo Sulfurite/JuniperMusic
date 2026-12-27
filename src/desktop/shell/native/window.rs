@@ -4,12 +4,24 @@ use super::*;
 
 pub(super) type Listener = Rc<RefCell<dyn FnMut(WindowEvent)>>;
 
-#[derive(Default)]
 pub(super) struct Notifications {
     pub(super) next: Cell<u64>,
     pub(super) listeners: RefCell<BTreeMap<u64, Listener>>,
     pub(super) occluded: Cell<bool>,
     pub(super) hidden: Cell<bool>,
+    pub(super) zoom: Cell<f32>,
+}
+
+impl Default for Notifications {
+    fn default() -> Self {
+        Self {
+            next: Cell::new(0),
+            listeners: RefCell::new(BTreeMap::new()),
+            occluded: Cell::new(false),
+            hidden: Cell::new(false),
+            zoom: Cell::new(1.0),
+        }
+    }
 }
 
 impl Notifications {
@@ -152,15 +164,32 @@ impl Window {
         {
             return None;
         }
-        Some(self.viewport().map(|pixels| pixels as f32))
+        let size = self
+            .native
+            .inner_size()
+            .to_logical::<f32>(self.native.scale_factor());
+        Some([size.width, size.height])
     }
 
     pub(in crate::desktop) fn viewport(&self) -> [f64; 2] {
+        let zoom = f64::from(self.zoom());
         let size = self
             .native
             .inner_size()
             .to_logical::<f64>(self.native.scale_factor());
-        [size.width, size.height]
+        [size.width / zoom, size.height / zoom]
+    }
+
+    pub(in crate::desktop) fn zoom(&self) -> f32 {
+        crate::model::clamp_ui_scale(self.notifications.zoom.get())
+    }
+
+    pub(in crate::desktop) fn set_zoom(&self, zoom: f32) {
+        let zoom = crate::model::clamp_ui_scale(zoom);
+        if (self.notifications.zoom.get() - zoom).abs() > f32::EPSILON {
+            self.notifications.zoom.set(zoom);
+            self.send(Action::SetZoom(zoom));
+        }
     }
 
     pub(in crate::desktop) fn show(&self) {
@@ -283,6 +312,7 @@ impl Window {
 pub(super) enum Action {
     Close,
     Visibility(bool),
+    SetZoom(f32),
     Measure(String, Mutex<Option<oneshot::Sender<Option<ElementRect>>>>),
     ScrollMetrics(String, Mutex<Option<oneshot::Sender<Option<[f64; 2]>>>>),
     ScrollBy(String, f64, f64),

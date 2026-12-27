@@ -7,6 +7,7 @@ pub(super) struct Launcher {
     pub(super) pending: Option<WindowConfig<DioxusNativeWindowRenderer>>,
     pub(super) window: Option<Window>,
     pub(super) start_hidden: bool,
+    pub(super) initial_zoom: f32,
     pub(super) scrolls: HashMap<String, Scroll>,
     pub(super) wheel: Option<WheelScroll>,
     /// When content last moved under a resting pointer, whose `:hover` is then out of date.
@@ -303,6 +304,11 @@ impl Launcher {
                     }
                 }
             }
+            Action::SetZoom(zoom) => {
+                doc.zoom_to(*zoom);
+                view.request_redraw();
+                self.notify(id, WindowEvent::Resized);
+            }
             Action::Visibility(visible) => {
                 view.is_visible = *visible;
                 if *visible {
@@ -339,6 +345,7 @@ impl ApplicationHandler<BlitzShellEvent> for Launcher {
             let id = view.window_id();
             let renderer = view.renderer.clone();
             let notifications = Rc::new(Notifications::default());
+            notifications.zoom.set(self.initial_zoom);
             if self.start_hidden {
                 notifications.hidden.set(true);
             }
@@ -364,6 +371,9 @@ impl ApplicationHandler<BlitzShellEvent> for Launcher {
             });
             add_stylesheets(doc);
             doc.initial_build();
+            if (self.initial_zoom - 1.0).abs() > f32::EPSILON {
+                doc.zoom_to(self.initial_zoom);
+            }
             self.app.windows.insert(id, view);
         }
         self.app.resumed(event_loop);
@@ -400,14 +410,15 @@ impl ApplicationHandler<BlitzShellEvent> for Launcher {
             }
             view.request_redraw();
         }
+        let zoom = self.window.as_ref().map_or(1.0, Window::zoom);
         // Blitz's own wheel handling scrolls 20 px a notch; this one scrolls like Windows apps.
         if let NativeEvent::MouseWheel { delta, .. } = event {
             self.scrolls.clear();
             let now = Instant::now();
             let mouse = view.mouse_pos;
             let shift = view.keyboard_modifiers.state().shift_key();
-            let scale = view.window.scale_factor();
-            let page = logical_size(&view.window).map(|size| f64::from(size) * 0.875);
+            let scale = view.window.scale_factor() * f64::from(zoom);
+            let page = logical_size(&view.window).map(|size| f64::from(size / zoom) * 0.875);
             let (pixels, eased) = wheel_pixels(delta, scale, shift, page, wheel_lines());
             let doc = view.downcast_doc_mut::<DioxusDocument>();
             let target = wheel_target(doc, mouse);
@@ -497,7 +508,10 @@ impl ApplicationHandler<BlitzShellEvent> for Launcher {
             && state.is_pressed()
             && !view.window.is_maximized()
             && view.window.fullscreen().is_none()
-            && let Some(direction) = resize_edge(view.mouse_pos, logical_size(&view.window))
+            && let Some(direction) = resize_edge(
+                view.mouse_pos,
+                logical_size(&view.window).map(|size| size / zoom),
+            )
             && view.window.drag_resize_window(direction).is_ok()
         {
             return;
@@ -522,6 +536,22 @@ impl ApplicationHandler<BlitzShellEvent> for Launcher {
         if redraw && (self.wheel.is_some() || !self.scrolls.is_empty()) {
             self.animate(Instant::now());
         }
+        // blitz-shell 0.2.3 divides CursorMoved by window.scale_factor() without accounting for
+        // document zoom. Divide physical coordinates by zoom so view.mouse_pos matches CSS layout.
+        let event = match event {
+            NativeEvent::CursorMoved {
+                device_id,
+                mut position,
+            } if (zoom - 1.0).abs() > f32::EPSILON => {
+                position.x /= f64::from(zoom);
+                position.y /= f64::from(zoom);
+                NativeEvent::CursorMoved {
+                    device_id,
+                    position,
+                }
+            }
+            other => other,
+        };
         self.app.window_event(event_loop, id, event);
         if let (Some(probe), Some(started)) = (&mut self.probe, started) {
             probe.record(started.elapsed());
@@ -765,6 +795,7 @@ pub(super) fn run(app: fn() -> Element, settings: &Settings, event_loop: winit::
         pending: Some(config),
         window: None,
         start_hidden: crate::desktop::tray::start_hidden(settings, crate::instance::launched_at_login()),
+        initial_zoom: crate::model::clamp_ui_scale(settings.ui_scale),
         scrolls: HashMap::new(),
         wheel: None,
         hover_stale: None,

@@ -1253,3 +1253,23 @@ Apple Music не сохранил оценку. Состояние восста�
 Диск	Disc
 Из дисков	Discs
 Сборник разных исполнителей	Part of a compilation
+# UI Scaling & Custom Discord Rich Presence
+Масштаб интерфейса	Interface scale
+Пересчитывает вёрстку и шрифты без размытия (75%–150%).	Rescales layout and fonts crisply without blur (75%–150%).
+Уменьшить масштаб	Zoom out
+Увеличить масштаб	Zoom in
+Формат статуса	Status format
+Доступные подстановки: {title}, {artist}, {album}, {quality}, {year}.	Available placeholders: {title}, {artist}, {album}, {quality}, {year}.
+Слушает {}	Listening to {}
+Строка 1 (заголовок)	Line 1 (details)
+Строка 2 (подзаголовок)	Line 2 (state)
+Подпись обложки	Cover tooltip
+Текст в списке участников	Member list text
+Исполнитель (строка 2)	Artist (line 2)
+Название (строка 1)	Title (line 1)
+Название приложения	App name
+Таймер трека	Track timer
+Оставшееся время	Remaining time
+Прошедшее время	Elapsed time
+Кнопка «Слушать в Apple Music»	“Listen on Apple Music” button
+Сбросить формат	Reset format

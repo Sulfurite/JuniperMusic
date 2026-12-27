@@ -367,6 +367,7 @@ fn App() -> Element {
     });
 
     let window = shell::use_window();
+    let zoom_window = window.clone();
     let mut viewport = use_signal(|| window.viewport());
     shell::use_window_events(move |event| {
         match event {
@@ -403,6 +404,7 @@ fn App() -> Element {
     let _ = ui.structure.read();
     let player = ui.player.peek();
     let settings = &player.settings;
+    zoom_window.set_zoom(settings.ui_scale);
     let plugin_theme = player.plugins.active_theme(settings);
     let theme = match plugin_theme.and_then(|plugin| plugin.manifest.theme.as_ref()) {
         Some(_) if settings.extensions.cosmic_sky => "dark",

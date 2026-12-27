@@ -481,6 +481,10 @@ impl Headless {
                 match &action {
                     Action::Close => self.closed = true,
                     Action::Visibility(_) => {}
+                    Action::SetZoom(zoom) => {
+                        self.doc.zoom_to(*zoom);
+                        self.window.notifications.emit(WindowEvent::Resized);
+                    }
                     Action::Center { container, target, .. } => {
                         if let Some((id, from, to)) = center_target(&self.doc, container, target) {
                             scroll_node(&mut self.doc, id, 0.0, to - from);
@@ -517,7 +521,9 @@ impl Headless {
     fn apply_size(&mut self, [width, height]: [u32; 2]) {
         self.size = [width, height];
         self.window.native.size.store(pack(self.size), std::sync::atomic::Ordering::Relaxed);
-        self.doc.set_viewport(Viewport::new(width, height, 1.0, ColorScheme::Dark));
+        let zoom = self.window.zoom();
+        self.doc.set_viewport(Viewport::new(width, height, zoom, ColorScheme::Dark));
+        self.doc.zoom_to(zoom);
         self.window.notifications.emit(WindowEvent::Resized);
     }
 

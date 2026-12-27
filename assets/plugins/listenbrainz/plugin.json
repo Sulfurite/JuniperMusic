@@ -1,0 +1,50 @@
+{
+  "api": 1,
+  "id": "listenbrainz",
+  "kind": "extension",
+  "name": "ListenBrainz",
+  "version": "1.0.0",
+  "author": "Juniper",
+  "description": "Скробблинг в ListenBrainz: «сейчас слушаю» и открытая история прослушиваний. Нужен ваш пользовательский токен ListenBrainz.",
+  "tags": ["скробблинг", "listenbrainz", "история"],
+  "note": "Токен можно скопировать на listenbrainz.org/settings/. Статус и очередь отправки — на странице ListenBrainz в боковой панели.",
+  "homepage": "https://listenbrainz.org/settings/",
+  "updated": "2026-12-05",
+  "permissions": ["now-playing", "network", "storage", "notifications"],
+  "network": ["api.listenbrainz.org", "listenbrainz.org"],
+  "main": "listenbrainz.wasm",
+  "settings": [
+    { "key": "user_token", "label": "Токен пользователя", "hint": "Из listenbrainz.org/settings/. Хранится в настройках Juniper и не показывается.", "type": "secret", "max-length": 128 },
+    { "key": "scrobble", "label": "Отправлять прослушивания", "hint": "Когда песня закончилась или пропущена, сыграв половину длины или 4 минуты.", "type": "toggle", "default": true },
+    { "key": "now_playing", "label": "Показывать «сейчас слушаю»", "type": "toggle", "default": true },
+    { "key": "first_artist", "label": "Только первый артист", "hint": "Отправлять только основного исполнителя из Apple Music (или без «feat.» для остальных треков).", "type": "toggle", "default": false },
+    { "key": "strip_album_suffix", "label": "Убирать « - EP» и « - Single»", "hint": "Убирает суффиксы Apple Music из названий альбомов.", "type": "toggle", "default": false }
+  ],
+  "contributes": {
+    "page": {
+      "title": "ListenBrainz",
+      "icon": "scrobble",
+      "view": {
+        "type": "column",
+        "children": [
+          { "type": "heading", "text": "ListenBrainz" },
+          { "type": "text", "text": "Запускается…", "tone": "muted" }
+        ]
+      }
+    }
+  },
+  "translations": {
+    "en": {
+      "description": "ListenBrainz scrobbling: “playing now” and open listening history. Needs your ListenBrainz user token.",
+      "tags": ["scrobbling", "listenbrainz", "history"],
+      "note": "Copy your user token from listenbrainz.org/settings/. Status and pending queue are on the ListenBrainz page in the sidebar.",
+      "settings": {
+        "user_token": { "label": "User token", "hint": "From listenbrainz.org/settings/. Kept in Juniper settings and never shown." },
+        "scrobble": { "label": "Submit listens", "hint": "When a song ends or is skipped after half its length or 4 minutes of playing." },
+        "now_playing": { "label": "Send “playing now”" },
+        "first_artist": { "label": "Primary artist only", "hint": "Send only the main artist from Apple Music (or strip “feat.” when unavailable)." },
+        "strip_album_suffix": { "label": "Strip “ - EP” and “ - Single”", "hint": "Remove Apple Music’s “ - EP” and “ - Single” suffixes from album titles." }
+      }
+    }
+  }
+}

@@ -1,0 +1,23 @@
+# Logic of the bundled ListenBrainz package.
+# Build with:
+#   cargo build --release --target wasm32-unknown-unknown
+# and copy target/wasm32-unknown-unknown/release/listenbrainz.wasm beside plugin.json.
+[package]
+name = "listenbrainz"
+version = "1.0.0"
+edition = "2024"
+publish = false
+
+[lib]
+crate-type = ["cdylib", "rlib"]
+
+[dependencies]
+
+[profile.release]
+opt-level = "z"
+lto = true
+codegen-units = 1
+panic = "abort"
+strip = true
+
+[workspace]

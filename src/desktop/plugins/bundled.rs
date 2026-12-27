@@ -57,6 +57,7 @@ bundles!(
     "theme-sleek-deep",
     "theme-sharkblue",
     "lastfm" main "lastfm.wasm",
+    "listenbrainz" main "listenbrainz.wasm",
 );
 
 fn load(bundle: &Bundle) -> Result<Plugin, String> {

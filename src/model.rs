@@ -516,6 +516,131 @@ pub struct Hotkey {
 /// Longest crossfade offered in the settings, in seconds.
 pub const CROSSFADE_MAX: u8 = 12;
 
+/// Supported UI scaling range (`75%..=150%`).
+pub const UI_SCALE_MIN: f32 = 0.75;
+pub const UI_SCALE_MAX: f32 = 1.50;
+pub const UI_SCALE_STEP: f32 = 0.05;
+pub const UI_SCALE_PRESETS: [u16; 6] = [75, 90, 100, 110, 125, 150];
+
+pub fn clamp_ui_scale(scale: f32) -> f32 {
+    if scale.is_finite() {
+        ((scale * 100.0).round() / 100.0).clamp(UI_SCALE_MIN, UI_SCALE_MAX)
+    } else {
+        1.0
+    }
+}
+
+/// Which text Discord shows next to "Listening to …" in the member list.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum DiscordStatusDisplay {
+    #[default]
+    Artist,
+    Title,
+    AppName,
+}
+
+impl DiscordStatusDisplay {
+    pub const ALL: [Self; 3] = [Self::Artist, Self::Title, Self::AppName];
+
+    pub fn key(self) -> &'static str {
+        match self {
+            Self::Artist => "artist",
+            Self::Title => "title",
+            Self::AppName => "app",
+        }
+    }
+
+    pub fn from_key(key: &str) -> Option<Self> {
+        match key {
+            "artist" => Some(Self::Artist),
+            "title" => Some(Self::Title),
+            "app" => Some(Self::AppName),
+            _ => None,
+        }
+    }
+
+    pub fn label(self) -> &'static str {
+        use crate::i18n::t;
+        match self {
+            Self::Artist => t("Исполнитель (строка 2)"),
+            Self::Title => t("Название (строка 1)"),
+            Self::AppName => t("Название приложения"),
+        }
+    }
+
+    pub fn wire(self) -> u8 {
+        match self {
+            Self::AppName => 0,
+            Self::Artist => 1,
+            Self::Title => 2,
+        }
+    }
+}
+
+/// Which timestamp Discord shows under the listening status.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum DiscordTimerMode {
+    #[default]
+    Remaining,
+    Elapsed,
+    Off,
+}
+
+impl DiscordTimerMode {
+    pub const ALL: [Self; 3] = [Self::Remaining, Self::Elapsed, Self::Off];
+
+    pub fn key(self) -> &'static str {
+        match self {
+            Self::Remaining => "remaining",
+            Self::Elapsed => "elapsed",
+            Self::Off => "off",
+        }
+    }
+
+    pub fn from_key(key: &str) -> Option<Self> {
+        match key {
+            "remaining" => Some(Self::Remaining),
+            "elapsed" => Some(Self::Elapsed),
+            "off" => Some(Self::Off),
+            _ => None,
+        }
+    }
+
+    pub fn label(self) -> &'static str {
+        use crate::i18n::t;
+        match self {
+            Self::Remaining => t("Оставшееся время"),
+            Self::Elapsed => t("Прошедшее время"),
+            Self::Off => t("Не показывать"),
+        }
+    }
+}
+
+/// Custom Discord Rich Presence template strings and display options.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct DiscordFormatSettings {
+    pub line1_template: String,
+    pub line2_template: String,
+    pub large_text_template: String,
+    pub status_display: DiscordStatusDisplay,
+    pub timer_mode: DiscordTimerMode,
+    pub show_button: bool,
+}
+
+impl Default for DiscordFormatSettings {
+    fn default() -> Self {
+        Self {
+            line1_template: "{title}".into(),
+            line2_template: "{artist}".into(),
+            large_text_template: "{album}".into(),
+            status_display: DiscordStatusDisplay::Artist,
+            timer_mode: DiscordTimerMode::Remaining,
+            show_button: true,
+        }
+    }
+}
+
 impl EndGate {
     pub fn consume(&mut self, generation: u64, status: Playback) -> bool {
         if status == Playback::Ended && self.0 != Some(generation) {
@@ -1170,6 +1295,8 @@ pub struct Settings {
     pub motion_artwork: bool,
     pub glass: bool,
     pub compact: bool,
+    /// Interface zoom factor (`0.75..=1.50`), applied natively in Blitz without bitmap blur.
+    pub ui_scale: f32,
     pub collapsed: bool,
     pub sidebar_width: f32,
     pub mini: bool,
@@ -1190,6 +1317,7 @@ pub struct Settings {
     pub spicy_lyrics: crate::lyrics::SpicyMode,
     pub discord_enabled: bool,
     pub discord_id: String,
+    pub discord_format: DiscordFormatSettings,
     pub window: [f32; 2],
     pub region: String,
     pub volume: f32,
@@ -1242,6 +1370,7 @@ impl Default for Settings {
             motion_artwork: true,
             glass: true,
             compact: false,
+            ui_scale: 1.0,
             collapsed: true,
             sidebar_width: 222.0,
             mini: false,
@@ -1261,6 +1390,7 @@ impl Default for Settings {
             spicy_lyrics: crate::lyrics::SpicyMode::Disabled,
             discord_enabled: true,
             discord_id: String::new(),
+            discord_format: DiscordFormatSettings::default(),
             window: [1192.0, 764.0],
             region: String::new(),
             volume: 25.0,
@@ -1479,6 +1609,7 @@ impl Settings {
             LoadIssue::Newer { version: migration.from }
         });
         settings.sidebar_width = settings.sidebar_width.clamp(128.0, 330.0);
+        settings.ui_scale = clamp_ui_scale(settings.ui_scale);
         settings.window[0] = settings.window[0].clamp(650.0, 3000.0);
         settings.window[1] = settings.window[1].clamp(500.0, 2000.0);
         settings.volume = settings.volume.clamp(0.0, 100.0);

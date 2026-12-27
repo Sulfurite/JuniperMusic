@@ -2143,7 +2143,7 @@ mod whole_app {
             let runtime = runtime();
             let _runtime = runtime.enter();
             let (mut doc, _ui) = open_catalogue(1280, 800);
-            assert_eq!(names(&doc).len(), 14, "{:?}", names(&doc));
+            assert_eq!(names(&doc).len(), 15, "{:?}", names(&doc));
             assert_eq!(doc.text(".market-tab[aria-selected=\"true\"]").as_deref(), Some("Расширения"));
 
             // Cards of a row share their height, and the preview is square and loaded.
@@ -2181,7 +2181,7 @@ mod whole_app {
             assert!(doc.rect(".market-empty").is_some());
             doc.key(Key::Backspace, Modifiers::empty());
             doc.key(Key::Backspace, Modifiers::empty());
-            assert_eq!(names(&doc).len(), 14);
+            assert_eq!(names(&doc).len(), 15);
 
             // Newest first by default, then by name.
             assert_eq!(names(&doc)[0], "Loopy Loop");

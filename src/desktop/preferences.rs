@@ -513,6 +513,58 @@ fn AppearanceSettings() -> Element {
             }
         }
         Group { title: t("Интерфейс"),
+            SettingRow {
+                label: t("Масштаб интерфейса"),
+                hint: t("Пересчитывает вёрстку и шрифты без размытия (75%–150%)."),
+                dropdown: true,
+                div { class: "ui-scale-control",
+                    button {
+                        class: "button ui-scale-step",
+                        title: t("Уменьшить масштаб"),
+                        "aria-label": t("Уменьшить масштаб"),
+                        disabled: player.settings.ui_scale <= crate::model::UI_SCALE_MIN + 0.001,
+                        onclick: move |_| ui.settings(|s| {
+                            s.ui_scale = crate::model::clamp_ui_scale(s.ui_scale - crate::model::UI_SCALE_STEP);
+                            super::shell::window().set_zoom(s.ui_scale);
+                        }),
+                        "−"
+                    }
+                    Dropdown {
+                        label: t("Масштаб интерфейса"),
+                        value: format!("{}", (player.settings.ui_scale * 100.0).round() as u16),
+                        change: move |value: String| {
+                            if let Ok(pct) = value.parse::<u16>() {
+                                ui.settings(|s| {
+                                    s.ui_scale = crate::model::clamp_ui_scale(f32::from(pct) / 100.0);
+                                    super::shell::window().set_zoom(s.ui_scale);
+                                });
+                            }
+                        },
+                        options: {
+                            let current_pct = (player.settings.ui_scale * 100.0).round() as u16;
+                            let mut pcts: Vec<u16> = crate::model::UI_SCALE_PRESETS.to_vec();
+                            if !pcts.contains(&current_pct) {
+                                pcts.push(current_pct);
+                                pcts.sort_unstable();
+                            }
+                            pcts.into_iter()
+                                .map(|pct| DropdownOption::new(pct.to_string(), format!("{pct}%")))
+                                .collect()
+                        },
+                    }
+                    button {
+                        class: "button ui-scale-step",
+                        title: t("Увеличить масштаб"),
+                        "aria-label": t("Увеличить масштаб"),
+                        disabled: player.settings.ui_scale >= crate::model::UI_SCALE_MAX - 0.001,
+                        onclick: move |_| ui.settings(|s| {
+                            s.ui_scale = crate::model::clamp_ui_scale(s.ui_scale + crate::model::UI_SCALE_STEP);
+                            super::shell::window().set_zoom(s.ui_scale);
+                        }),
+                        "+"
+                    }
+                }
+            }
             Switch { label: t("Свёрнутое боковое меню"), hint: t("Только значки разделов слева."),
                 checked: player.settings.collapsed, change: move |checked| ui.settings(|s| s.collapsed = checked) }
             Switch { label: t("Компактные списки"), hint: t("Меньше отступов в списках треков."),
@@ -1612,6 +1664,130 @@ fn DiscordSettings() -> Element {
                 button { class: "button", onclick: move |_| { let _ = webbrowser::open("https://discord.com/developers/applications"); }, {t("Открыть")} }
             }
         }
+        if enabled {
+            {
+                let fmt = player.settings.discord_format.clone();
+                let sample_track = player.settings.queue.current.as_ref();
+                let preview_quality = player
+                    .state
+                    .format
+                    .as_ref()
+                    .and_then(|f| f.quality())
+                    .unwrap_or_else(|| player.settings.quality.label());
+                let vars = discord::TemplateVars {
+                    title: sample_track.map_or("Starlight", |t| t.title.as_str()),
+                    artist: sample_track.map_or("Muse", |t| t.artist.as_str()),
+                    album: sample_track.map_or("Black Holes and Revelations", |t| t.album.as_str()),
+                    quality: preview_quality,
+                    year: sample_track.filter(|t| !t.year.is_empty()).map_or("2006", |t| t.year.as_str()),
+                };
+                let (preview_line1, preview_line2, preview_large) = discord::format_song_lines(&fmt, &vars);
+                let is_default = fmt == crate::model::DiscordFormatSettings::default();
+                let status_line = match fmt.status_display {
+                    crate::model::DiscordStatusDisplay::Artist => preview_line2.as_str(),
+                    crate::model::DiscordStatusDisplay::Title => preview_line1.as_str(),
+                    crate::model::DiscordStatusDisplay::AppName => crate::model::APP_NAME,
+                };
+                rsx! {
+                    Group {
+                        title: t("Формат статуса"),
+                        note: Some(t("Доступные подстановки: {title}, {artist}, {album}, {quality}, {year}.").to_owned()),
+                        div { class: "discord-preview",
+                            span { class: "discord-preview-eyebrow",
+                                {tf("Слушает {}", &[&status_line])}
+                            }
+                            strong { class: "discord-preview-line1", "{preview_line1}" }
+                            if !preview_line2.is_empty() {
+                                span { class: "discord-preview-line2", "{preview_line2}" }
+                            }
+                            if !preview_large.is_empty() {
+                                span { class: "discord-preview-album", "{preview_large}" }
+                            }
+                        }
+                        SettingRow { label: t("Строка 1 (заголовок)"),
+                            span { class: "native-field discord-template-field",
+                                input {
+                                    r#type: "text",
+                                    maxlength: "128",
+                                    "aria-label": t("Строка 1 (заголовок)"),
+                                    value: "{fmt.line1_template}",
+                                    onkeydown: move |event| event.stop_propagation(),
+                                    oninput: move |event| ui.settings(|s| s.discord_format.line1_template = event.value()),
+                                }
+                            }
+                        }
+                        SettingRow { label: t("Строка 2 (подзаголовок)"),
+                            span { class: "native-field discord-template-field",
+                                input {
+                                    r#type: "text",
+                                    maxlength: "128",
+                                    "aria-label": t("Строка 2 (подзаголовок)"),
+                                    value: "{fmt.line2_template}",
+                                    onkeydown: move |event| event.stop_propagation(),
+                                    oninput: move |event| ui.settings(|s| s.discord_format.line2_template = event.value()),
+                                }
+                            }
+                        }
+                        SettingRow { label: t("Подпись обложки"),
+                            span { class: "native-field discord-template-field",
+                                input {
+                                    r#type: "text",
+                                    maxlength: "128",
+                                    "aria-label": t("Подпись обложки"),
+                                    value: "{fmt.large_text_template}",
+                                    onkeydown: move |event| event.stop_propagation(),
+                                    oninput: move |event| ui.settings(|s| s.discord_format.large_text_template = event.value()),
+                                }
+                            }
+                        }
+                        SettingRow { label: t("Текст в списке участников"), dropdown: true,
+                            Dropdown {
+                                label: t("Текст в списке участников"),
+                                value: fmt.status_display.key(),
+                                change: move |value: String| {
+                                    if let Some(mode) = crate::model::DiscordStatusDisplay::from_key(&value) {
+                                        ui.settings(|s| s.discord_format.status_display = mode);
+                                    }
+                                },
+                                options: crate::model::DiscordStatusDisplay::ALL
+                                    .into_iter()
+                                    .map(|mode| DropdownOption::new(mode.key(), mode.label()))
+                                    .collect(),
+                            }
+                        }
+                        SettingRow { label: t("Таймер трека"), dropdown: true,
+                            Dropdown {
+                                label: t("Таймер трека"),
+                                value: fmt.timer_mode.key(),
+                                change: move |value: String| {
+                                    if let Some(mode) = crate::model::DiscordTimerMode::from_key(&value) {
+                                        ui.settings(|s| s.discord_format.timer_mode = mode);
+                                    }
+                                },
+                                options: crate::model::DiscordTimerMode::ALL
+                                    .into_iter()
+                                    .map(|mode| DropdownOption::new(mode.key(), mode.label()))
+                                    .collect(),
+                            }
+                        }
+                        Switch {
+                            label: t("Кнопка «Слушать в Apple Music»"),
+                            checked: fmt.show_button,
+                            change: move |checked| ui.settings(|s| s.discord_format.show_button = checked),
+                        }
+                        if !is_default {
+                            div { class: "group-actions",
+                                button {
+                                    class: "button",
+                                    onclick: move |_| ui.settings(|s| s.discord_format = crate::model::DiscordFormatSettings::default()),
+                                    {t("Сбросить формат")}
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
     }
 }
 
@@ -1940,6 +2116,37 @@ mod tests {
             assert!((first.y - second.y).abs() < 1.0 && second.x > first.x, "two columns: {first:?} {second:?}");
             let select = sized(doc.rect(".settings-detail .native-select"), "the start page dropdown");
             assert!(select.x + select.width <= detail.x + detail.width + 0.5, "{select:?} in {detail:?}");
+        }
+
+        #[test]
+        fn ui_scaling_recomputes_layout_across_75_100_and_150_percent() {
+            let (mut doc, runtime) = render(1200, "");
+            let _guard = runtime.enter();
+            let ui = UI.get().unwrap();
+            let window = doc
+                .update(|| dioxus::dioxus_core::consume_context_from_scope::<crate::desktop::shell::Window>(dioxus::dioxus_core::ScopeId::APP))
+                .expect("window");
+
+            let at_100 = window.viewport();
+            assert!((at_100[0] - 1200.0).abs() < 1.0);
+
+            doc.update(|| {
+                ui.settings(|s| s.ui_scale = 1.5);
+                window.set_zoom(1.5);
+            });
+            let at_150 = window.viewport();
+            assert!((at_150[0] - 800.0).abs() < 1.0, "expected 800 CSS px at 150%, got {at_150:?}");
+
+            doc.update(|| {
+                ui.settings(|s| s.ui_scale = 0.75);
+                window.set_zoom(0.75);
+            });
+            let at_75 = window.viewport();
+            assert!((at_75[0] - 1600.0).abs() < 1.0, "expected 1600 CSS px at 75%, got {at_75:?}");
+
+            // Clicking a settings tab at 75% still hits the element accurately.
+            click(&mut doc, ".settings-tab[data-section=\"appearance\"]");
+            assert_eq!(doc.text(".settings-heading h2").as_deref(), Some("Внешний вид"));
         }
     }
 }
