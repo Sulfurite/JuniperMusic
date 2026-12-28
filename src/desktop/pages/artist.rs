@@ -155,6 +155,9 @@ pub(super) fn ArtistHero(item: Collection, tracks: Vec<Track>) -> Element {
         (CollectionAction::Append, t("Добавить в очередь").to_owned()),
     ];
     let links = catalog || menu_link.is_some();
+    let block_id = if item.kind == "artists" { item.id.clone() } else { item.artist_id.clone().unwrap_or_default() };
+    let block_name = item.name.clone();
+    let blocked = player.settings.blocked_artists.iter().any(|a| a.matches(&block_id, &block_name));
     rsx! {
         header { class: "artist-hero", "data-portrait": if square { "square" } else { "wide" },
             Cover { art: item.portrait_art.clone().or_else(|| item.art.clone()), motion, pixels: 1600, class: art_class, eager: true }
@@ -181,6 +184,9 @@ pub(super) fn ArtistHero(item: Collection, tracks: Vec<Track>) -> Element {
                         "{favorite.label}"
                     }
                     if info { button { onclick: move |_| ui.update(|p| p.artist_info = true), {t("Об артисте")} } }
+                    button { onclick: move |_| ui.update(|p| p.toggle_block(&block_id, &block_name)),
+                        if blocked { {t("Разблокировать артиста")} } else { {t("Заблокировать артиста")} }
+                    }
                     if links { hr {} }
                     if catalog {
                         button { onclick: move |_| super::super::search::open(ui, &search), {t("Найти в Apple Music")} }
@@ -274,8 +280,8 @@ pub(super) fn upcoming_release(release: &crate::yandex::Upcoming) -> Element {
     }
 }
 
-pub(super) fn copy_music_link(ui: Ui, url: String) {
-    spawn(async move {
+pub(in crate::desktop) fn copy_music_link(ui: Ui, url: String) {
+    dioxus::core::spawn_forever(async move {
         let copied = tokio::task::spawn_blocking(move || {
             crate::desktop::clipboard().and_then(|mut clipboard| clipboard.set_text(url))
         })
@@ -305,6 +311,7 @@ pub(super) fn ArtistHighlights(
         .get(&Provider::Yandex)
         .and_then(|info| info.upcoming.as_ref());
     let tracks_empty = tracks.is_empty();
+    let order = LibraryOrder::from_tracks(tracks);
     let release_date = latest_release
         .as_ref()
         .and_then(|item| localized_release_date(&item.release_date));
@@ -357,8 +364,8 @@ pub(super) fn ArtistHighlights(
                     p { class: "artist-missing", {t("Нет данных о популярных песнях.")} }
                 } else {
                     div { id: ARTIST_TOP_GRID, class: "artist-top-grid", role: "list", "aria-label": "{top_label}",
-                        for (index, track) in tracks.into_iter().take(ARTIST_TOP_SONGS).enumerate() {
-                            ArtistTopTrack { key: "{index}-{track.id}", track }
+                        for (index, track) in order.iter().take(ARTIST_TOP_SONGS).enumerate() {
+                            ArtistTopTrack { key: "{index}-{track.id}", track: track.clone(), order: order.clone(), index }
                         }
                     }
                 }
@@ -376,7 +383,7 @@ pub(super) const ARTIST_TOP_SONGS: usize = 2 * ARTIST_TOP_ROWS;
 pub(super) const ARTIST_TOP_GRID: &str = "artist-top-songs";
 
 #[component]
-pub(super) fn ArtistTopTrack(track: Track) -> Element {
+pub(super) fn ArtistTopTrack(track: Track, order: LibraryOrder, index: usize) -> Element {
     let ui = use_context::<Ui>();
     let menu = super::super::controls::use_menu_scope();
     let _ = ui.playback.read();
@@ -403,7 +410,7 @@ pub(super) fn ArtistTopTrack(track: Track) -> Element {
     } else {
         subtitle
     };
-    let play = track.clone();
+    let play = order.clone();
     rsx! {
         div { class: "artist-track", role: "listitem", onmousedown: menu.on_context_down(ui), oncontextmenu: menu.on_context(ui), "data-active": active.to_string(),
             button { class: "artist-track-play", disabled: !enabled, "aria-label": "{label} — {track.title}",
@@ -411,7 +418,7 @@ pub(super) fn ArtistTopTrack(track: Track) -> Element {
                     if active && matches!(p.state.status, Playback::Playing | Playback::Paused | Playback::Buffering) {
                         p.toggle();
                     } else {
-                        p.play(play.clone());
+                        p.play_library_from(play.iter(), index);
                     }
                 }),
                 span { class: "artist-track-art",
@@ -427,7 +434,7 @@ pub(super) fn ArtistTopTrack(track: Track) -> Element {
                 }
             }
             ContextMenu { scope: menu, label: t("Действия с треком"), class: "artist-track-menu",
-                TrackMenu { track: track.clone() }
+                TrackMenu { track: track.clone(), library: Some((order, index)) }
             }
         }
     }

@@ -294,6 +294,21 @@ fn GeneralSettings() -> Element {
                 change: move |checked| ui.settings(|s| s.start_minimized_to_tray = checked),
             }
         }
+        if !player.settings.blocked_artists.is_empty() {
+            Group { title: t("Заблокированные артисты"),
+                for artist in player.settings.blocked_artists.iter().cloned() {
+                    {
+                        let name = artist.name.clone();
+                        rsx! {
+                            button { class: "button", title: t("Разблокировать артиста"),
+                                onclick: move |_| ui.update(|p| p.toggle_block(&artist.id, &artist.name)),
+                                {tf("Разблокировать — {}", &[&name])}
+                            }
+                        }
+                    }
+                }
+            }
+        }
         Group { title: t("Подтверждения"),
             Switch { label: t("Замена очереди"), hint: t("Спрашивать, если в очереди есть песни, добавленные вручную."),
                 checked: player.settings.confirm_queue, change: move |checked| ui.settings(|s| s.confirm_queue = checked) }

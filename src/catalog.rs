@@ -16,6 +16,7 @@ mod devices;
 mod favorites;
 mod library;
 mod lyrics;
+mod new_releases;
 mod pages;
 mod pins;
 mod playlists;
@@ -617,6 +618,11 @@ impl Resource {
             store: store.into(),
             title: attributes.name.clone(),
             artist: attributes.artist_name.clone(),
+            artist_ids: self.relationships.get("artists")
+                .or_else(|| catalog?.relationships.get("artists"))
+                .into_iter().flat_map(|group| &group.data)
+                .filter(|artist| artist.kind == "artists" && !artist.id.is_empty())
+                .map(|artist| artist.id.clone()).collect(),
             album: attributes.album_name.clone(),
             duration: attributes.duration_in_millis,
             year: attributes.release_date.get(..4).unwrap_or_default().into(),
@@ -777,6 +783,7 @@ pub const TOP_RESULT: &str = n_("Лучший результат");
 
 // Shelf titles the app names itself. Pages keep them in Russian (they are
 // compared and cached) and translate them when they are shown.
+pub const NEW_RELEASES: &str = n_("Новые релизы ваших артистов");
 pub const RECENTLY_PLAYED: &str = n_("Недавно слушали");
 pub const EDITORIAL: &str = n_("Выбор редакции Apple Music");
 pub const LATEST_RELEASE: &str = n_("Последний релиз");
@@ -796,6 +803,8 @@ pub struct Catalog {
     language: Option<String>,
     languages: Vec<String>,
     pages: Mutex<HashMap<ViewQuery, (Instant, Arc<Page>)>>,
+    releases: tokio::sync::Mutex<new_releases::Releases>,
+    search_index: Arc<Mutex<search::LibraryIndex>>,
     playlist_load: tokio::sync::Mutex<()>,
     // Keep an append or another edit from racing a read/modify/write of a playlist.
     playlist_write: tokio::sync::Mutex<()>,

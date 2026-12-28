@@ -106,6 +106,24 @@ impl std::ops::Deref for TrackSource {
     }
 }
 
+#[test]
+fn filtering_keeps_sorted_play_positions_and_original_playlist_indices() {
+    let source = TrackSource::from(vec![
+        Track { title: "Звезда".into(), artist: "Гость".into(), album: "Ночь".into(), ..Default::default() },
+        Track { title: "Ночь".into(), ..Default::default() },
+        Track { title: "Звезда".into(), artist: "Гость".into(), album: "Ночь".into(), ..Default::default() },
+    ]);
+    let mut filter = ListFilter::default();
+    let order = [2, 1, 0];
+    assert_eq!(filter.positions(&source, &order, " гОСтЬ  НОЧЬ зве"), Some(vec![0, 2]));
+    assert_eq!(filter.positions(&source, &order, "missing"), Some(vec![]));
+    assert_eq!(filter.positions(&source, &order, "  "), None);
+    assert_eq!(filter.positions(&source, &order, "звезда"), Some(vec![0, 2]));
+    assert_eq!(filter.positions(&source, &order, "звезда xx"), Some(vec![]));
+    assert_eq!(filter.positions(&source, &order, "ночь"), Some(vec![0, 1, 2]));
+    assert_eq!(filter.positions(&TrackSource::from(vec![Track::default()]), &[0], "ночь"), Some(vec![]));
+}
+
 #[derive(Clone, PartialEq)]
 pub(in crate::desktop) struct LibraryOrder {
     tracks: TrackSource,
@@ -113,6 +131,10 @@ pub(in crate::desktop) struct LibraryOrder {
 }
 
 impl LibraryOrder {
+    pub(super) fn from_tracks(tracks: Vec<Track>) -> Self {
+        Self { indices: Arc::new((0..tracks.len()).collect()), tracks: tracks.into() }
+    }
+
     pub(in crate::desktop) fn len(&self) -> usize {
         self.indices.len()
     }
@@ -122,11 +144,148 @@ impl LibraryOrder {
     }
 }
 
+struct ListOrderCache {
+    source: TrackSource,
+    sort: Option<(usize, bool)>,
+    play_revision: u64,
+    order: Arc<Vec<usize>>,
+    has_dates: bool,
+}
+
+#[derive(Default)]
+struct ListFilter {
+    source: Option<TrackSource>,
+    labels: Arc<Vec<std::sync::OnceLock<String>>>,
+    last_query: String,
+    matches: Vec<bool>,
+}
+
+impl ListFilter {
+    fn label(t: &Track) -> String {
+        format!("{} {} {}", t.title, t.artist, t.album).to_lowercase()
+    }
+
+    fn prepare(&mut self, source: &TrackSource) {
+        if self.source.as_ref() == Some(source) { return; }
+        self.source = Some(source.clone());
+        self.last_query.clear();
+        self.matches = vec![true; source.len()];
+        self.labels = Arc::new((0..source.len()).map(|_| std::sync::OnceLock::new()).collect());
+        // Warm large tables outside the render thread. A detached page stops
+        // the worker at the next chunk. At most one background scan at a time.
+        static SLOT: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(1);
+        if source.len() >= 4096 && let Ok(runtime) = tokio::runtime::Handle::try_current()
+            && let Ok(permit) = SLOT.try_acquire()
+        {
+            let weak = Arc::downgrade(&self.labels);
+            let page = source.clone();
+            runtime.spawn_blocking(move || {
+                let _permit = permit;
+                for (chunk, tracks) in page.chunks(256).enumerate() {
+                    let Some(labels) = weak.upgrade() else { break; };
+                    for (label, track) in labels[chunk * 256..].iter().zip(tracks) {
+                        label.get_or_init(|| Self::label(track));
+                    }
+                }
+            });
+        }
+    }
+
+    fn positions(&mut self, source: &TrackSource, order: &[usize], text: &str) -> Option<Vec<usize>> {
+        self.prepare(source);
+        let text = text.trim().to_lowercase();
+        if text.is_empty() { return None; }
+        if self.last_query != text {
+            // Appending characters can only shrink the set. Backspace and paste
+            // also have to reconsider the previously excluded rows.
+            let narrowing = text.starts_with(&self.last_query);
+            let words: Vec<_> = text.split_whitespace().map(|word| {
+                (word, word.chars().any(|c| c.to_uppercase().ne([c])))
+            }).collect();
+            for ((hit, label), track) in self.matches.iter_mut().zip(self.labels.iter()).zip(source.iter()) {
+                if narrowing && !*hit { continue; }
+                *hit = words.iter().all(|&(word, cased)| {
+                    if let Some(label) = label.get() { return label.contains(word); }
+                    if track.title.contains(word) || track.artist.contains(word) || track.album.contains(word) {
+                        return true;
+                    }
+                    if !cased { return false; }
+                    label.get_or_init(|| Self::label(track)).contains(word)
+                });
+            }
+            self.last_query = text;
+        }
+        Some(order.iter().enumerate().filter_map(|(pos, &i)| self.matches[i].then_some(pos)).collect())
+    }
+}
+
+#[derive(Clone, Copy, PartialEq)]
+struct ListSearch {
+    query: Signal<String>,
+    limit: Signal<usize>,
+}
+
+impl ListSearch {
+    fn new() -> Self {
+        Self { query: Signal::new(String::new()), limit: Signal::new(90) }
+    }
+}
+
+// Keep the header and table in the same keyed route. Leaving Songs drops the
+// query and paging state without subscribing the whole page to each keystroke.
+#[component]
+pub(super) fn SongSearchScope(children: Element) -> Element {
+    use_context_provider(ListSearch::new);
+    children
+}
+
+#[component]
+pub(super) fn SongSearch() -> Element {
+    let search = use_context::<ListSearch>();
+    rsx! { TrackFilter { search } }
+}
+
+#[component]
+fn TrackFilter(search: ListSearch, counts: Option<(usize, usize)>) -> Element {
+    let selection = try_consume_context::<TrackSelection>();
+    let ListSearch { mut query, mut limit } = search;
+    let value = query();
+    let mut change = move |text: String| {
+        if let Some(sel) = selection { sel.clear(); }
+        limit.set(90);
+        query.set(text);
+    };
+    rsx! {
+        div { class: "track-filter-row",
+            label { class: "search-field track-filter",
+                Glyph { name: "search" }
+                Placeholder { shown: value.is_empty(), text: t("Поиск в списке") }
+                input { r#type: "search", value: value.clone(), "aria-label": t("Поиск в списке"),
+                    onkeydown: move |event| {
+                        event.stop_propagation();
+                        if event.key() == Key::Escape { change(String::new()); }
+                    },
+                    oninput: move |event| change(event.value()),
+                }
+            }
+            if !value.is_empty() {
+                if let Some((shown, total)) = counts {
+                    span { class: "subtle", "{shown} / {total}" }
+                }
+                IconButton { icon: "close", label: t("Очистить поиск"), action: move |_| change(String::new()) }
+            }
+        }
+    }
+}
+
 #[component]
 pub(super) fn Tracks(
     #[props(into)] tracks: TrackSource,
     #[props(default)] queue: bool,
     #[props(default)] table: bool,
+    #[props(default)] single: bool,
+    positions: Option<Vec<usize>>,
+    #[props(default)] paged: bool,
     #[props(default)] playlist: bool,
     #[props(default)] album_artist: Option<String>,
 ) -> Element {
@@ -143,12 +302,13 @@ pub(super) fn Tracks(
         }
     });
 
-    let mut limit = use_signal(|| 90);
+    let header = try_consume_context::<ListSearch>().filter(|_| table);
+    let list_search = use_hook(move || header.unwrap_or_else(ListSearch::new));
+    let ListSearch { query, mut limit } = list_search;
     let mut sort = use_signal(|| None::<(usize, bool)>);
     let sorting = sort();
-    if matches!(sorting, Some((6, _))) {
-        let _ = ui.queue.read();
-    }
+    let play_revision = if matches!(sorting, Some((6, _))) { *ui.queue.read() } else { 0 };
+    let cached = use_hook(|| std::rc::Rc::new(std::cell::RefCell::new(None::<ListOrderCache>)));
     let player = ui.player.peek();
     let plays = |track: &Track| {
         track
@@ -164,37 +324,63 @@ pub(super) fn Tracks(
         t("Жанр"),
         t("Прослушивания"),
     ];
-    let dates_available = tracks.iter().any(|track| track.date_added.is_some());
     let total = tracks.len();
-    let count = limit().min(total);
-    let mut order = (0..total).collect::<Vec<_>>();
-    if table && let Some((column, reversed)) = sorting {
-        order.sort_by(|&a, &b| {
-            let (left, right) = (&tracks[a], &tracks[b]);
-            let order = match column {
-                1 => left.duration.cmp(&right.duration),
-                2 => left.artist.cmp(&right.artist),
-                3 => left.album.cmp(&right.album),
-                4 => return compare_added(left.date_added, right.date_added, reversed),
-                5 => left.genre.cmp(&right.genre),
-                6 => {
-                    return compare_added(
-                        plays(left).map(i64::from),
-                        plays(right).map(i64::from),
-                        reversed,
-                    );
-                }
-                _ => left.title.cmp(&right.title),
-            };
-            if reversed { order.reverse() } else { order }
-        });
-    }
-    let order_indices = Arc::new(order);
-    let library_order = (table || playlist).then(|| LibraryOrder {
+    let search = use_hook(|| std::rc::Rc::new(std::cell::RefCell::new(ListFilter::default())));
+    let searchable = header.is_some() || ((playlist || table) && total > 8);
+    let (order_indices, dates_available) = {
+        let mut slot = cached.borrow_mut();
+        if let Some(previous) = slot.as_ref()
+            && previous.source == tracks && previous.sort == sorting && previous.play_revision == play_revision
+        {
+            (previous.order.clone(), previous.has_dates)
+        } else {
+            let mut order = (0..total).collect::<Vec<_>>();
+            if table && let Some((column, reversed)) = sorting {
+                order.sort_by(|&a, &b| {
+                    let (left, right) = (&tracks[a], &tracks[b]);
+                    let order = match column {
+                        1 => left.duration.cmp(&right.duration),
+                        2 => left.artist.cmp(&right.artist),
+                        3 => left.album.cmp(&right.album),
+                        4 => return compare_added(left.date_added, right.date_added, reversed),
+                        5 => left.genre.cmp(&right.genre),
+                        6 => {
+                            return compare_added(
+                                plays(left).map(i64::from),
+                                plays(right).map(i64::from),
+                                reversed,
+                            );
+                        }
+                        _ => left.title.cmp(&right.title),
+                    };
+                    if reversed { order.reverse() } else { order }
+                });
+            }
+            let order_indices = Arc::new(order);
+            let has_dates = table && tracks.iter().any(|track| track.date_added.is_some());
+            *slot = Some(ListOrderCache {
+                source: tracks.clone(), sort: sorting, play_revision, order: order_indices.clone(), has_dates,
+            });
+            (order_indices, has_dates)
+        }
+    };
+    let library_order = (!queue && !single).then(|| LibraryOrder {
         tracks: tracks.clone(),
         indices: order_indices.clone(),
     });
-    let order = order_indices.iter().map(|&i| (i, &tracks[i]));
+    let query = query();
+    let shown = if searchable {
+        search.borrow_mut().positions(&tracks, &order_indices, &query)
+    } else {
+        *search.borrow_mut() = ListFilter::default();
+        None
+    };
+    let filtering = shown.is_some();
+    let visible = shown.as_ref().map_or_else(|| order_indices.clone(), |positions| {
+        Arc::new(positions.iter().map(|&i| order_indices[i]).collect())
+    });
+    let count = if paged { visible.len() } else { limit().min(visible.len()) };
+    let order = visible.iter().map(|&i| (i, &tracks[i]));
 
     let selected_set: BTreeSet<usize> = if selectable {
         selection
@@ -253,6 +439,14 @@ pub(super) fn Tracks(
     let playlist_tracks = catalog_selected;
 
     rsx! {
+        if searchable {
+            if header.is_none() {
+                TrackFilter { search: list_search, counts: (visible.len(), total) }
+            } else if filtering {
+                span { class: "subtle", "{visible.len()} / {total}" }
+            }
+            if visible.is_empty() { p { class: "subtle", {t("Ничего не найдено.")} } }
+        }
         if selectable && selected_count > 0 {
             div { class: "selection-bar", role: "toolbar", "aria-label": t("Действия с выбранными треками"),
                 span { class: "selection-count", {tf("Выбрано: {}", &[&selected_count])} }
@@ -329,6 +523,7 @@ pub(super) fn Tracks(
                             "aria-pressed": sorting.is_some_and(|(index, _)| index == column).to_string(),
                             onclick: move |_| {
                                 let reversed = sorting.is_some_and(|(index, reversed)| index == column && !reversed);
+                                if let Some(sel) = selection { sel.clear(); }
                                 sort.set(Some((column, reversed)));
                             },
                             "{label}"
@@ -340,7 +535,9 @@ pub(super) fn Tracks(
                 }
             }
             for (position, (index, track)) in order.take(count).enumerate() {
-                TrackRow { key: "{index}-{track.id}", index, position, track: track.clone(), queue, table, album,
+                TrackRow { key: "{index}-{track.id}", index: positions.as_ref().map_or(index, |v| v[index]),
+                    position, play_position: shown.as_ref().map_or(position, |v| v[position]),
+                    track: track.clone(), queue, table, album, playlist, filtering,
                     show_credit: album_artist.as_ref().is_some_and(|artist| {
                         !track.artist.trim().is_empty() && track.artist.trim() != artist.trim()
                     }),
@@ -348,11 +545,11 @@ pub(super) fn Tracks(
                     selectable,
                     selected: selected_set.contains(&index),
                     list_id,
-                    order_indices: order_indices.clone(),
+                    order_indices: visible.clone(),
                 }
             }
         }
-        if count < total {
+        if count < visible.len() {
             button { class: "button more-tracks", onclick: move |_| *limit.write() += 90, {t("Показать ещё")} }
         }
     }
@@ -378,6 +575,9 @@ pub(super) fn date_added(timestamp: i64) -> Option<String> {
 pub(super) fn TrackRow(
     index: usize,
     position: usize,
+    play_position: usize,
+    filtering: bool,
+    playlist: bool,
     track: Track,
     queue: bool,
     table: bool,
@@ -414,7 +614,6 @@ pub(super) fn TrackRow(
     let open_album = track.clone();
     let enabled = track.playable() && player.playable();
     let artist_enabled = !track.artist.trim().is_empty() && player.has_catalog();
-    let playlist = !table && library_order.is_some();
     let favorite = (album || table || playlist) && player.remote_favorite(&track);
     let downloaded = player.is_downloaded(&track.id);
     let downloading = player.is_downloading(&track.id);
@@ -431,7 +630,7 @@ pub(super) fn TrackRow(
     let menu_order = library_order.clone();
     let editable = playlist && player.view == View::Collection
         && player.page.as_ref().and_then(|p| p.as_ref().ok()).and_then(|page| page.collection.as_ref()).is_some_and(|item| item.can_edit);
-    let draggable = editable && !player.playlists.busy();
+    let draggable = editable && !filtering && !player.playlists.busy();
     let marker = use_memo(move || playlist.then(|| drag::marker(index)).flatten());
     let mut context = menu.on_context_down(ui);
     let row_order = order_indices.clone();
@@ -487,7 +686,7 @@ pub(super) fn TrackRow(
                 }
                 ui.transport(|p| {
                     if queue { p.track_action(&play, TrackAction::Jump(index)); }
-                    else if let Some(order) = &library_order { p.play_library_from(order.iter(), position); }
+                    else if let Some(order) = &library_order { p.play_library_from(order.iter(), play_position); }
                     else { p.track_action(&play, TrackAction::Play); }
                 });
             },
@@ -534,7 +733,7 @@ pub(super) fn TrackRow(
             ContextMenu { scope: menu, label: t("Действия с треком"), class: "track-menu",
                 TrackMenu { track: track.clone(), queue_index: queue.then_some(index),
                     playlist_index: editable.then_some(index),
-                    library: menu_order.map(|order| (order, position)),
+                    library: menu_order.map(|order| (order, play_position)),
                 }
             }
         }

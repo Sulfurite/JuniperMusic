@@ -783,6 +783,21 @@ impl Headless {
         }
     }
 
+    // The CPU rasterizer skips backdrop filters. Check the style sent to the GPU.
+    pub(in crate::desktop) fn backdrop_filters(&self, selector: &str) -> Option<usize> {
+        let id = self.doc.query_selector(selector).ok().flatten()?;
+        let style = self.doc.get_node(id)?.primary_styles()?;
+        Some(style.get_effects().backdrop_filter.0.len())
+    }
+
+    /// Number of computed background layers, before the painter samples them.
+    pub(in crate::desktop) fn background_layers(&self, selector: &str) -> Vec<usize> {
+        self.doc.query_selector_all(selector).unwrap_or_default().into_iter()
+            .filter_map(|id| self.doc.get_node(id)?.primary_styles()
+                .map(|style| style.get_background().background_image.0.len()))
+            .collect()
+    }
+
     /// The computed `color` of the first element `selector` matches, as sRGB bytes.
     pub(in crate::desktop) fn color(&self, selector: &str) -> Option<[u8; 4]> {
         let id = self.doc.query_selector(selector).ok().flatten()?;

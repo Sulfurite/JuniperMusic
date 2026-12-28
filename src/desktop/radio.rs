@@ -124,7 +124,10 @@ impl Player {
             return;
         }
         flow.pending = false;
-        let tracks = match result {
+        let tracks = match result.map(|mut tracks| {
+            tracks.retain(|t| !t.blocked(&self.settings.blocked_artists));
+            tracks
+        }) {
             Ok(tracks) if !tracks.is_empty() => tracks,
             Ok(_) => {
                 self.station_flow = None;
@@ -148,7 +151,8 @@ impl Player {
         flow.started = true;
         if starting {
             self.notice = None;
-            self.settings.queue.upcoming = tracks;
+            self.settings.queue.begin_list(Vec::new(), tracks, true);
+            self.settings.queue.end_list();
             self.next(false);
         } else {
             let idle = matches!(self.state.status, Playback::Idle | Playback::Ended)
@@ -490,6 +494,23 @@ mod tests {
         (from..from + count)
             .map(|n| Track { id: n.to_string(), store: "us".into(), title: format!("Song {n}"), duration: 200_000, ..Track::default() })
             .collect()
+    }
+
+    #[test]
+    fn station_preserves_manual_entries_and_filters_artist_ids() {
+        let mut player = ready(false);
+        let personal = station("ra.u-6f0b1c2d", "Station", false);
+        player.toggle_block("77", "Blocked");
+        let mut batch = songs(1, 4);
+        batch[0].artist_ids.push("77".into());
+        batch[2].artist = "Blocked".into();
+        player.settings.queue.enqueue([batch[0].clone()], true);
+        player.play_station(personal.clone());
+        let request = player.station_flow.as_ref().unwrap().request;
+        player.receive(Event::StationTracks(request, personal.id.clone(), Ok(batch)));
+        assert_eq!(player.settings.queue.current.as_ref().unwrap().id, "2");
+        assert_eq!(player.settings.queue.upcoming.iter().map(|t| t.id.as_str()).collect::<Vec<_>>(), ["1", "4"]);
+        assert!(player.settings.queue.upcoming[0].queued_by_user);
     }
 
     /// A personal station plays its songs through the queue, asks for more before the queue

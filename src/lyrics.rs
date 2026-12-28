@@ -8,6 +8,7 @@ use serde::{Deserialize, Serialize};
 mod romanization;
 pub(crate) mod spicy;
 mod ttml;
+pub(crate) mod custom;
 
 pub struct Lyrics {
     pub content: LyricsContent,
@@ -68,6 +69,7 @@ pub struct StaticLine {
 
 #[derive(Clone, Copy, PartialEq, Eq, Default)]
 pub enum Provider {
+    File,
     AppleMusic,
     Lrclib,
     SpicyCommunity,
@@ -79,6 +81,7 @@ pub enum Provider {
 impl Provider {
     pub fn label(self) -> &'static str {
         match self {
+            Self::File => t("Свой файл TTML"),
             Self::AppleMusic => "Apple Music",
             Self::Lrclib => "LRCLIB",
             Self::SpicyCommunity => "Spicy Lyrics",
@@ -180,6 +183,10 @@ pub async fn fetch(
     catalog: Option<&Catalog>,
     mode: SpicyMode,
 ) -> Result<Lyrics, LyricsError> {
+    let entry = custom::Entry::song(track);
+    if let Ok(Some(lyrics)) = tokio::task::spawn_blocking(move || custom::kept(&entry)).await {
+        return Ok(lyrics);
+    }
     let apple = async {
         match catalog {
             Some(catalog) => apple_lyrics(track, catalog).await,

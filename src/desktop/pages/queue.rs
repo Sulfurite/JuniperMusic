@@ -8,47 +8,120 @@ pub(super) fn Queue(#[props(default)] panel: bool) -> Element {
     let _ = ui.structure.read();
     let _ = ui.queue.read();
     let player = ui.player.peek();
+    let queue = &player.settings.queue;
+    // Their own queue is no tab of its own: it has a block above what else is up next.
     let history = player.show_history;
-    let tracks = if history {
-        player.settings.queue.recent().cloned().collect()
-    } else {
-        player.settings.queue.upcoming.clone()
-    };
-    let remaining = tracks
-        .iter()
-        .fold(0_u64, |total, track| total.saturating_add(track.duration));
+    let own = queue.has_manual_tracks();
+    let rest = queue.upcoming.iter().any(|t| !t.queued_by_user);
     rsx! {
         div { class: "queue-header",
             if !panel { h1 { {t("Очередь")} } }
             div { class: "tabs queue-tabs", "aria-label": t("Прослушивание"),
                 for (value, label) in [(false, t("Далее")), (true, t("История"))] {
-                    button { "aria-pressed": (history == value).to_string(), onclick: move |_| ui.update(|p| p.show_history = value), "{label}" }
+                    button { key: "{label}", "aria-pressed": (player.show_history == value).to_string(), onclick: move |_| ui.update(|p| p.show_history = value), "{label}" }
                 }
             }
             if panel {
                 IconButton { icon: "close", label: t("Закрыть очередь"), action: move |_| ui.update(Player::toggle_queue_panel) }
             }
         }
+        if history {
+            QueueList { part: QueuePart::History }
+        } else {
+            if own {
+                div { class: "own-queue", QueueList { part: QueuePart::Own } }
+            }
+            if rest || !own {
+                QueueList { part: QueuePart::Rest }
+            }
+        }
+    }
+}
+
+#[derive(Clone, Copy, PartialEq)]
+enum QueuePart {
+    /// The listener's own queue.
+    Own,
+    Rest,
+    History,
+}
+
+/// One list of the queue under its heading.
+#[component]
+fn QueueList(part: QueuePart) -> Element {
+    let ui = use_context::<Ui>();
+    let _ = ui.structure.read();
+    let _ = ui.queue.read();
+    let player = ui.player.peek();
+    let queue = &player.settings.queue;
+    let history = part == QueuePart::History;
+    let own = part == QueuePart::Own;
+    let mut limit = use_signal(|| 90_usize);
+    let mut tracks = Vec::new();
+    let mut positions = Vec::new();
+    let mut count = 0;
+    let mut remaining = 0_u64;
+    let visible = limit();
+    // Count the whole block, but only copy metadata for the rows we render.
+    if history {
+        tracks.extend(queue.recent().take(visible).cloned());
+        count = queue.played_history().len();
+    } else {
+        for (index, track) in queue
+            .upcoming
+            .iter()
+            .enumerate()
+            .filter(|(_, t)| t.queued_by_user == own)
+        {
+            if count < visible {
+                positions.push(index);
+                tracks.push(track.clone());
+            }
+            count += 1;
+            remaining = remaining.saturating_add(track.duration);
+        }
+    }
+    let heading = match part {
+        QueuePart::Own => t("Моя очередь"),
+        QueuePart::Rest => t("На очереди"),
+        QueuePart::History => t("История"),
+    };
+    let empty = tracks.is_empty();
+    rsx! {
         div { class: "queue-heading",
-            h2 { if history { {t("История")} } else { {t("На очереди")} } }
+            h2 { "{heading}" }
             if !history && remaining > 0 && player.settings.extensions.queue_time {
                 span { class: "queue-length", title: t("Суммарная длительность следующих треков"),
-                    "{tracks.len()} · {time_text(remaining)}"
+                    "{count} · {time_text(remaining)}"
                 }
             }
-            if !history && !tracks.is_empty() {
+            if !history && !empty {
                 IconButton { icon: "playlist-add", label: t("Добавить очередь в плейлист"), disabled: !player.has_catalog() || player.playlists.busy(),
-                    action: move |_| ui.update(|p| p.choose_playlist(p.settings.queue.upcoming.clone())) }
+                    action: move |_| ui.update(|p| {
+                        let listed = p.settings.queue.upcoming.iter().filter(|t| t.queued_by_user == own).cloned().collect();
+                        p.choose_playlist(listed);
+                    }) }
                 button { class: "queue-clear", onclick: move |_| ui.update(|p| {
-                    if p.confirm_queue_loss() { p.confirmation = Some(Confirmation::ClearQueue); }
-                    else { p.clear_queue(); }
+                    if p.settings.confirm_queue && own {
+                        p.confirmation = Some(Confirmation::ClearOwnQueue);
+                    } else if own {
+                        p.clear_own_queue();
+                    } else if p.settings.confirm_queue {
+                        p.confirmation = Some(Confirmation::ClearQueue);
+                    } else {
+                        p.clear_queue();
+                    }
                 }), {t("Очистить")} }
             }
         }
-        if tracks.is_empty() {
+        if empty {
             p { class: "empty", if history { {t("В истории пока нет треков.")} } else { {t("Добавьте треки, чтобы продолжить прослушивание.")} } }
         } else {
-            Tracks { key: "{history}", tracks, queue: !history }
+            Tracks { key: "{heading}", tracks, queue: !history, single: history,
+                positions: (!history).then_some(positions), paged: true }
+            if visible < count {
+                button { class: "button more-tracks", onclick: move |_| *limit.write() += 90, {t("Показать ещё")} }
+            }
         }
     }
 }

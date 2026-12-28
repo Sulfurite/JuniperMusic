@@ -138,8 +138,9 @@
     --glass-shadow: 0 1px 2px #1528391f, 0 18px 46px #15283938;
     --glass-filter: blur(22px) saturate(180%);
 }
-/* Artwork placeholders a step darker than the light page, as on the dark schemes. */
-#juniper:not([data-palette="default"]) :is(.music-card .cover, .track-row .cover, .album-art) { background: var(--cover-placeholder, var(--raised)); }
+/* Only generic placeholders inherit the theme. A background shorthand on
+   a generated playlist cover would erase both layers of its gradient. */
+#juniper:not([data-palette="default"]) :is(.music-card .cover, .track-row .cover, .album-art):not(.playlist-art, .playlist-empty, .playlist-favorites) { background: var(--cover-placeholder, var(--raised)); }
 /* nord-light's #5E81AC sidebar carries its #ECEFF4 text at AA a shade darker. */
 #juniper[data-palette="nord-dark"][data-theme="light"] { --rail: color-mix(in srgb, var(--spice-sidebar) 75%, var(--spice-text)); }
 @media (prefers-color-scheme: light) {
@@ -471,7 +472,7 @@
 #juniper:is([data-palette="sleek-cherry"], [data-palette="sleek-deep"]) .tabs button[aria-pressed="true"] { background: var(--spice-button-active); color: var(--spice-main); }
 /* Sleek sets its cards on main-secondary; Juniper's cards are bare artwork that lines up with
    the shelf titles and the one-row strips, so only the artwork takes the card colour. */
-#juniper:is([data-palette="sleek-cherry"], [data-palette="sleek-deep"]) .music-card .cover { background: var(--spice-main-secondary); }
+#juniper:is([data-palette="sleek-cherry"], [data-palette="sleek-deep"]) .music-card .cover:not(.playlist-art, .playlist-empty, .playlist-favorites) { background: var(--spice-main-secondary); }
 /* Track rows: subtext titles that turn to text on hover, the playing row in the button colour. */
 #juniper:is([data-palette="sleek-cherry"], [data-palette="sleek-deep"]) .track-row .track-title { color: var(--spice-subtext); }
 #juniper:is([data-palette="sleek-cherry"], [data-palette="sleek-deep"]) .track-row:is(:hover, :focus-within) {
@@ -511,11 +512,9 @@
 
 /* ---------- SharkBlue ---------- */
 #juniper[data-palette="sharkblue"] h1 { font-weight: 700; }
-/* Title bar: the top bar's #3a3d42, a brightened window-control corner and the song card in
-   the main colour. */
+/* Keep the title bar continuous behind the window controls, including over Cosmic Sky. */
 #juniper[data-palette="sharkblue"]:not(.mini) .titlebar { background: #3a3d42; }
 #juniper[data-palette="sharkblue"][data-glass="true"]:not(.mini) .titlebar { background: color-mix(in srgb, #3a3d42 72%, transparent); }
-#juniper[data-palette="sharkblue"]:not(.mini) .window-actions { backdrop-filter: brightness(2.12); }
 #juniper[data-palette="sharkblue"]:not(.mini) .now { background: var(--spice-main); --now-tab: var(--spice-main); }
 #juniper[data-palette="sharkblue"]:not(.mini) .player-controls .play-button:not([disabled]) { background: transparent; color: var(--spice-subtext); }
 #juniper[data-palette="sharkblue"]:not(.mini) .player-controls .play-button .glyph { width: 28px; height: 28px; }

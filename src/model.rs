@@ -12,6 +12,8 @@ pub struct Track {
     pub store: String,
     pub title: String,
     pub artist: String,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub artist_ids: Vec<String>,
     pub album: String,
     pub duration: u64,
     #[serde(default)]
@@ -39,7 +41,43 @@ pub struct Track {
     pub queued_by_user: bool,
 }
 
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct BlockedArtist {
+    pub id: String,
+    pub name: String,
+}
+
+impl BlockedArtist {
+    pub fn matches(&self, id: &str, name: &str) -> bool {
+        if !self.id.is_empty() && !id.is_empty() {
+            return self.id == id;
+        }
+        !self.name.trim().is_empty() && self.name.trim().to_lowercase() == name.trim().to_lowercase()
+    }
+}
+
 impl Track {
+    pub fn blocked(&self, artists: &[BlockedArtist]) -> bool {
+        if artists.is_empty() { return false; }
+        let mut credits = None;
+        artists.iter().any(|a| {
+            if !self.artist_ids.is_empty() && !a.id.is_empty() {
+                return self.artist_ids.contains(&a.id);
+            }
+            let name = a.name.trim().to_lowercase();
+            if name.is_empty() { return false; }
+            let credit = credits.get_or_insert_with(|| self.artist.trim().to_lowercase());
+            if *credit == name { return true; }
+            let separators = [" feat. ", " ft. ", " featuring ", " & ", ", ", " x "];
+            credit.match_indices(&name).any(|(pos, _)| {
+                let (before, tail) = credit.split_at(pos);
+                let after = &tail[name.len()..];
+                (before.is_empty() || separators.iter().any(|s| before.ends_with(s)))
+                    && (after.is_empty() || separators.iter().any(|s| after.starts_with(s)))
+            })
+        })
+    }
+
     pub fn playable(&self) -> bool {
         self.in_catalog() || self.uploaded()
     }
@@ -148,9 +186,20 @@ pub struct PlayEvent {
     pub duration_ms: u64,
 }
 
+// Only the portion before the cursor. The suffix lives in upcoming, including
+// edits made while playing. Previous is bounded independently of list length.
+#[derive(Clone, Default, Serialize, Deserialize)]
+struct ListCursor {
+    prefix: Vec<Track>,
+    member: bool,
+    previous_members: Vec<bool>,
+}
+
 #[derive(Clone, Default, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Queue {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    list: Option<ListCursor>,
     pub current: Option<Track>,
     pub upcoming: Vec<Track>,
     history: Vec<Track>,
@@ -161,6 +210,42 @@ pub struct Queue {
 }
 
 impl Queue {
+    pub fn begin_list(&mut self, prefix: Vec<Track>, mut tracks: Vec<Track>, keep: bool) {
+        if keep && !tracks.is_empty() && self.has_manual_tracks() {
+            let manual = self.upcoming.drain(..).filter(|t| t.queued_by_user);
+            tracks.splice(1..1, manual);
+        }
+        self.list = Some(ListCursor { prefix, ..Default::default() });
+        self.upcoming = tracks;
+    }
+
+    pub fn list_songs_mut(&mut self) -> impl Iterator<Item = &mut Track> {
+        self.list.iter_mut().flat_map(|list| &mut list.prefix).chain(&mut self.upcoming)
+    }
+
+    pub fn end_list(&mut self) {
+        self.list = None;
+    }
+
+    pub fn exclude_blocked(&mut self, blocked: &[BlockedArtist]) {
+        self.upcoming.retain(|t| t.queued_by_user || t.room_hint || !t.blocked(blocked));
+        if let Some(list) = &mut self.list {
+            list.prefix.retain(|t| !t.blocked(blocked));
+            if self.current.as_ref().is_some_and(|t| t.blocked(blocked)) {
+                list.member = false;
+            }
+        }
+    }
+
+    /// UI additions belong ahead of album tracks. Keep the low-level enqueue
+    /// operation available for queues with a prescribed absolute order.
+    pub fn enqueue_own(&mut self, tracks: Vec<Track>, first: bool) {
+        let count = tracks.len();
+        let ahead = if first { 0 } else { self.upcoming.iter().take_while(|t| t.queued_by_user).count() };
+        self.enqueue(tracks, true);
+        self.upcoming[..ahead + count].rotate_left(count);
+    }
+
     pub fn enqueue(&mut self, tracks: impl IntoIterator<Item = Track>, first: bool) {
         let index = if first { 0 } else { self.upcoming.len() };
         self.upcoming.splice(index..index, tracks.into_iter().map(|mut track| {
@@ -181,7 +266,12 @@ impl Queue {
         }
     }
 
-    pub fn start(&mut self, mut track: Track) -> Track {
+    pub fn start(&mut self, track: Track) -> Track {
+        self.end_list();
+        self.activate(track)
+    }
+
+    fn activate(&mut self, mut track: Track) -> Track {
         track.room_hint = false;
         track.queued_by_user = false;
         if let Some(last) = self.current.replace(track.clone())
@@ -197,8 +287,17 @@ impl Queue {
             return self.current.clone();
         }
         if self.upcoming.is_empty() && repeat == Repeat::All {
-            self.upcoming = std::mem::take(&mut self.history);
-            self.upcoming.extend(self.current.take());
+            if let Some(list) = &mut self.list {
+                self.upcoming = std::mem::take(&mut list.prefix);
+                if list.member {
+                    self.upcoming.extend(self.current.clone());
+                }
+                list.member = false;
+                list.previous_members.clear();
+            } else {
+                self.upcoming = std::mem::take(&mut self.history);
+                self.upcoming.extend(self.current.take());
+            }
             if shuffle {
                 self.shuffle();
             }
@@ -213,17 +312,31 @@ impl Queue {
         // A queue entry has its own place in Previous and Repeat All, even
         // when the user queued two consecutive copies of the same song.
         let track = self.upcoming.remove(index);
+        if let Some(list) = &mut self.list {
+            if let Some(last) = &self.current {
+                if list.member { list.prefix.push(last.clone()); }
+                list.previous_members.push(list.member);
+                if list.previous_members.len() > HISTORY_LIMIT { list.previous_members.remove(0); }
+            }
+            list.member = !track.queued_by_user && !track.room_hint;
+        }
         if let Some(last) = self.current.take() {
             self.remember(last);
         }
-        Some(self.start(track))
+        Some(self.activate(track))
     }
 
     pub fn previous(&mut self) -> Option<Track> {
         let Some(previous) = self.history.pop() else {
             return self.current.clone();
         };
-        if let Some(current) = self.current.replace(previous.clone()) {
+        if let Some(mut current) = self.current.replace(previous.clone()) {
+            if let Some(list) = &mut self.list {
+                current.queued_by_user = !list.member;
+                list.member = list.previous_members.pop().unwrap_or(false)
+                    && list.prefix.last().is_some_and(|t| t.same_song(&previous));
+                if list.member { list.prefix.pop(); }
+            }
             self.upcoming.insert(0, current);
         }
         Some(previous)
@@ -309,8 +422,12 @@ impl Queue {
     }
 
     pub fn shuffle(&mut self) {
+        let start = if self.has_manual_tracks() && (self.list.is_some() || self.upcoming.iter().any(|t| !t.queued_by_user)) {
+            self.upcoming.sort_by_key(|t| !t.queued_by_user);
+            self.upcoming.iter().take_while(|t| t.queued_by_user).count()
+        } else { 0 };
         crate::queue_smart::smart_shuffle(
-            &mut self.upcoming,
+            &mut self.upcoming[start..],
             self.current.as_ref(),
             &self.played,
             &mut rand::rng(),
@@ -418,6 +535,7 @@ impl Queue {
             .take(MAX_UPCOMING_IMPORT)
             .collect();
         let added = upcoming.len();
+        self.end_list();
         self.upcoming = upcoming;
         let older = |imported: Vec<Track>, own: &mut Vec<Track>, limit: usize| {
             let mut older: Vec<_> = imported.into_iter().rev()
@@ -1376,6 +1494,8 @@ pub struct Settings {
     pub mini_on_top: bool,
     pub start_page: StartPage,
     pub confirm_queue: bool,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub blocked_artists: Vec<BlockedArtist>,
     pub confirm_exit: bool,
     pub minimize_to_tray: bool,
     pub start_minimized_to_tray: bool,
@@ -1452,6 +1572,7 @@ impl Default for Settings {
             mini_on_top: false,
             start_page: StartPage::Home,
             confirm_queue: true,
+            blocked_artists: Vec::new(),
             confirm_exit: false,
             minimize_to_tray: false,
             start_minimized_to_tray: false,
@@ -1896,6 +2017,44 @@ mod tests {
             assert!(queue.history.iter().map(|t| t.id.as_str()).eq(list[..cursor].iter().copied()), "history step {i}");
             assert!(queue.upcoming.iter().map(|t| t.id.as_str()).eq(list[cursor+1..].iter().copied()), "next step {i}");
         }
+    }
+
+    #[test]
+    fn list_repeat_restores_the_original_prefix_beyond_history_limit() {
+        let mut queue = Queue::default();
+        queue.start(track("9999"));
+        let songs = (1..=800).map(|id| track(&id.to_string())).collect::<Vec<_>>();
+        queue.begin_list(songs[..720].to_vec(), songs[720..].to_vec(), true);
+        let next = |queue: &mut Queue| queue.next(true, Repeat::All, false).unwrap();
+        assert_eq!(next(&mut queue), track("721"));
+        queue.enqueue([track("1001")], true);
+        assert_eq!(next(&mut queue), track("1001"));
+        assert_eq!(next(&mut queue), track("722"));
+        assert_eq!(queue.previous().unwrap(), track("1001"));
+        assert_eq!(next(&mut queue), track("722"));
+        queue = serde_json::from_slice(&serde_json::to_vec(&queue).unwrap()).unwrap();
+        for expected in songs[722..].iter().chain(&songs).chain(&songs) {
+            assert_eq!(next(&mut queue), *expected);
+        }
+        queue.end_list();
+        assert!(queue.list.is_none());
+    }
+
+    #[test]
+    fn artist_blocks_prefer_ids_and_require_complete_credits() {
+        let blocked = [BlockedArtist { name: "Sia".into(), id: "77".into() }];
+        let mut song = track("1");
+        for credit in ["Sia", "Дуэт feat. SIA", "Sia & Гость", "Дуэт, sia"] {
+            song.artist = credit.into();
+            assert!(song.blocked(&blocked));
+        }
+        song.artist = "Siam".into();
+        assert!(!song.blocked(&blocked));
+        song.artist_ids.push("77".into());
+        assert!(song.blocked(&blocked));
+        song.artist = "Sia".into();
+        song.artist_ids[0] = "88".into();
+        assert!(!song.blocked(&blocked));
     }
 
     #[test]

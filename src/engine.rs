@@ -940,6 +940,12 @@ impl Actor {
                     }
                     let result = catalog.page(query.clone()).await;
                     events.send(Event::Page(id, result.clone()));
+                    if query == ViewQuery::ForYou
+                        && let Ok(base) = &result
+                        && let Some(updated) = catalog.home_with_releases(base).await
+                    {
+                        events.send(Event::Page(id, Ok(updated)));
+                    }
                     if let Ok(page) = result
                         && let Some(updated) = catalog.fill_library_artwork(query, &page).await
                     {

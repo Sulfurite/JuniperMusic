@@ -7,6 +7,36 @@ All notable changes to Juniper Music are listed here. The format follows
 
 ## [Unreleased]
 
+## [0.2.3] - 2026-12-28
+
+### Added
+- Listen to downloaded songs offline, upload local audio to your cloud library and edit song details.
+- Browse playlist folders, set custom artwork and drag songs into playlists.
+- Manage Apple ID devices and see your account in the sidebar.
+- Adjust interface scale from 75% to 150%, use Auto Crossfade and customize Discord status.
+- Scrobble with the optional ListenBrainz plugin. See personalized mixes and stations on Home.
+- Search by title, artist or album inside playlists and next to the Songs heading in the library.
+- See recent releases from your library artists on Home.
+- Block artists from automatic playback and manage the list in Settings.
+- Open a local TTML file for one play or save it for a song. Manage saved lyrics from the lyrics panel.
+- Copy public Apple Music links from song, album and playlist menus.
+
+### Changed
+- Songs added by hand have their own section above the rest of the queue.
+  Press `Q` in a song menu to add it. Keep or replace these songs when starting another list.
+- Catalog search promotes familiar songs using cached library and recent results.
+- Smart Wave can use a song's station to pick related tracks.
+- Sync play activity with Apple Music and use Suggest Less to tune recommendations.
+
+### Fixed
+- Reduce memory growth during extended playback and speed up sorting and filtering large libraries.
+- Fix playback races when switching tracks and improve recovery after interrupted saves.
+- Keep playlist cover gradients across themes and remove the bright patch behind the SharkBlue window controls.
+- Picking a song in a sorted or filtered list continues in the full list's order.
+  Repeat All returns to the start of the list even when playback began in the middle.
+
+The queue, search, discovery and lyrics changes adapt work from [the JuniperMusic fork](https://github.com/vpzbftrht8-glitch/JuniperMusic/commit/331e1a9d8bf668b67ab61b55c2ba4777bee16e59).
+
 ## [0.2.2] - 2026-12-27
 
 ### Added
@@ -143,7 +173,8 @@ Apple Music playback through Native Core, the library, search, artist pages, syn
 full-window lyrics stage, radio, themes, Liquid Glass, the plugin API with its catalogue,
 Listen Together, Discord Rich Presence, and the Russian and English interface.
 
-[Unreleased]: https://github.com/Sulfurite/JuniperMusic/compare/v0.2.2...HEAD
+[Unreleased]: https://github.com/Sulfurite/JuniperMusic/compare/v0.2.3...HEAD
+[0.2.3]: https://github.com/Sulfurite/JuniperMusic/compare/v0.2.2...v0.2.3
 [0.2.2]: https://github.com/Sulfurite/JuniperMusic/compare/v0.2.1...v0.2.2
 [0.2.1]: https://github.com/Sulfurite/JuniperMusic/compare/v0.2.0...v0.2.1
 [0.2.0]: https://github.com/Sulfurite/JuniperMusic/compare/7af6a00...v0.2.0

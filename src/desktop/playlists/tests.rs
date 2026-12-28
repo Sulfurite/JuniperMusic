@@ -431,6 +431,7 @@ fn direct_drag_saves_or_rolls_back_without_playing_and_removal_can_be_cancelled(
     assert!(doc.rect(".playlist-title").is_some());
     click(&mut doc, ".modal-actions button");
     click(&mut doc, ".collection-links .context-anchor button");
+    assert!(doc.rect(".pin-toggle-item").is_none());
     doc.screenshot("playlist-menu");
     click(&mut doc, ".playlist-edit");
     assert!(doc.rect(".playlist-title").is_some());
@@ -464,6 +465,7 @@ fn direct_drag_saves_or_rolls_back_without_playing_and_removal_can_be_cancelled(
     assert_eq!(doc.texts(".track-title"), ["Blue", "Night", "Blue"]);
     click(&mut doc, ".track-menu button");
     assert!(doc.rects(".context-menu .track-divider").len() >= 4);
+    assert!(!doc.texts(".context-menu button").iter().any(|label| matches!(label.as_str(), "Закрепить" | "Открепить")));
     let remove = doc.rect(".context-menu .playlist-remove").unwrap();
     assert!(remove.y > doc.rect(".context-menu .menu-row button").unwrap().y);
     assert!(remove.y + remove.height <= 750.0);
@@ -755,6 +757,141 @@ fn pin_limit_preserves_the_first_six_and_unpin_frees_a_slot() {
 }
 
 #[test]
+fn playlist_gradients_survive_all_palettes_and_cosmic_sky() {
+    use crate::model::Palette;
+    let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
+    let _guard = runtime.enter();
+    let mut p = player();
+    p.select_library_tab(LibraryTab::Playlists);
+    let collections = (0..6).map(|i| Collection {
+        id: format!("p.test{i}"),
+        name: format!("Mix {i}"),
+        track_count: Some(5),
+        ..item()
+    }).collect();
+    p.receive(Event::Page(p.request, Ok(Arc::new(Page {
+        collection: None, groups: vec![Group { collections, ..Default::default() }],
+    }))));
+    desktop::plugins::tests::set_fixture(p);
+    let mut doc = Headless::new(desktop::App, 1190, 750);
+    let ui = doc.update(|| consume_context_from_scope::<Ui>(ScopeId::APP)).unwrap();
+    let mut failed = Vec::new();
+    for sky in [true, false] {
+        for (palette, _, key) in Palette::CHOICES {
+            doc.update(|| ui.settings(|s| {
+                s.palette = palette;
+                s.extensions.cosmic_sky = sky;
+                s.extensions.cosmic_motion = false;
+            }));
+            doc.settle();
+            let covers = doc.rects(".music-card .playlist-art");
+            assert_eq!(covers.len(), 6);
+            // Two radial gradients and the solid base colour occupy three CSS layers.
+            assert_eq!(doc.background_layers(".music-card .playlist-art"), [3; 6], "{key}, sky={sky}");
+            // Debug rasterization of every full window takes minutes. Check the
+            // cascade for every combination and sample all pixels in release.
+            if cfg!(debug_assertions) && !(sky && palette == Palette::NordDark) {
+                continue;
+            }
+            let image = doc.pixels();
+            if sky && let Some(path) = std::env::var_os("JUNIPER_SNAPSHOTS").filter(|p| !p.is_empty()) {
+                let folder = std::path::PathBuf::from(path);
+                std::fs::create_dir_all(&folder).unwrap();
+                image.save(folder.join(format!("playlist-colors-{key}.png"))).unwrap();
+            }
+            for (index, rect) in covers.iter().enumerate() {
+                let pixel = |at: f64| image.get_pixel((rect.x + rect.width * at) as u32, (rect.y + rect.height * at) as u32).0;
+                let top = pixel(0.06);
+                let bottom = pixel(0.9);
+                if top[..3].iter().copied().max().unwrap() < 150 ||
+                    top[..3].iter().zip(&bottom).all(|(a,b)| a.abs_diff(*b) < 60) {
+                    failed.push((key, sky, index, top, bottom));
+                }
+            }
+        }
+    }
+    assert!(failed.is_empty(), "flat or dark playlists: {failed:?}");
+}
+
+#[test]
+fn songs_search_belongs_to_the_header_and_resets_on_navigation() {
+    use crate::model::Palette;
+    let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
+    let _guard = runtime.enter();
+    let mut p = player();
+    p.settings.collapsed = true;
+    p.settings.palette = Palette::SharkBlue;
+    p.settings.extensions.cosmic_sky = true;
+    p.settings.extensions.cosmic_motion = false;
+    p.settings.music_pins.push(crate::catalog::pin_from_track(&songs()[0]));
+    desktop::plugins::tests::set_fixture(p);
+    let mut doc = Headless::new(desktop::App, 1010, 680);
+    let ui = doc.update(|| consume_context_from_scope::<Ui>(ScopeId::APP)).unwrap();
+    let open_songs = |doc: &mut Headless| doc.update(|| ui.update(|p| {
+        p.select_library_tab(LibraryTab::Songs);
+        let tracks = (0..100).map(|i| Track {
+            id: (i + 1).to_string(),
+            title: format!("{} {:02}", ["Вечер", "Север", "Тишина", "Август"][i % 4], i + 1),
+            artist: ["Лето", "Juniper", "Линии"][i % 3].into(),
+            album: ["Город", "Волны"][i % 2].into(),
+            genre: "Pop".into(),
+            store: "us".into(),
+            duration: 181000 + i as u64 * 1000,
+            ..Default::default()
+        }).collect();
+        p.receive(Event::Page(p.request, Ok(Arc::new(Page {
+            collection: None, groups: vec![Group { tracks, ..Default::default() }],
+        }))));
+    }));
+    open_songs(&mut doc);
+    assert_eq!(doc.backdrop_filters(".window-actions"), Some(0));
+    assert!(doc.rect(".pins-strip").is_none());
+    assert_eq!(doc.rects(".track-filter input").len(), 1);
+    let title = doc.rect(".library-heading h1").unwrap();
+    let field = doc.rect(".library-heading .track-filter").unwrap();
+    let tabs = doc.rect(".library-heading .tabs").unwrap();
+    assert!(field.x > title.x + title.width && field.x + field.width < tabs.x);
+    assert!((title.y + title.height / 2. - field.y - field.height / 2.).abs() < 2.);
+    doc.screenshot("library-search-header");
+    click(&mut doc, ".track-menu button");
+    let actions = doc.texts(".context-menu button");
+    assert!(!actions.is_empty());
+    assert!(!actions.iter().any(|label| matches!(label.as_str(), "Закрепить" | "Открепить")));
+    click(&mut doc, ".menu-shade");
+    doc.resize(650, 540);
+    let narrow = doc.rect(".library-heading .track-filter").unwrap();
+    let controls = doc.rect(".library-heading-controls").unwrap();
+    assert!(narrow.y + narrow.height <= controls.y || narrow.x + narrow.width <= controls.x);
+    click(&mut doc, ".track-filter input");
+    doc.key(Key::Character("в".into()), Modifiers::empty());
+    assert_eq!(doc.rects(".song-table .track-name").len(), 75);
+    doc.key(Key::Escape, Modifiers::empty());
+    assert_eq!(doc.rects(".song-table .track-name").len(), 90);
+    doc.resize(1010, 680);
+    click(&mut doc, ".track-filter input");
+    doc.key(Key::Character("z".into()), Modifiers::empty());
+    assert!(doc.rect(".song-table .track-name").is_none());
+    doc.update(|| ui.update(|p| p.select_library_tab(LibraryTab::Albums)));
+    assert!(doc.rect(".track-filter").is_none());
+    open_songs(&mut doc);
+    assert_eq!(doc.rects(".song-table .track-name").len(), 90);
+    doc.update(|| ui.update(|p| {
+        p.open_collection(item());
+        let tracks = (0..4).flat_map(|_| songs()).collect();
+        p.receive(Event::Page(p.request, Ok(Arc::new(Page {
+            collection: Some(item()), groups: vec![Group { tracks, ..Default::default() }],
+        }))));
+    }));
+    assert!(doc.rect(".library-heading").is_none());
+    click(&mut doc, ".track-filter input");
+    doc.key(Key::Character("g".into()), Modifiers::empty());
+    assert_eq!(doc.texts(".track-title"), ["Night"; 4]);
+    click(&mut doc, ".track-filter-row .icon-button");
+    assert_eq!(doc.rects(".track-row").len(), 12);
+    doc.assert_tree_consistent();
+}
+
+#[test]
 fn music_pins_and_folders_stay_in_the_library() {
     let runtime = tokio::runtime::Builder::new_current_thread()
         .enable_all()
@@ -786,13 +923,27 @@ fn music_pins_and_folders_stay_in_the_library() {
     assert!(doc.rect(".sidebar-pins").is_none());
     assert!(doc.rect(".sidebar-playlists").is_none());
     assert!(!doc.texts(".sidebar").iter().any(|text| text.contains("Drop Target")));
+    let pins = ui.player.peek().settings.music_pins.clone();
+    assert_eq!(pins.len(), 1);
+    for tab in [LibraryTab::Playlists, LibraryTab::Artists, LibraryTab::Albums, LibraryTab::Songs] {
+        doc.update(|| ui.update(|p| p.select_library_tab(tab)));
+        assert!(doc.rect(".pins-strip").is_none());
+        assert_eq!(ui.player.peek().settings.music_pins, pins);
+    }
+    // Restoring the UI must reveal the same pins without pinning them again.
+    doc.update(|| ui.update(|p| p.show_music_pins = true));
     assert!(doc.rect(".pins-strip .pin-card").is_some());
+    assert_eq!(ui.player.peek().settings.music_pins, pins);
     assert_eq!(ui.player.peek().settings.music_pins.len(), 1);
     click(&mut doc, ".pin-menu button");
     assert_eq!(doc.texts(".context-menu button"), ["Открепить"]);
     click(&mut doc, ".pin-remove-item");
     assert!(doc.rect(".pins-strip").is_none());
 
+    doc.update(|| ui.update(|p| {
+        p.show_music_pins = false;
+        p.select_library_tab(LibraryTab::Playlists);
+    }));
     // Render playlist folders and verify collapse/expand toggle.
     let folder_desc = Collection {
         id: "p.folder-work".into(),

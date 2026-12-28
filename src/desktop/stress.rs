@@ -248,6 +248,8 @@ mod app_lists {
     #[ignore = "large library and queue timings"]
     fn qa_library_scale() {
         use std::time::Instant;
+        let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
+        let _entered = runtime.enter();
         let dir = tempfile::tempdir().unwrap();
         let file = dir.path().join("Музыка 🎧.json");
         for n in [0, 1, 100, 1_000, 10_000, 100_000] {
@@ -293,7 +295,64 @@ mod app_lists {
             assert!(titles.is_sorted());
             doc.assert_tree_consistent();
             eprintln!("n={n} nodes={} save={save:?} load={load:?} scan={search:?} open={open:?} sort={sort:?} scroll={scroll:?}", doc.node_count());
+            if n > 8 {
+                doc.scroll("#juniper-content", 0., -800.);
+                assert!(click(&mut doc, ".track-filter input"));
+                let mut updates = Vec::new();
+                for ch in ["0", "0", "0", "0", "1"] {
+                    let start = Instant::now();
+                    doc.key(Key::Character(ch.into()), Modifiers::empty());
+                    updates.push(start.elapsed().as_micros());
+                }
+                let matches = doc.texts(".song-table .track-title");
+                assert_eq!(matches.len(), (1 + (n - 1) / 512).min(90) as usize);
+                assert!(matches.iter().all(|title| title.contains("00001")));
+                doc.assert_tree_consistent();
+                eprintln!("filter tracks={n} update_us={updates:?}");
+                assert!(click(&mut doc, ".track-filter-row .icon-button"));
+                assert!(click(&mut doc, ".track-filter input"));
+                updates.clear();
+                for ch in ["и", "с", "п", "о", "л"] {
+                    let start = Instant::now();
+                    doc.key(Key::Character(ch.into()), Modifiers::empty());
+                    updates.push(start.elapsed().as_micros());
+                }
+                assert_eq!(doc.rects(".song-table .track-name").len(), n.min(90) as usize);
+                assert!(doc.rect(".track-filter-row .icon-button").is_some());
+                eprintln!("cyrillic tracks={n} update_us={updates:?}");
+            }
         }
+    }
+
+    #[test]
+    fn list_search_click_keeps_unfiltered_sorted_context() {
+        let mut doc = Headless::new(library, 1100, 740);
+        let ui = UI.get().unwrap();
+        doc.update(|| ui.update(|p| {
+            p.settings.shuffle = false;
+            let tracks = ["Z", "C", "A", "B", "D", "B", "F", "E", "G", "H"]
+                .iter().enumerate().map(|(i, title)| track(i as u32 + 1, title)).collect();
+            p.page = Some(Ok(Arc::new(Page {
+                groups: vec![Group { tracks, ..Default::default() }],
+                collection: None,
+            })));
+        }));
+        assert!(click(&mut doc, ".song-table .column-0"));
+        assert!(click(&mut doc, ".track-filter input"));
+        doc.key(Key::Character("b".into()), Modifiers::empty());
+        assert_eq!(doc.texts(".song-table .track-title"), ["B", "B"]);
+        let row = doc.rects(".song-table .track-name")[1];
+        doc.click(row.x + row.width / 2., row.y + row.height / 2.);
+        doc.update(|| {
+            let p = ui.player.peek();
+            let queue = &p.settings.queue;
+            assert_eq!(queue.current.as_ref().unwrap().id, "6");
+            assert_eq!(queue.upcoming.iter().map(|track| track.title.as_str()).collect::<Vec<_>>(),
+                ["C", "D", "E", "F", "G", "H", "Z"]);
+        });
+        assert!(click(&mut doc, ".track-filter-row .icon-button"));
+        assert_eq!(doc.rects(".song-table .track-name").len(), 10);
+        doc.assert_tree_consistent();
     }
 
     #[test]
@@ -393,6 +452,27 @@ mod app_lists {
                 div { class: "workspace", Content {} }
             }
         }
+    }
+
+    #[test]
+    fn large_queue_expands_each_block_and_maps_clicks_to_the_original_entry() {
+        let mut doc = Headless::new(queue, 1100, 740);
+        let ui = UI.get().unwrap();
+        doc.update(|| ui.update(|p| {
+            p.settings.queue.upcoming = (1..=1000).map(|id| track(id, &format!("Song {id}"))).collect();
+            p.settings.queue.enqueue_own(vec![track(3, "manual")], false);
+        }));
+        assert_eq!(doc.rects(".track-row").len(), 91);
+        let row = doc.rects(".track-name")[3];
+        doc.click(row.x + 10., row.y + row.height / 2.);
+        assert_eq!(ui.player.peek().settings.queue.current.as_ref().unwrap().title, "Song 3");
+        assert_eq!(ui.player.peek().settings.queue.upcoming[0].title, "manual");
+        assert_eq!(doc.rects(".more-tracks").len(), 1);
+        let button = doc.rect(".more-tracks").unwrap();
+        doc.scroll("#juniper-content", 0., button.y - 450.);
+        assert!(click(&mut doc, ".more-tracks"));
+        assert_eq!(doc.rects(".track-row").len(), 181);
+        doc.assert_tree_consistent();
     }
 
     #[test]
@@ -1575,7 +1655,7 @@ mod whole_app {
                 let items = doc.texts(".context-menu[aria-label=\"Действия с артистом\"] > button");
                 assert_eq!(items, [
                     "Перемешать «Dora»", "Воспроизвести следующим", "Добавить в очередь",
-                    "В избранное Apple Music", "Об артисте", "Найти в Apple Music",
+                    "В избранное Apple Music", "Об артисте", "Заблокировать артиста", "Найти в Apple Music",
                 ], "{width}");
                 assert_eq!(doc.texts(".context-menu[aria-label=\"Действия с артистом\"] > hr").len(), 2);
                 let separator = doc.rect(".context-menu[aria-label=\"Действия с артистом\"] > hr").unwrap();

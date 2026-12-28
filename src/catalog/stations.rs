@@ -23,15 +23,30 @@ impl Catalog {
     ) -> Result<Vec<Track>, ApiError> {
         use crate::model::WaveMode;
         use rand::seq::SliceRandom;
-        let library = async {
+        let library = || async {
             if let Some(page) = self.cached_page(&ViewQuery::LibrarySongs).await {
                 Ok(page)
             } else {
                 self.library_songs().await
             }
         };
+        let discovery = if mode == WaveMode::Discovery { Some(library().await?) } else { None };
+        let owned: std::collections::HashSet<_> = discovery.iter().flat_map(|p| &p.groups)
+            .flat_map(|g| &g.tracks).map(|t| t.id.as_str()).collect();
+        if matches!(mode, WaveMode::Flow | WaveMode::Discovery) {
+            match tokio::time::timeout(Duration::from_secs(5), self.similar_tracks(seed)).await {
+                Ok(Ok(mut similar)) => {
+                    filter_similar(&mut similar, seed, recent, &owned);
+                    if !similar.is_empty() {
+                        return Ok(similar);
+                    }
+                }
+                Ok(Err(err @ (ApiError::RateLimited | ApiError::Authorization | ApiError::NoSession))) => return Err(err),
+                _ => {}
+            }
+        }
         let mut tracks = if mode == WaveMode::Library {
-            library.await?.groups.iter().flat_map(|group| &group.tracks).cloned().collect::<Vec<_>>()
+            library().await?.groups.iter().flat_map(|group| &group.tracks).cloned().collect::<Vec<_>>()
         } else {
             let query = ["catalog", self.store.as_str(), "charts"];
             let charts = self.get::<Mapped<Vec<Chart>>>(&query, &[("types", "songs"), ("limit", "40")]);
@@ -61,11 +76,6 @@ impl Catalog {
                     candidates.push(Group::resources(chart.name, chart.data, &self.store));
                 }
             }
-            let library = if mode == WaveMode::Discovery {
-                Some(library.await?)
-            } else { None };
-            let owned: std::collections::HashSet<_> = library.iter().flat_map(|page| &page.groups)
-                .flat_map(|group| &group.tracks).map(|track| track.id.as_str()).collect();
             candidates.into_iter().flat_map(|group| group.tracks).filter(|track| !owned.contains(track.id.as_str())).collect()
         };
         let mut seen = std::collections::HashSet::new();
@@ -79,6 +89,21 @@ impl Catalog {
         }
         tracks.truncate(20);
         Ok(tracks)
+    }
+
+    /// Songs of the station Apple Music builds from `seed`.
+    async fn similar_tracks(&self, seed: &Track) -> Result<Vec<Track>, ApiError> {
+        if !seed.in_catalog() {
+            return Err(ApiError::Region);
+        }
+        let store = if valid_store(&seed.store) { seed.store.as_str() } else { self.store.as_str() };
+        let found: Envelope = self.get(&["catalog", store, "songs", &seed.id, "station"], &[]).await?;
+        let station = found.data.first().map(|item| item.id.clone())
+            .filter(|id| crate::radio::Station::valid_id(id))
+            .ok_or(ApiError::Invalid)?;
+        let url = endpoint(&["me", "stations", "next-tracks", &station])?;
+        let page: Envelope = decode(self.request(Method::POST, url, &[("limit", "10")]).await?).await?;
+        Ok(station_songs(page, store))
     }
 
     /// The next songs of a song-sequence station (a personal, artist or genre station), as the
@@ -126,4 +151,19 @@ pub(super) fn station_songs(page: Envelope, store: &str) -> Vec<Track> {
         .filter_map(|item| item.track(store))
         .filter(|track| track.in_catalog() && seen.insert(track.id.clone()))
         .collect()
+}
+
+fn filter_similar(tracks: &mut Vec<Track>, seed: &Track, recent: &[String], owned: &std::collections::HashSet<&str>) {
+    let mut seen = std::collections::HashSet::new();
+    tracks.retain(|t| t.in_catalog() && t.id != seed.id && !recent.contains(&t.id)
+        && !owned.contains(t.id.as_str()) && seen.insert(t.id.clone()));
+    tracks.truncate(20);
+}
+
+#[test]
+fn discovery_preserves_station_order_without_owned_or_recent_songs() {
+    let song = |id: &str| Track { id: id.into(), ..Default::default() };
+    let mut tracks = ["1", "5", "2", "3", "5", "4", "i.9"].map(song).to_vec();
+    filter_similar(&mut tracks, &song("1"), &["2".into()], &["3"].into_iter().collect());
+    assert_eq!(tracks, [song("5"), song("4")]);
 }

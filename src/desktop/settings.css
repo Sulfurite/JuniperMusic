@@ -179,6 +179,7 @@
     box-shadow: 0 24px 70px #00000080;
 }
 /* Glass over moving lyrics reads as lines through the options: this window stays solid. */
+.app[data-glass="true"] .modal.ttml-modal,
 .app[data-glass="true"] .modal.lyrics-options-modal {
     background-color: var(--bg); background-image: linear-gradient(var(--surface), var(--surface));
     backdrop-filter: none; border-color: var(--border);

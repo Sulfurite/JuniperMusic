@@ -463,6 +463,7 @@ mod layout {
     #[test]
     fn sharkblue_recolours_the_song_card_without_reshaping_it() {
         let doc = render(Palette::SharkBlue, 30.0);
+        assert_eq!(doc.backdrop_filters(".window-actions"), Some(0));
         let bar = doc.rect("#bar").unwrap();
         let now = doc.rect("#now").unwrap();
         let progress = doc.rect("#progress").unwrap();

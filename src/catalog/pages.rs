@@ -99,7 +99,11 @@ impl Catalog {
                 }
             }
         }
-        Ok(self.publish_page(query, Arc::new(Page { groups, collection })))
+        let mut page = Page { groups, collection };
+        if query == ViewQuery::ForYou {
+            self.cached_releases(&mut page);
+        }
+        Ok(self.publish_page(query, Arc::new(page)))
     }
 
     pub(super) async fn browse(&self, region: &str) -> Result<Vec<Group>, ApiError> {

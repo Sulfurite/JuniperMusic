@@ -321,6 +321,8 @@ impl Catalog {
             language: None,
             languages: Vec::new(),
             pages: Mutex::default(),
+            releases: Default::default(),
+            search_index: Default::default(),
             playlist_load: tokio::sync::Mutex::default(),
             playlist_write: tokio::sync::Mutex::default(),
             library_songs_load: tokio::sync::Mutex::default(),
@@ -780,13 +782,13 @@ mod first_credited_tests {
 }
 
 #[cfg(test)]
-mod resilience_tests {
+pub(super) mod resilience_tests {
     use super::*;
     use std::sync::atomic::{AtomicUsize, Ordering};
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
     use tokio::net::TcpListener;
 
-    fn mock_catalog(refresher: Option<TokenRefresher>) -> Arc<Catalog> {
+    pub(in crate::catalog) fn mock_catalog(refresher: Option<TokenRefresher>) -> Arc<Catalog> {
         let tokens = Tokens {
             developer_token: "old-dev".into(),
             media_user_token: "old-user".into(),
@@ -807,6 +809,8 @@ mod resilience_tests {
             language: None,
             languages: vec![],
             pages: Mutex::default(),
+            releases: Default::default(),
+            search_index: Default::default(),
             playlist_load: tokio::sync::Mutex::default(),
             playlist_write: tokio::sync::Mutex::default(),
             library_songs_load: tokio::sync::Mutex::default(),

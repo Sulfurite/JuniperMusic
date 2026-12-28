@@ -540,6 +540,7 @@ fn App() -> Element {
             if !mini { search::SearchWindow {} }
             PlaybackFeedback {}
             if player.artist_info { pages::ArtistInfo {} }
+            if player.ttml_manager.is_some() { pages::KeptLyrics {} }
             release_date::Dialog {}
             marketplace::Detail {}
             if player.login.visible { preferences::SignIn {} }
@@ -568,6 +569,7 @@ fn root_key(event: KeyboardEvent, ui: Ui) -> bool {
     }
     if event.key() == Key::Escape
         && (ui.menu.peek().is_some()
+            || ui.player.peek().ttml_manager.is_some()
             || ui.player.peek().lyrics_options
             || ui.player.peek().zoomed_cover.is_some())
     {
@@ -847,8 +849,12 @@ fn request_close(ui: Ui, window: &shell::Window) {
 fn Confirm() -> Element {
     let ui = use_context::<Ui>();
     let window = shell::use_window();
-    let item = ui.player.peek().confirmation.clone();
+    // A replacement may hold the full library. Only clone the small dialog
+    // metadata, leaving both halves of the song list in Player until a click.
+    let player = ui.player.peek();
+    let item = &player.confirmation;
     let (title, label) = match item {
+        Some(Confirmation::ClearOwnQueue) => (t("Очистить мою очередь?"), t("Очистить")),
         Some(Confirmation::ClearQueue) => (t("Очистить очередь?"), t("Очистить")),
         Some(Confirmation::ReplaceQueue { .. } | Confirmation::ReplaceLibraryQueue { .. }) => {
             (t("Заменить очередь?"), t("Заменить"))
@@ -858,11 +864,11 @@ fn Confirm() -> Element {
         Some(Confirmation::DeauthorizeDevice(_)) => (t("Деавторизовать устройство?"), t("Деавторизовать")),
         None => return rsx! {},
     };
-    let removal = match &item {
+    let removal = match item {
         Some(Confirmation::RemovePlaylist(item)) => Some(item.clone()),
         _ => None,
     };
-    let deauth = match &item {
+    let deauth = match item {
         Some(Confirmation::DeauthorizeDevice(device)) => Some(device.clone()),
         _ => None,
     };
@@ -893,6 +899,9 @@ fn Confirm() -> Element {
             }
             div { class: "modal-actions",
                 button { class: "button", onclick: move |_| ui.update(|p| p.confirmation = None), {t("Отмена")} }
+                if matches!(item, Some(Confirmation::ReplaceQueue { .. } | Confirmation::ReplaceLibraryQueue { .. })) {
+                    button { class: "button", onclick: move |_| ui.update(Player::keep_manual_queue), {t("Сохранить мою очередь")} }
+                }
                 button { class: "button", class: if removing_playlist { "playlist-delete-confirm" } else if deauthorizing { "device-deauth-confirm primary" } else { "primary" },
                     onclick: move |_| {
                         if let Some(item) = &removal {
@@ -910,9 +919,10 @@ fn Confirm() -> Element {
                         let mut state = ui.player;
                         let item = state.write().confirmation.take();
                         match item {
+                            Some(Confirmation::ClearOwnQueue) => ui.update(Player::clear_own_queue),
                             Some(Confirmation::ClearQueue) => ui.update(Player::clear_queue),
                             Some(Confirmation::ReplaceQueue { tracks, shuffle }) => ui.update(|p| p.replace_queue(tracks, shuffle)),
-                            Some(Confirmation::ReplaceLibraryQueue { tracks }) => ui.update(|p| p.replace_library_queue(tracks)),
+                            Some(Confirmation::ReplaceLibraryQueue { tracks, prefix }) => ui.update(|p| p.replace_library_queue(tracks, prefix, false)),
                             Some(Confirmation::Exit) => finish_close(ui, &window),
                             Some(Confirmation::RemovePlaylist(_) | Confirmation::DeauthorizeDevice(_)) | None => {}
                         }

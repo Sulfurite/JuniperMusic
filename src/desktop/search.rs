@@ -379,7 +379,22 @@ fn sections(search: &Search, player: &Player) -> Vec<Section> {
             recents.iter().cloned().map(Entry::Recent).collect(),
         ));
     } else if let Some(Ok(page)) = &search.results {
-        let (top, hits) = hits(page, &term);
+        let (top, mut hits) = hits(page, &term);
+        if !search.library && term.chars().count() >= 2 {
+            // The local playback history is available even when the Home
+            // endpoint returned albums only. Keep Apple's top result intact.
+            let recent: Vec<_> = player.settings.queue.recent().take(30).collect();
+            if !recent.is_empty() {
+                hits.sort_by_cached_key(|entry| match entry {
+                    Entry::Track(song) => {
+                        let title = song.title.to_lowercase();
+                        let rank = recent.iter().position(|t| t.same_song(song)).unwrap_or(usize::MAX);
+                        (title != term, rank)
+                    }
+                    _ => (true, usize::MAX),
+                });
+            }
+        }
         sections.push(Section {
             title: t(TOP_RESULT),
             top: true,
@@ -1075,6 +1090,22 @@ pub(super) mod tests {
         );
         search.expanded.push(Kind::Song);
         assert_eq!(titles(&search, &player)[1], ("Песни", 9));
+    }
+
+    #[test]
+    fn recent_local_playback_promotes_the_right_version_only_in_catalog() {
+        let mut player = player();
+        let mut search = Search::default();
+        search.show("song");
+        let id = search.begin(true);
+        search.receive(id, Ok(page()));
+        player.settings.queue.start(track(8, "Song 8"));
+        player.settings.queue.log_playback();
+        let result = sections(&search, &player);
+        assert_eq!(result[0].entries[0].title(), "Songs");
+        assert_eq!(result[1].entries[0].title(), "Song 8");
+        search.library = true;
+        assert_eq!(sections(&search, &player)[1].entries[0].title(), "Song 1");
     }
 
     #[test]

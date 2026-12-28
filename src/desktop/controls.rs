@@ -896,11 +896,12 @@ pub(super) fn CollectionMenu(item: Collection) -> Element {
     let pin_item = item.clone();
     let art_playlist_id = item.id.clone();
     let pinned = player.is_pinned(&item.id);
-    let can_pin = matches!(
+    let can_pin = player.show_music_pins && matches!(
         item.kind.as_str(),
         "albums" | "library-albums" | "playlists" | "library-playlists" | "artists" | "library-artists"
     );
     let search = item.name.clone();
+    let link = item.url.as_deref().and_then(crate::catalog::public_music_url);
     let target = FavoriteTarget::Collection(Box::new(item.clone()));
     let favorite = target.key().is_some().then(|| player.favorite_control(&target));
     let suggest_less = crate::catalog::supports_suggest_less(&target)
@@ -971,6 +972,9 @@ pub(super) fn CollectionMenu(item: Collection) -> Element {
         if player.has_catalog() {
             hr {}
             button { onclick: move |_| super::search::open(ui, &search), {t("Найти в Apple Music")} }
+        }
+        if let Some(url) = link {
+            button { onclick: move |_| super::pages::copy_music_link(ui, url.clone()), {t("Скопировать ссылку")} }
         }
         if removing_playlist {
             hr {}
@@ -1696,6 +1700,18 @@ pub(super) fn TrackMenu(
 ) -> Element {
     let ui = use_context::<Ui>();
     let _ = ui.structure.read();
+    // Bind Q to this window and this open menu only. An older overlay can
+    // unmount after another track's menu has already taken its place.
+    let owner = use_hook(next_control_id);
+    let mut state = ui.player;
+    if let Some(id) = *ui.menu.peek() {
+        state.write().menu_song = Some((id, owner, track.clone()));
+    }
+    use_drop(move || {
+        if state.peek().menu_song.as_ref().is_some_and(|(_, source, _)| *source == owner) {
+            state.write().menu_song = None;
+        }
+    });
     let player = ui.player.peek();
     let playable = track.playable();
     let in_catalog = track.in_catalog();
@@ -1705,8 +1721,6 @@ pub(super) fn TrackMenu(
     let favorite = player.favorite_control(&song_target);
     let suggest_less = player.suggest_less_control(&song_target);
     let in_library = player.library_control(&song_target);
-    let pinned = player.is_pinned(&track.id);
-    let pin_label = if pinned { t("Открепить") } else { t("Закрепить") };
     let downloaded = player.is_downloaded(&track.id);
     let downloading = player.is_downloading(&track.id);
     let download_label = if downloaded {
@@ -1727,9 +1741,12 @@ pub(super) fn TrackMenu(
     if !in_library.active {
         options.push(library_option);
     }
+    options.push((TrackAction::Download, download_label, available && !downloading));
+    if player.show_music_pins {
+        let pin_label = if player.is_pinned(&track.id) { t("Открепить") } else { t("Закрепить") };
+        options.push((TrackAction::Pin, pin_label, !track.id.is_empty()));
+    }
     options.extend([
-        (TrackAction::Download, download_label, available && !downloading),
-        (TrackAction::Pin, pin_label, !track.id.is_empty()),
         (TrackAction::Favorite, favorite.label, favorite.enabled),
         (TrackAction::SuggestLess, suggest_less.label, suggest_less.enabled),
         (TrackAction::EditInfo, t("Сведения о песне…"), !track.id.is_empty()),
@@ -1790,6 +1807,9 @@ pub(super) fn TrackMenu(
                 }
             }
         }
+        if let Some(url) = track.url.as_deref().and_then(crate::catalog::public_music_url) {
+            button { onclick: move |_| super::pages::copy_music_link(ui, url.clone()), {t("Скопировать ссылку")} }
+        }
         if let Some(index) = playlist_index {
             hr { class: "track-divider" }
             button { disabled: index == 0 || player.playlists.moving(),
@@ -1836,6 +1856,18 @@ fn run_shortcut(ui: Ui, key: Key, modifiers: Modifiers) -> bool {
         rail.set(None);
         return true;
     }
+    let open_menu = *ui.menu.peek();
+    if modifiers.is_empty() && matches!(&key, Key::Character(key) if key.eq_ignore_ascii_case("q"))
+        && let Some(id) = open_menu
+    {
+        let song = ui.player.peek().menu_song.as_ref()
+            .filter(|(menu, _, track)| *menu == id && track.playable()).map(|(_, _, track)| track.clone());
+        if let Some(track) = song && ui.player.peek().playable() {
+            close_menu(ui);
+            ui.update(|p| p.track_action(&track, TrackAction::Queue));
+            return true;
+        }
+    }
     if key == Key::Escape && ui.menu.peek().is_some() {
         close_menu(ui);
         return true;
@@ -1847,6 +1879,10 @@ fn run_shortcut(ui: Ui, key: Key, modifiers: Modifiers) -> bool {
             return true;
         }
         if super::marketplace::dismiss() || super::release_date::dismiss() {
+            return true;
+        }
+        if ui.player.peek().ttml_manager.is_some() {
+            ui.update(|p| p.ttml_manager = None);
             return true;
         }
         if ui.player.peek().artist_info {

@@ -847,6 +847,8 @@ mod tests {
             language: None,
             languages: vec![],
             pages: Mutex::default(),
+            releases: Default::default(),
+            search_index: Default::default(),
             playlist_load: tokio::sync::Mutex::default(),
             playlist_write: tokio::sync::Mutex::default(),
             library_songs_load: tokio::sync::Mutex::default(),

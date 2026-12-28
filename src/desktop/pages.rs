@@ -30,12 +30,12 @@ mod stage;
 mod stats;
 mod tracks;
 
-pub(super) use artist::ArtistInfo;
+pub(super) use artist::{ArtistInfo, copy_music_link};
 pub(super) use collection::ZoomedCover;
 pub(super) use collection::localized_release_date;
 pub(super) use collection::shelf_title;
 pub(super) use queue::ListeningPanel;
-pub(super) use stage::LyricsStage;
+pub(super) use stage::{KeptLyrics, LyricsStage};
 pub(super) use tracks::{LibraryOrder, provide_selection};
 use self::{artist::*, cards::*, collection::*, queue::*, stage::*, stats::*, tracks::*};
 
@@ -132,7 +132,14 @@ pub(super) fn Content() -> Element {
                     }
                 } else if let Some(tab) = active_tab {
                     div { class: "library-heading",
-                        h1 { "{tab.label()}" }
+                        div { class: "library-heading-title",
+                            h1 { "{tab.label()}" }
+                            if tab == LibraryTab::Songs && page.as_ref().is_some_and(|result| {
+                                result.as_ref().is_ok_and(|page| page.groups.iter().any(|g| !g.tracks.is_empty()))
+                            }) {
+                                SongSearch {}
+                            }
+                        }
                         div { class: "library-heading-controls",
                             div { class: "tabs", "aria-label": t("Разделы медиатеки"),
                                 for candidate in LibraryTab::SECTIONS {
@@ -167,7 +174,7 @@ pub(super) fn Content() -> Element {
                 } else if view != View::Collection {
                     h1 { "{title}" }
                 }
-                if active_tab.is_some() && !player.settings.music_pins.is_empty() {
+                if player.show_music_pins && active_tab.is_some() && !player.settings.music_pins.is_empty() {
                     PinsStrip {}
                 }
                 if split_artist {
@@ -187,7 +194,7 @@ pub(super) fn Content() -> Element {
                     }
                 } else if !player.has_catalog() && !matches!(player.connection, Connection::Connecting(_)) {
                     if view == View::Recent && player.settings.queue.recent().next().is_some() {
-                        Tracks { tracks: player.settings.queue.recent().cloned().collect::<Vec<_>>() }
+                        Tracks { single: true, tracks: player.settings.queue.recent().cloned().collect::<Vec<_>>() }
                     } else {
                         div { class: "empty",
                             p { "{player.connection_message()}" }
@@ -209,7 +216,13 @@ pub(super) fn Content() -> Element {
     };
     rsx! {
         for (route, body) in [(route, body)] {
-            main { key: "{route}", id: "juniper-content", class: content_class, {body} }
+            main { key: "{route}", id: "juniper-content", class: content_class,
+                if active_tab == Some(LibraryTab::Songs) {
+                    SongSearchScope { {body} }
+                } else {
+                    {body}
+                }
+            }
         }
     }
 }
@@ -307,7 +320,7 @@ fn PageBody(page: VisiblePage, view: View, tab: LibraryTab) -> Element {
                         .and_then(|group| group.collections.first()).cloned();
                     rsx! {
                         ArtistHero { item: item.clone(), tracks: top_tracks.iter().filter(|track| track.playable()).cloned().collect::<Vec<_>>() }
-                        ArtistHighlights { artist: item.clone(), latest_release, tracks: top_tracks.iter().take(ARTIST_TOP_SONGS).cloned().collect::<Vec<_>>() }
+                        ArtistHighlights { artist: item.clone(), latest_release, tracks: top_tracks.to_vec() }
                     }
                 }
             } else if let Some(item) = data.filter(|item| item.kind == "artist-of-song") {
@@ -406,7 +419,7 @@ fn PageBody(page: VisiblePage, view: View, tab: LibraryTab) -> Element {
                                 if home {
                                     HomeTracks { label: title.clone(), tracks: group_tracks.iter().take(HOME_ROW).cloned().collect::<Vec<_>>() }
                                 } else {
-                                    Tracks { tracks: group_tracks, table: view == View::Library && tab == LibraryTab::Songs,
+                                    Tracks { key: "{index}-{title}", tracks: group_tracks, table: view == View::Library && tab == LibraryTab::Songs,
                                         playlist: view == View::Collection && data.is_some_and(|item| item.kind.ends_with("playlists")),
                                         album_artist: album_artist.map(str::to_owned),
                                     }
@@ -425,7 +438,7 @@ fn PageBody(page: VisiblePage, view: View, tab: LibraryTab) -> Element {
             }
         }
         if view == View::Recent && page.empty() && !recent_empty {
-            Tracks { tracks: recent }
+            Tracks { single: true, tracks: recent }
         }
         if view == View::Collection
             && let Some(item) = data.filter(|item| item.kind.contains("albums"))

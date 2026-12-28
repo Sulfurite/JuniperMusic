@@ -260,6 +260,13 @@ pub(super) fn LyricsPanel(#[props(default)] stage: bool) -> Element {
             }
           }
             div { class: "lyrics-actions",
+                ContextMenu { label: t("Свои тексты TTML"),
+                    if let Some(song) = track.as_ref() {
+                        OwnLyricsMenu { entry: custom::Entry::song(song), generation: player.generation,
+                            once: player.ttml_once.is_some(), busy: player.ttml_busy }
+                    }
+                    button { disabled: player.ttml_busy, onclick: move |_| manage_ttml(ui, None), {t("Сохранённые TTML…")} }
+                }
                 if spicy || stage {
                     // The settings open in a window of their own, by category.
                     div { class: "lyrics-options", "data-open": options_open.to_string(),
@@ -309,6 +316,128 @@ pub(super) fn LyricsPanel(#[props(default)] stage: bool) -> Element {
                 },
             }
           }
+        }
+    }
+}
+
+use crate::lyrics::custom;
+
+#[component]
+fn OwnLyricsMenu(entry: custom::Entry, generation: u64, once: bool, busy: bool) -> Element {
+    let ui = use_context::<Ui>();
+    rsx! {
+        for (keep, label) in [(true, t("Загрузить TTML и сохранить для этой песни")),
+                              (false, t("Загрузить TTML только на это прослушивание"))] {
+            {
+                let entry = entry.clone();
+                rsx! {
+                    button { disabled: busy, onclick: move |_| choose_ttml(ui, entry.clone(), generation, keep), "{label}" }
+                }
+            }
+        }
+        if once {
+            button { onclick: move |_| ui.update(|p| {
+                p.ttml_once = None;
+                p.refresh_lyrics();
+            }), {t("Убрать временный текст")} }
+        }
+    }
+}
+
+fn choose_ttml(ui: Ui, entry: custom::Entry, generation: u64, keep: bool) {
+    if ui.player.peek().ttml_busy { return; }
+    ui.update(|p| p.ttml_busy = true);
+    let title = t("Выбрать файл TTML");
+    dioxus::core::spawn_forever(async move {
+        let choice = crate::file_dialog::modal(move || crate::file_dialog::pick_ttml_file(title)).await;
+        let result = match choice {
+            Ok(Some(path)) => {
+                let song = entry.clone();
+                tokio::task::spawn_blocking(move || custom::import(&path, keep.then_some(&song)))
+                    .await.map_err(std::io::Error::other).and_then(|r| r).map(Some)
+            }
+            Ok(None) => Ok(None),
+            Err(error) => Err(error),
+        };
+        ui.update(|p| {
+            p.ttml_busy = false;
+            match result {
+                Ok(Some(lyrics)) => p.apply_ttml(&entry, generation, lyrics, keep),
+                Ok(None) => {}
+                Err(_) => p.notice(t("Не удалось загрузить TTML. Проверьте формат, доступ и размер до 2 МБ.")),
+            }
+        });
+    });
+}
+
+fn manage_ttml(ui: Ui, remove: Option<Vec<custom::Entry>>) {
+    if ui.player.peek().ttml_busy { return; }
+    ui.update(|p| p.ttml_busy = true);
+    let opening = remove.is_none();
+    dioxus::core::spawn_forever(async move {
+        let result = tokio::task::spawn_blocking(move || {
+            let mut failed = false;
+            let mut removed = Vec::new();
+            for entry in remove.unwrap_or_default() {
+                if custom::forget(&entry).is_ok() { removed.push(entry); }
+                else { failed = true; }
+            }
+            (custom::list(), removed, failed)
+        }).await;
+        ui.update(|p| {
+            p.ttml_busy = false;
+            let Ok((list, removed, failed)) = result else {
+                p.notice(t("Не удалось обновить сохранённые TTML."));
+                return;
+            };
+            let mut reload = false;
+            for entry in removed {
+                reload |= p.settings.queue.current.as_ref().is_some_and(|t| t.id == entry.id && t.store == entry.store);
+                p.lyrics_cache.remove(&(entry.id, entry.store));
+            }
+            if reload { p.refresh_lyrics(); }
+            if failed || list.is_err() { p.notice(t("Не удалось обновить сохранённые TTML.")); }
+            if opening || p.ttml_manager.is_some() { p.ttml_manager = list.ok(); }
+        });
+    });
+}
+
+#[component]
+pub(in crate::desktop) fn KeptLyrics() -> Element {
+    let ui = use_context::<Ui>();
+    let _ = ui.structure.read();
+    let player = ui.player.peek();
+    let Some(entries) = &player.ttml_manager else { return rsx! {}; };
+    let mut confirm = use_signal(|| false);
+    let busy = player.ttml_busy;
+    rsx! {
+        Modal { class: "ttml-modal", title: t("Сохранённые TTML").to_owned(), dismiss: move |_| ui.update(|p| p.ttml_manager = None),
+            if entries.is_empty() {
+                p { class: "subtle", {t("Здесь пока пусто.")} }
+            } else {
+                div { class: "kept-lyrics",
+                    for entry in entries.iter().cloned() {
+                        div { key: "{entry.store}-{entry.id}", class: "kept-lyrics-row",
+                            span { title: "{entry.name}", "{entry.name}" }
+                            button { class: "button", disabled: busy || confirm(),
+                                onclick: move |_| manage_ttml(ui, Some(vec![entry.clone()])), {t("Удалить")} }
+                        }
+                    }
+                }
+                if confirm() {
+                    p { {t("Удалить все сохранённые тексты TTML?")} }
+                    div { class: "modal-actions",
+                        button { class: "button", onclick: move |_| confirm.set(false), {t("Отмена")} }
+                        button { class: "button primary", disabled: busy, onclick: move |_| {
+                            let entries = ui.player.peek().ttml_manager.clone();
+                            confirm.set(false);
+                            manage_ttml(ui, entries);
+                        }, {t("Удалить все")} }
+                    }
+                } else {
+                    button { class: "button", disabled: busy, onclick: move |_| confirm.set(true), {t("Удалить все")} }
+                }
+            }
         }
     }
 }

@@ -504,6 +504,9 @@ time { font-variant-numeric: tabular-nums; }
     display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap;
     gap: 5px 10px; min-height: 49px; margin-bottom: 18px; border-bottom: 1px solid var(--border);
 }
+.library-heading-title { display: flex; align-items: center; gap: 16px; max-width: 100%; }
+.library-heading-title .track-filter-row { width: clamp(172px, calc(28 * var(--cq, 1cqw)), 260px); min-width: 0; gap: 4px; margin: 0; }
+.library-heading-title .track-filter { flex: 1 1 auto; width: auto; max-width: 100%; }
 .library-heading h1 { font-size: var(--type-title); line-height: var(--line-title); letter-spacing: var(--track-title); margin: 0; }
 .library-heading .tabs { margin: 0; min-width: 0; gap: 3px; }
 .library-heading .tabs button { padding-inline: 10px; }
@@ -793,6 +796,9 @@ time { font-variant-numeric: tabular-nums; }
 .listen-panel .track-row { grid-template-columns: minmax(0, 1fr) 30px 28px; gap: 4px; padding: 0 2px; }
 .listen-panel .track-row :is(.track-index, .track-artist, .track-album) { display: none; }
 .listen-panel .track-caption { display: block; font-size: var(--type-caption); line-height: var(--line-caption); }
+.track-filter-row { display: flex; align-items: center; gap: 8px; margin: 8px 0 14px; }
+.track-filter { width: 280px; max-width: 70%; }
+.own-queue { margin-bottom: 20px; }
 .queue-header, .queue-heading { display: flex; align-items: center; justify-content: space-between; gap: 8px; margin-bottom: 9px; }
 .queue-header h1 { margin: 0; }
 .queue-tabs { margin: 0; display: flex; flex: 1; gap: 2px; max-width: 310px; padding: 2px; border-radius: 8px; background: var(--bg); }
@@ -818,6 +824,9 @@ time { font-variant-numeric: tabular-nums; }
 .lyrics-track :is(h2, span, button) { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .lyrics-track h2 { font-size: var(--type-body); line-height: var(--line-body); letter-spacing: var(--track-body); font-weight: var(--weight-semibold); }
 .lyrics-track :is(span, button) { font-size: var(--type-secondary); line-height: var(--line-secondary); color: var(--muted); justify-self: start; max-width: 100%; }
+.kept-lyrics { max-height: 48vh; overflow-y: auto; margin: 12px 0; }
+.kept-lyrics-row { display: flex; align-items: center; gap: 12px; padding: 8px 0; border-bottom: 1px solid var(--border); }
+.kept-lyrics-row > span { flex: 1; min-width: 0; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
 .lyrics-actions { display: flex; gap: 2px; }
 /* The full-screen lyrics: the artwork on the left half, the lines on the right, the song's
    title in the bottom-left corner and the next song («Далее») under the lines. */

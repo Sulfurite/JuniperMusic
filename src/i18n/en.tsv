@@ -1295,3 +1295,28 @@ Apple Music не сохранил оценку. Состояние восста�
 Автоматически подбирает длительность перехода по спаду громкости и тишине в конце трека.	Automatically picks the transition length from the track’s loudness decay and trailing silence.
 Длительность перехода	Transition length
 От 2 до 12 секунд.	From 2 to 12 seconds.
+Новые релизы ваших артистов	New releases from your artists
+Очистить мою очередь?	Clear my queue?
+Сохранить мою очередь	Keep my queue
+Разблокировать артиста	Unblock artist
+Заблокировать артиста	Block artist
+Моя очередь	Your queue
+Свои тексты TTML	Custom TTML lyrics
+Сохранённые TTML…	Saved TTML files…
+Загрузить TTML и сохранить для этой песни	Load TTML and keep it for this song
+Загрузить TTML только на это прослушивание	Load TTML for this playback only
+Убрать временный текст	Remove temporary lyrics
+Выбрать файл TTML	Choose a TTML file
+Не удалось загрузить TTML. Проверьте формат, доступ и размер до 2 МБ.	Could not load TTML. Check the format, permissions and 2 MB size limit.
+Не удалось обновить сохранённые TTML.	Could not update saved TTML files.
+Сохранённые TTML	Saved TTML files
+Здесь пока пусто.	Nothing here yet.
+Удалить все сохранённые тексты TTML?	Delete all saved TTML lyrics?
+Удалить все	Remove all
+Поиск в списке	Search in this list
+Очистить поиск	Clear search
+Ничего не найдено.	Nothing found.
+Нет доступных песен после фильтрации.	No songs available after filtering.
+Заблокированные артисты	Blocked artists
+Разблокировать — {}	Unblock — {}
+Свой файл TTML	Own TTML file

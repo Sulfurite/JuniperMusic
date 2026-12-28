@@ -48,8 +48,9 @@ impl Login {
 #[derive(Clone)]
 pub(super) enum Confirmation {
     ClearQueue,
+    ClearOwnQueue,
     ReplaceQueue { tracks: Vec<Track>, shuffle: bool },
-    ReplaceLibraryQueue { tracks: Vec<Track> },
+    ReplaceLibraryQueue { tracks: Vec<Track>, prefix: Vec<Track> },
     RemovePlaylist(Box<Collection>),
     DeauthorizeDevice(crate::catalog::AuthorizedDevice),
     Exit,
@@ -321,6 +322,8 @@ pub(super) struct Player {
     pub(super) connection: Connection,
     recovery: Recovery,
     pub(super) settings: Settings,
+    // Presentation only. Pin persistence and cloud sync stay active while hidden.
+    pub(super) show_music_pins: bool,
     pub(super) file: PathBuf,
     pub(super) dirty: Option<Instant>,
     settings_write: Option<std::sync::mpsc::Receiver<bool>>,
@@ -407,8 +410,12 @@ pub(super) struct Player {
     pub(super) muted: bool,
     pub(super) queue_panel_open: bool,
     pub(super) show_history: bool,
+    pub(super) menu_song: Option<(u64, u64, Track)>,
     pub(super) login: Login,
     pub(super) lyrics_open: bool,
+    pub(super) ttml_manager: Option<Vec<crate::lyrics::custom::Entry>>,
+    pub(super) ttml_busy: bool,
+    pub(super) ttml_once: Option<Arc<Lyrics>>,
     pub(super) lyrics_stage: bool,
     pub(super) mini_expanded: bool,
     pub(super) wave_pending: bool,
@@ -438,7 +445,13 @@ pub(super) struct Player {
 const RESTART_AFTER_MS: u64 = 3_000;
 
 impl Player {
-    pub(super) fn from_settings(settings: Settings, file: PathBuf, engine: Option<Engine>) -> Self {
+    pub(super) fn from_settings(mut settings: Settings, file: PathBuf, engine: Option<Engine>) -> Self {
+        if settings.queue.has_manual_tracks() {
+            settings.queue.upcoming.sort_by_key(|t| !t.queued_by_user);
+        }
+        if !settings.blocked_artists.is_empty() {
+            settings.queue.exclude_blocked(&settings.blocked_artists);
+        }
         crate::i18n::apply(settings.language);
         let has_engine = engine.is_some();
         let connection = if has_engine {
@@ -456,6 +469,7 @@ impl Player {
             connection,
             recovery: Recovery::default(),
             settings,
+            show_music_pins: false,
             file,
             dirty: None,
             settings_write: None,
@@ -534,8 +548,12 @@ impl Player {
             muted: false,
             queue_panel_open: false,
             show_history: false,
+            menu_song: None,
             login: Login::default(),
             lyrics_open: false,
+            ttml_manager: None,
+            ttml_busy: false,
+            ttml_once: None,
             lyrics_stage: false,
             mini_expanded: false,
             wave_pending: false,
@@ -1213,8 +1231,12 @@ impl Player {
                 {
                     return;
                 }
-                match result {
+                match result.map(|mut tracks| {
+                    tracks.retain(|t| !t.blocked(&self.settings.blocked_artists));
+                    tracks
+                }) {
                     Ok(tracks) if !tracks.is_empty() => {
+                        self.settings.queue.end_list();
                         self.settings.queue.upcoming = tracks;
                         self.next(false);
                     }
@@ -1761,7 +1783,7 @@ impl Player {
             CollectionAction::Play => self.play_collection(tracks, false),
             CollectionAction::Shuffle => self.play_collection(tracks, true),
             CollectionAction::Next | CollectionAction::Append => {
-                self.settings.queue.enqueue(tracks, matches!(action, CollectionAction::Next));
+                self.settings.queue.enqueue_own(tracks, matches!(action, CollectionAction::Next));
                 self.changed();
                 self.notice(t("Треки добавлены в очередь."));
             }
@@ -1826,8 +1848,13 @@ impl Player {
         self.seek = None;
         self.synced = Instant::now();
         self.refresh_cover_tone();
+        self.ttml_once = None;
         if self.wants_lyrics() {
             self.refresh_lyrics();
+        } else {
+            // Closing the panel already cancelled the request. A hidden
+            // launch must clear temporary lyrics without issuing a new one.
+            self.lyrics = None;
         }
         self.changed();
         self.send(Command::Play {
@@ -2025,7 +2052,12 @@ impl Player {
                 self.notice(t("Трек будет следующим в очереди."));
             }
             TrackAction::Queue => {
-                self.settings.queue.enqueue([track.clone()], false);
+                let first = !self.settings.queue.has_manual_tracks();
+                self.settings.queue.enqueue_own(vec![track.clone()], false);
+                self.show_history = false;
+                if first && !self.lyrics_open && !self.settings.mini && self.view != View::Queue {
+                    self.queue_panel_open = true;
+                }
                 self.changed();
                 self.notice(t("Трек добавлен в очередь."));
             }
@@ -2080,7 +2112,7 @@ impl Player {
         if playable.is_empty() {
             return;
         }
-        self.settings.queue.enqueue(playable, false);
+        self.settings.queue.enqueue_own(playable, false);
         self.changed();
         self.notice(t("Треки добавлены в очередь."));
     }
@@ -2430,7 +2462,7 @@ impl Player {
             edit.apply_to_track(current);
             self.changed();
         }
-        for track in &mut self.settings.queue.upcoming {
+        for track in self.settings.queue.list_songs_mut() {
             if track.id == edit.track_id {
                 edit.apply_to_track(track);
             }
@@ -2661,6 +2693,17 @@ impl Player {
         }
     }
 
+    pub(super) fn toggle_block(&mut self, id: &str, name: &str) {
+        let blocked = &mut self.settings.blocked_artists;
+        if let Some(index) = blocked.iter().position(|a| a.matches(id, name)) {
+            blocked.remove(index);
+        } else if !name.trim().is_empty() {
+            blocked.push(crate::model::BlockedArtist { id: id.into(), name: name.into() });
+            self.settings.queue.exclude_blocked(blocked);
+        }
+        self.changed();
+    }
+
     pub(super) fn confirm_queue_loss(&self) -> bool {
         self.settings.confirm_queue && self.settings.queue.has_manual_tracks()
     }
@@ -2672,7 +2715,7 @@ impl Player {
         if self.confirm_queue_loss() {
             self.confirmation = Some(Confirmation::ReplaceQueue { tracks, shuffle });
         } else {
-            self.replace_queue(tracks, shuffle);
+            self.install_collection(tracks, shuffle, true);
         }
     }
 
@@ -2685,10 +2728,13 @@ impl Player {
         };
         let shuffle = self.settings.shuffle;
         let start = if shuffle { 0 } else { index + 1 };
+        let allowed = |t: &Track| t.playable() && !t.blocked(&self.settings.blocked_artists);
+        let prefix = ordered.clone().take(if shuffle { 0 } else { index })
+            .filter(|t| allowed(t)).cloned().collect();
         let mut tracks = ordered
             .skip(start)
             .enumerate()
-            .filter(|(offset, track)| start + offset != index && track.playable())
+            .filter(|(offset, track)| start + offset != index && allowed(track))
             .map(|(_, track)| track.clone())
             .collect::<Vec<_>>();
         if shuffle {
@@ -2701,23 +2747,45 @@ impl Player {
         }
         tracks.insert(0, current.clone());
         if self.confirm_queue_loss() {
-            self.confirmation = Some(Confirmation::ReplaceLibraryQueue { tracks });
+            self.confirmation = Some(Confirmation::ReplaceLibraryQueue { tracks, prefix });
         } else {
-            self.replace_library_queue(tracks);
+            self.replace_library_queue(tracks, prefix, true);
         }
     }
 
-    pub(super) fn replace_library_queue(&mut self, tracks: Vec<Track>) {
-        self.settings.queue.upcoming = tracks;
+    pub(super) fn keep_manual_queue(&mut self) {
+        match self.confirmation.take() {
+            Some(Confirmation::ReplaceLibraryQueue { tracks, prefix }) => self.replace_library_queue(tracks, prefix, true),
+            Some(Confirmation::ReplaceQueue { tracks, shuffle }) => self.install_collection(tracks, shuffle, true),
+            other => self.confirmation = other,
+        }
+    }
+
+    pub(super) fn replace_library_queue(&mut self, tracks: Vec<Track>, prefix: Vec<Track>, keep: bool) {
+        self.settings.queue.begin_list(prefix, tracks, keep);
         self.next(false);
+        // An explicitly selected blocked artist can play once.
+        if !self.settings.blocked_artists.is_empty() {
+            self.settings.queue.exclude_blocked(&self.settings.blocked_artists);
+        }
     }
 
     pub(super) fn replace_queue(&mut self, tracks: Vec<Track>, shuffle: bool) {
-        self.settings.queue.upcoming = tracks;
+        self.install_collection(tracks, shuffle, false);
+    }
+
+    fn install_collection(&mut self, mut tracks: Vec<Track>, shuffle: bool, keep: bool) {
+        tracks.retain(|t| t.playable() && !t.blocked(&self.settings.blocked_artists));
+        if tracks.is_empty() {
+            self.notice(t("Нет доступных песен после фильтрации."));
+            return;
+        }
         self.settings.shuffle = shuffle;
         if shuffle {
-            self.settings.queue.shuffle();
+            crate::queue_smart::smart_shuffle(&mut tracks, self.settings.queue.current.as_ref(),
+                self.settings.queue.played_history(), &mut rand::rng());
         }
+        self.settings.queue.begin_list(Vec::new(), tracks, keep);
         self.next(false);
     }
 
@@ -2756,7 +2824,25 @@ impl Player {
         }
     }
 
+    pub(super) fn apply_ttml(&mut self, entry: &crate::lyrics::custom::Entry, generation: u64, lyrics: Lyrics, keep: bool) {
+        let key = (entry.id.clone(), entry.store.clone());
+        if keep { self.lyrics_cache.remove(&key); }
+        if self.generation != generation || !self.settings.queue.current.as_ref()
+            .is_some_and(|t| t.id == entry.id && t.store == entry.store) {
+            return;
+        }
+        let lyrics = Arc::new(lyrics);
+        self.ttml_once = (!keep).then(|| lyrics.clone());
+        self.lyrics_id += 1;
+        self.send(Command::Lyrics(self.lyrics_id, None, self.settings.spicy_lyrics));
+        self.lyrics = Some(Ok(lyrics));
+    }
+
     pub(super) fn refresh_lyrics(&mut self) {
+        if self.wants_lyrics() && let Some(lyrics) = self.ttml_once.clone() {
+            self.lyrics = Some(Ok(lyrics));
+            return;
+        }
         self.lyrics_id += 1;
         self.lyrics = None;
         let track = self
@@ -3012,7 +3098,13 @@ impl Player {
     }
 
     pub(super) fn clear_queue(&mut self) {
-        self.settings.queue.upcoming.clear();
+        self.settings.queue.end_list();
+        self.settings.queue.upcoming.retain(|t| t.queued_by_user);
+        self.changed();
+    }
+
+    pub(super) fn clear_own_queue(&mut self) {
+        self.settings.queue.upcoming.retain(|t| !t.queued_by_user);
         self.changed();
     }
 
@@ -3196,6 +3288,58 @@ mod tests {
     }
 
     #[test]
+    fn replacing_lists_preserves_manual_order_and_skips_blocked_songs() {
+        let mut p = signed_in();
+        p.settings.confirm_queue = true;
+        let blocked = Track { artist: "A".into(), ..song("7") };
+        p.settings.queue.enqueue([song("8"), blocked.clone()], true);
+        p.toggle_block("12", "A");
+        p.play_library_from([song("1"), song("2"), blocked.clone(), song("3")].iter(), 1);
+        assert!(p.confirmation.is_some());
+        p.keep_manual_queue();
+        assert_eq!(p.settings.queue.current, Some(song("2")));
+        assert_eq!(p.settings.queue.upcoming.iter().map(|t| t.id.as_str()).collect::<Vec<_>>(), ["8", "7", "3"]);
+        p.settings.repeat = crate::model::Repeat::All;
+        for id in ["8", "7", "3", "1", "2", "3", "1"] {
+            p.next(true);
+            assert_eq!(p.settings.queue.current.as_ref().unwrap().id, id);
+        }
+        p.settings.confirm_queue = false;
+        p.queue_tracks_next(vec![song("10")]);
+        p.play_collection(vec![blocked, song("11"), song("12")], false);
+        assert_eq!(p.settings.queue.current, Some(song("11")));
+        assert!(p.settings.queue.has_manual_tracks());
+        p.clear_own_queue();
+        assert_eq!(p.settings.queue.upcoming, [song("12")]);
+        p.toggle_block("12", "A");
+        assert!(p.settings.blocked_artists.is_empty());
+    }
+
+    #[test]
+    fn local_lyrics_ignore_late_network_and_dialog_results() {
+        let mut p = signed_in();
+        p.lyrics_open = true;
+        p.play(song("1"));
+        let entry = crate::lyrics::custom::Entry::song(&song("1"));
+        let generation = p.generation;
+        let request = p.lyrics_id;
+        let file = || Lyrics::new(crate::lyrics::LyricsContent::Plain("local".into()), crate::lyrics::Provider::File);
+        p.apply_ttml(&entry, generation, file(), false);
+        p.receive(Event::Lyrics(request, Ok(Arc::new(Lyrics::new(crate::lyrics::LyricsContent::Instrumental, crate::lyrics::Provider::Lrclib)))));
+        p.refresh_lyrics();
+        assert!(p.lyrics.as_ref().unwrap().as_ref().unwrap().credits.provider == crate::lyrics::Provider::File);
+        p.toggle_lyrics();
+        assert!(p.ttml_once.is_some());
+        p.toggle_lyrics();
+        assert!(p.lyrics.is_some());
+        p.toggle_lyrics();
+        p.play(song("2"));
+        p.toggle_lyrics();
+        p.apply_ttml(&entry, generation, file(), true);
+        assert!(p.lyrics.is_none() && p.ttml_once.is_none());
+    }
+
+    #[test]
     fn qa_failed_background_save_retries_once_on_close() {
         let dir = tempfile::tempdir().unwrap();
         let mut p = signed_in();
@@ -3218,8 +3362,10 @@ mod tests {
         p.play_collection(vec![song("2"), song("3")], false);
         assert!(p.confirmation.is_none());
         p.track_action(&song("3"), TrackAction::Queue);
-        assert_eq!(p.settings.queue.jump(0), Some(song("3")));
-        assert!(p.confirm_queue_loss(), "the second copy is manual");
+        assert!(p.settings.queue.upcoming[0].queued_by_user);
+        assert!(!p.settings.queue.upcoming[1].queued_by_user);
+        assert_eq!(p.settings.queue.jump(1), Some(song("3")));
+        assert!(p.confirm_queue_loss(), "the other copy is manual");
         p.settings.queue.shuffle();
         p.settings.queue = serde_json::from_slice(&serde_json::to_vec(&p.settings.queue).unwrap()).unwrap();
         p.play_library_from([song("4")].iter(), 0);
@@ -3235,7 +3381,8 @@ mod tests {
         p.queue_tracks_next(vec![song("6"), song("7")]);
         p.queue_tracks_append(vec![song("8")]);
         assert_eq!(p.settings.queue.upcoming.iter().map(|t| t.queued_by_user).collect::<Vec<_>>(),
-            [true, true, false, true]);
+            [true, true, true, false]);
+        assert_eq!(p.settings.queue.upcoming.iter().map(|t| t.id.as_str()).collect::<Vec<_>>(), ["6", "7", "8", "3"]);
         p.settings.confirm_queue = false;
         assert!(!p.confirm_queue_loss());
         p.replace_queue(vec![song("9"), song("10")], false);

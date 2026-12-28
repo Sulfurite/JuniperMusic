@@ -19,6 +19,10 @@ pub(crate) async fn modal<T: Send + 'static>(
     rx.await.map_err(std::io::Error::other)
 }
 
+pub fn pick_ttml_file(title: &str) -> Option<PathBuf> {
+    pick_files(title, &[("TTML (*.ttml;*.xml)", "*.ttml;*.xml")], false).into_iter().next()
+}
+
 /// Opens a native file dialog to pick a single image file (JPEG, PNG, WebP).
 pub fn pick_image_file(title: &str) -> Option<PathBuf> {
     pick_files(
