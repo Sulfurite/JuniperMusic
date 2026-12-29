@@ -71,11 +71,36 @@ fn read_text(reader: impl Read) -> io::Result<String> {
 // responses. A replacement on disk must be a complete TTML document.
 fn complete_document(text: &str) -> bool {
     use quick_xml::events::Event;
+    if text.bytes().any(|b| b < 0x20 && !matches!(b, b'\t' | b'\r' | b'\n')) {
+        return false;
+    }
     let mut reader = quick_xml::Reader::from_str(text);
+    reader.config_mut().check_comments = true;
     let mut depth = 0usize;
     let mut root = false;
+    let mut body = false;
     loop {
-        match reader.read_event() {
+        let event = reader.read_event();
+        // The streaming reader skips attribute validation until they are read.
+        // Reject malformed or duplicate attributes even when the lyrics parser
+        // does not use them (e.g. on metadata elements).
+        if let Ok(Event::Start(element) | Event::Empty(element)) = &event {
+            for attr in element.attributes() {
+                let Ok(attr) = attr else { return false };
+                if attr.value.contains(&b'<')
+                    || attr.normalized_value(quick_xml::XmlVersion::Implicit1_0).is_err()
+                {
+                    return false;
+                }
+            }
+            if element.local_name().as_ref() == b"body" {
+                if body || depth != 1 {
+                    return false;
+                }
+                body = true;
+            }
+        }
+        match event {
             Ok(Event::Start(element)) => {
                 if depth == 0 {
                     if root || element.local_name().as_ref() != b"tt" {
@@ -89,7 +114,7 @@ fn complete_document(text: &str) -> bool {
                 }
             }
             Ok(Event::End(_)) if depth > 0 => depth -= 1,
-            Ok(Event::Eof) => return root && depth == 0,
+            Ok(Event::Eof) => return root && body && depth == 0,
             Ok(Event::Text(text)) if depth == 0 => {
                 if !text.as_ref().iter().all(u8::is_ascii_whitespace) {
                     return false;
@@ -97,6 +122,15 @@ fn complete_document(text: &str) -> bool {
             }
             Ok(Event::Empty(_) | Event::CData(_) | Event::GeneralRef(_)) if depth == 0 => {
                 return false;
+            }
+            Ok(Event::GeneralRef(reference)) => {
+                if !matches!(reference.resolve_char_ref(), Ok(Some(_)))
+                    && !reference.decode().is_ok_and(|name| {
+                        quick_xml::escape::resolve_xml_entity(&name).is_some()
+                    })
+                {
+                    return false;
+                }
             }
             Ok(Event::DocType(_) | Event::End(_)) | Err(_) => return false,
             _ => {}
@@ -206,6 +240,21 @@ mod tests {
     const TTML: &str = r#"<tt xmlns="http://www.w3.org/ns/ttml"><body><div><p begin="1.0" end="2.0">Hello</p></div></body></tt>"#;
 
     #[test]
+    fn custom_files_allow_xml_entities_but_reject_unresolved_references() {
+        let valid = "&#1040;&#x41; &amp; &lt; &gt; &quot; &apos;";
+        let document = |attr: &str, body: &str| {
+            TTML.replace("<body>", &format!("<body label=\"{attr}\">"))
+                .replace("Hello", body)
+        };
+        assert!(parse(&document(valid, valid)).is_ok());
+        assert!(parse(&document(valid, "<![CDATA[A & B]]>")).is_ok());
+        for invalid in ["&missing;", "&#garbage;", "&#xD800;", "&#0;", "&amp"] {
+            assert!(!complete_document(&document(invalid, valid)), "{invalid}");
+            assert!(!complete_document(&document(valid, invalid)), "{invalid}");
+        }
+    }
+
+    #[test]
     fn overrides_are_atomic_bounded_and_store_specific() {
         let dir = tempfile::tempdir().unwrap();
         let folder = dir.path();
@@ -232,6 +281,11 @@ mod tests {
         for text in [
             "broken".to_owned(),
             TTML.trim_end_matches("</tt>").to_owned(),
+            TTML.replace("Hello", "Hi\0"),
+            TTML.replace("<body>", "<body broken>"),
+            TTML.replace("<p ", "<p begin='0' "),
+            TTML.replace("</body>", "</body><body/>"),
+            TTML.replace("</div>", "</p>"),
             format!("{TTML}{TTML}"),
             format!("<!DOCTYPE tt>{TTML}"),
             format!("{TTML}trailing"),

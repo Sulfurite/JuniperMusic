@@ -80,7 +80,7 @@ pub enum Event {
     },
     AudioDevices(Vec<crate::signal_path::AudioDevice>),
     OfflineCapability(bool),
-    OfflineDownloadFinished(Track, Quality, Result<u64, &'static str>),
+    OfflineDownloadFinished(u64, Track, Quality, Result<u64, CoreError>),
     OfflineStats {
         ids: Vec<String>,
     },
@@ -115,7 +115,7 @@ pub enum Command {
     // A separate job so a desktop query never cancels the in-app song picker.
     QuickSearch(Option<(ViewQuery, QuickSearchReply)>),
     CollectionTracks(u64, Box<crate::catalog::Collection>),
-    Wave(u64, crate::model::WaveMode, Track, Vec<String>),
+    Wave(u64, crate::model::WaveMode, Track, Vec<String>, Vec<crate::model::BlockedArtist>),
     StationTracks(u64, Box<crate::radio::Station>),
     ArtistData(u64, Provider, Option<Lookup>),
     /// Original release date, release type and label of a song, answered with `Event::ReleaseInfo`.
@@ -147,7 +147,7 @@ pub enum Command {
     Equalizer(Box<crate::audio_eq::EqSettings>),
     RefreshDevices,
     OutputConfig(crate::signal_path::OutputConfig),
-    DownloadTrack(Track, Quality, u64),
+    DownloadTrack(u64, Track, Quality, u64),
     DeleteOfflineTrack(String),
     ClearOfflineCache,
     OfflineStats,
@@ -792,20 +792,16 @@ impl Actor {
             Command::Fade { to, over } => {
                 self.fade = Some(Fade { from: self.volume, to, over, started: None });
             }
-            Command::DownloadTrack(track, quality, max_bytes) => {
+            Command::DownloadTrack(request, track, quality, max_bytes) => {
                 if !self.hello.as_ref().is_some_and(|h| h.offline_cache) {
                     self.events.send(Event::OfflineDownloadFinished(
-                        track,
-                        quality,
-                        Err(t("Для оффлайн-кэша обновите Native Core из полного архива Juniper Music.")),
+                        request, track, quality, Err(CoreError::Incompatible),
                     ));
                     return;
                 }
                 let Some(rpc) = self.core.as_ref().map(|c| c.rpc.clone()) else {
                     self.events.send(Event::OfflineDownloadFinished(
-                        track,
-                        quality,
-                        Err(CoreError::Pipe.message()),
+                        request, track, quality, Err(CoreError::Pipe),
                     ));
                     return;
                 };
@@ -818,21 +814,23 @@ impl Actor {
                         #[serde(default)]
                         bytes: u64,
                     }
+                    // This reply follows the full file write. Allow the core's
+                    // five-minute job limit plus cleanup without delaying playback.
                     let res = rpc
-                        .call::<Entry>(
+                        .call_within::<Entry>(
                             "downloadTrack",
                             Some(json!({
                                 "trackId": track_id,
                                 "quality": q,
                                 "maxBytes": max_bytes,
                             })),
+                            Duration::from_secs(315),
                         )
                         .await;
-                    let mapped = match res {
-                        Ok(entry) => Ok(entry.bytes),
-                        Err(err) => Err(err.message()),
-                    };
-                    events.send(Event::OfflineDownloadFinished(track, quality, mapped));
+                    if let Err(err) = &res {
+                        crate::journal::warn("offline", format!("download failed: {err:?}"));
+                    }
+                    events.send(Event::OfflineDownloadFinished(request, track, quality, res.map(|entry| entry.bytes)));
                 });
             }
             Command::DeleteOfflineTrack(track_id) => {
@@ -1182,13 +1180,16 @@ impl Actor {
                     }));
                 }
             }
-            Command::Wave(id, mode, seed, recent) => {
+            Command::Wave(id, mode, seed, recent, blocked) => {
                 abort(&mut self.wave);
                 let catalog = self.catalog.clone();
                 let events = self.events.clone();
                 self.wave = Some(tokio::spawn(async move {
                     let result = match catalog {
-                        Some(catalog) => catalog.wave_tracks(mode, &seed, &recent).await,
+                        Some(catalog) => wave_with_deadline(
+                            Duration::from_secs(12),
+                            catalog.wave_tracks(mode, &seed, &recent, &blocked),
+                        ).await,
                         None => Err(ApiError::NoSession),
                     };
                     events.send(Event::Wave(id, mode, result));
@@ -1978,6 +1979,22 @@ fn radio_request(
         return Err(crate::radio::INVALID);
     }
     Ok(crate::radio::play_params(&station.id))
+}
+
+// Bound the whole request, including the fallback after the five-second song
+// station lookup. Returning a normal Wave error clears the player's pending flag.
+async fn wave_with_deadline(
+    limit: Duration,
+    fetch: impl std::future::Future<Output = Result<Vec<Track>, ApiError>>,
+) -> Result<Vec<Track>, ApiError> {
+    tokio::time::timeout(limit, fetch).await.unwrap_or(Err(ApiError::Network))
+}
+
+#[cfg(test)]
+#[tokio::test]
+async fn autoplay_times_out_and_preserves_service_errors() {
+    assert_eq!(wave_with_deadline(Duration::ZERO, std::future::pending()).await, Err(ApiError::Network));
+    assert_eq!(wave_with_deadline(Duration::from_secs(1), async { Err(ApiError::RateLimited) }).await, Err(ApiError::RateLimited));
 }
 
 fn abort<T>(task: &mut Option<JoinHandle<T>>) {

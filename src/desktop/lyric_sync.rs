@@ -443,6 +443,18 @@ pub(super) fn TimedLines(
     }
 }
 
+fn line_seek(start: u64, offset: i64) -> u64 {
+    // Include the first consonant even when the line's timestamp is slightly late.
+    start.saturating_add_signed(offset.saturating_neg()).saturating_sub(100)
+}
+
+#[test]
+fn line_seek_includes_preroll_after_applying_calibration() {
+    assert_eq!(line_seek(50, 0), 0);
+    assert_eq!(line_seek(2000, 100), 1800);
+    assert_eq!(line_seek(2000, -100), 2000);
+}
+
 #[component]
 fn LyricLine(
     lyrics: SharedLyrics,
@@ -474,7 +486,7 @@ fn LyricLine(
         };
     };
     let line = &lyrics.lines()[line_index];
-    let seek = entry.start.saturating_add_signed(options.offset.saturating_neg());
+    let seek = line_seek(entry.start, options.offset);
     let class = if active {
         "lyric-line active"
     } else {

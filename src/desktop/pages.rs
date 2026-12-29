@@ -84,7 +84,9 @@ pub(super) fn Content() -> Element {
     } else {
         view.title()
     };
-    let content_class = if split_artist {
+    let content_class = if matches!(view, View::Settings | View::Connections) {
+        "content settings-content split-content"
+    } else if split_artist {
         "content library-content split-content"
     } else if active_tab.is_some() {
         "content library-content"

@@ -616,7 +616,8 @@ pub(super) fn TrackRow(
     let artist_enabled = !track.artist.trim().is_empty() && player.has_catalog();
     let favorite = (album || table || playlist) && player.remote_favorite(&track);
     let downloaded = player.is_downloaded(&track.id);
-    let downloading = player.is_downloading(&track.id);
+    let downloading = player.offline_pending.contains(&track.id);
+    let queued = !downloaded && !downloading && player.is_downloading(&track.id);
     let date = track.date_added.and_then(date_added);
     let plays = track
         .play_count
@@ -700,8 +701,12 @@ pub(super) fn TrackRow(
                                 Glyph { name: "download-done" }
                             }
                         } else if downloading {
-                            span { class: "offline-badge downloading", title: t("Загружается…"),
+                            span { class: "offline-badge downloading", title: t("Загружается…"), "aria-label": t("Загружается…"),
                                 super::super::controls::Spinner {}
+                            }
+                        } else if queued {
+                            span { class: "offline-badge queued", title: t("В очереди на скачивание"), "aria-label": t("В очереди на скачивание"),
+                                Glyph { name: "download" }
                             }
                         }
                     }

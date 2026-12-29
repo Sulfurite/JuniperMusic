@@ -75,7 +75,7 @@ pub(in crate::desktop) fn LyricsStage() -> Element {
                         }
                     }
                     if progress {
-                        super::super::controls::NowProgress {}
+                        super::super::controls::NowProgress { stage: true }
                     }
                     if !artwork && buttons {
                         // Without the artwork column, the controls sit under the title.

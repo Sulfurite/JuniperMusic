@@ -9,6 +9,8 @@ use crate::model::{DiscordFormatSettings, DiscordTimerMode, Settings, Track};
 use std::sync::LazyLock;
 use tokio::sync::watch;
 
+mod covers;
+
 /// The Juniper Music application in the Discord Developer Portal.
 const JUNIPER_APPLICATION_ID: &str = "1578570478249836727";
 
@@ -33,6 +35,8 @@ pub struct Song {
     pub album: String,
     pub track_id: String,
     pub artwork: Option<String>,
+    // Raw tags are for a public Apple artwork lookup only, never the Discord wire format.
+    cover_key: Option<covers::Album>,
     pub url: Option<String>,
     /// Unix milliseconds when the track started and will end.
     pub playback_ms: Option<(u64, u64)>,
@@ -54,34 +58,47 @@ pub struct TemplateVars<'a> {
 /// Formats a user template supporting `{title}`, `{artist}`, `{album}`, `{quality}`, and `{year}`,
 /// collapsing dangling separators when a placeholder is empty.
 pub fn format_template(template: &str, vars: &TemplateVars<'_>) -> String {
-    let raw = template
-        .replace("{title}", vars.title.trim())
-        .replace("{artist}", vars.artist.trim())
-        .replace("{album}", vars.album.trim())
-        .replace("{quality}", vars.quality.trim())
-        .replace("{year}", vars.year.trim());
-    let mut cleaned = raw.trim().to_owned();
-    // Collapse empty separator pairs left by missing optional fields (e.g. `{album} · {quality}`).
-    for sep in [" · ", " — ", " - ", " | ", " • "] {
-        let doubled = format!("{sep}{sep}");
-        while cleaned.contains(&doubled) {
-            cleaned = cleaned.replace(&doubled, sep);
+    // Only the template is syntax. Metadata can contain literal braces and punctuation.
+    // Keep malformed imports bounded even before Discord's shorter wire limit is applied.
+    const MAX_BYTES: usize = 4096;
+    const SEPARATORS: [char; 5] = ['·', '—', '-', '|', '•'];
+    let mut result = String::with_capacity(template.len().clamp(64, MAX_BYTES));
+    let mut rest = template.trim();
+    let mut append = |text: &str| {
+        let room = MAX_BYTES - result.len();
+        if text.len() <= room {
+            result.push_str(text);
+            return true;
         }
-        let trimmed_sep = sep.trim();
-        loop {
-            let before = cleaned.clone();
-            if let Some(rest) = cleaned.strip_prefix(trimmed_sep) {
-                cleaned = rest.trim_start().to_owned();
+        let mut end = room;
+        while !text.is_char_boundary(end) {
+            end -= 1;
+        }
+        result.push_str(&text[..end]);
+        false
+    };
+    while let Some((mut literal, token)) = rest.split_once('{') {
+        let (value, tail) = [
+            ("title}", vars.title), ("artist}", vars.artist), ("album}", vars.album),
+            ("quality}", vars.quality), ("year}", vars.year),
+        ]
+        .into_iter()
+        .find_map(|(key, value)| token.strip_prefix(key).map(|tail| (value.trim(), tail)))
+        .unwrap_or(("{", token));
+        rest = tail;
+        if value.is_empty() {
+            if let Some(prefix) = literal.trim_end().strip_suffix(SEPARATORS) {
+                literal = prefix.trim_end();
+            } else if let Some(suffix) = rest.trim_start().strip_prefix(SEPARATORS) {
+                rest = suffix.trim_start();
             }
-            if let Some(rest) = cleaned.strip_suffix(trimmed_sep) {
-                cleaned = rest.trim_end().to_owned();
-            }
-            if cleaned == before {
-                break;
-            }
+        }
+        if !append(literal) || !append(value) {
+            return result;
         }
     }
-    cleaned.trim().to_owned()
+    append(rest);
+    result
 }
 
 pub fn format_song_lines(
@@ -183,17 +200,14 @@ pub fn presence_with_quality(
             DiscordTimerMode::Off => None,
             DiscordTimerMode::Remaining | DiscordTimerMode::Elapsed => playback_ms,
         };
+        let artwork = track.art.as_deref().and_then(covers::public_url);
         Song {
             title,
             artist,
             album,
             track_id: track.id.clone(),
-            artwork: track
-                .art
-                .as_deref()
-                .and_then(|template| crate::catalog::artwork_url(template, 512))
-                .filter(|url| !crate::catalog::private_artwork(url))
-                .map(|url| url.to_string()),
+            cover_key: if artwork.is_none() { covers::Album::uploaded(track) } else { None },
+            artwork,
             url: track.url.clone(),
             playback_ms,
             status_display_type: fmt.status_display.wire(),
@@ -333,6 +347,7 @@ mod ipc {
         let mut pipe = BufReader::new(pipe);
         let mut published = None::<Song>;
         let mut nonce = 0_u64;
+        let mut covers = super::covers::Cache::default();
         loop {
             let desired = if !*exit.borrow() && state.has_changed().is_ok() {
                 state
@@ -342,7 +357,21 @@ mod ipc {
             } else {
                 None
             };
-            let song = desired.as_ref().and_then(|item| item.song.clone());
+            let mut song = desired.as_ref().and_then(|item| item.song.clone());
+            let mut retry_at = None;
+            let lookup = song.as_mut().and_then(|song| {
+                let key = song.cover_key.as_ref()?;
+                match covers.get(key) {
+                    Some((url, until)) => {
+                        song.artwork.clone_from(url);
+                        if url.is_none() {
+                            retry_at = Some(until);
+                        }
+                        None
+                    }
+                    None => Some(key.clone()),
+                }
+            });
             if song != published {
                 nonce += 1;
                 let nonce = nonce.to_string();
@@ -363,13 +392,30 @@ mod ipc {
                 return Ok(());
             }
 
-            tokio::select! {
-                biased;
-                _ = exit.changed() => {}
-                _ = state.changed() => {}
-                ready = pipe.fill_buf() => {
-                    ready?;
-                    timeout(IPC_TIMEOUT, receive(&mut pipe)).await??;
+            // Publish the text immediately. Drop the lookup on a change of state,
+            // including disconnect, so a late reply cannot replace a newer song.
+            // A long song may outlast a transient error. Re-evaluate the current
+            // album at expiry even when Discord and playback are otherwise idle.
+            let pending = lookup.is_some() || retry_at.is_some();
+            let search = async {
+                if let Some(key) = lookup {
+                    covers.fetch(key).await;
+                } else if let Some(until) = retry_at {
+                    tokio::time::sleep_until(until.into()).await;
+                }
+            };
+            tokio::pin!(search);
+            loop {
+                tokio::select! {
+                    biased;
+                    _ = exit.changed() => break,
+                    _ = state.changed() => break,
+                    _ = &mut search, if pending => break,
+                    ready = pipe.fill_buf() => {
+                        ready?;
+                        timeout(IPC_TIMEOUT, receive(&mut pipe)).await??;
+                        // Continue the same lookup across Discord pings.
+                    }
                 }
             }
         }
@@ -570,6 +616,7 @@ mod ipc {
                 album: "Album".into(),
                 track_id: "42".into(),
                 artwork: Some("https://is1-ssl.mzstatic.com/image/thumb/cover/512x512bb.jpg".into()),
+                cover_key: None,
                 url: Some("https://music.apple.com/us/song/title/42".into()),
                 playback_ms: Some((100_000, 300_000)),
                 status_display_type: 1,
@@ -852,6 +899,25 @@ mod tests {
         assert!(!same(&at(10_000), &presence(&settings, None, None)));
         assert!(!same(&at(10_000), &None));
         assert!(same(&None, &None));
+    }
+
+    #[test]
+    fn discord_metadata_is_literal_and_does_not_expand_nested_placeholders() {
+        let vars = TemplateVars {
+            title: "- {artist} -",
+            artist: "{album} {album}",
+            album: "{year}",
+            year: "2025",
+            ..Default::default()
+        };
+        assert_eq!(format_template("{title}", &vars), "- {artist} -");
+        assert_eq!(format_template("{artist} · {album} · {quality} · {year}", &vars), "{album} {album} · {year} · 2025");
+        assert_eq!(format_template("{x} {year} {title", &vars), "{x} 2025 {title");
+        assert_eq!(format_template("{title} — {quality} · {quality}", &vars), "- {artist} -");
+        assert_eq!(format_template("{quality} · {year}", &vars), "2025");
+        let huge = "🎵".repeat(50_000);
+        let line = format_template("a{title}", &TemplateVars { title: &huge, ..Default::default() });
+        assert!(line.len() <= 4096 && line.ends_with('🎵'));
     }
 
     #[test]

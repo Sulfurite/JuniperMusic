@@ -69,9 +69,17 @@ fn the_app_switches_to_english_and_back() {
     assert!(has(&names, &["Full-Screen Lyrics", "Artist Data", "Spicy Lyrics"]), "{names:?}");
     let descriptions = doc.texts(".market-description").join(" ");
     assert!(descriptions.contains("Smooth line changes"), "{descriptions}");
-    let updated = doc.texts(".market-updated");
+    click(&mut doc, ".market-search input");
+    for ch in "Beautiful Lyrics".chars() {
+        doc.key(dioxus::prelude::Key::Character(ch.to_string()), dioxus::prelude::Modifiers::empty());
+    }
+    click(&mut doc, ".market-card[data-key='beautiful-lyrics'] .market-open");
+    let updated = doc.texts(".market-detail .market-updated");
+    assert_eq!(updated.len(), 1);
     assert!(updated.iter().all(|text| text.starts_with("Updated: ") && text.ends_with(", 2026")), "{updated:?}");
     assert!(doc.texts(".market-tag").iter().any(|tag| tag == "lyrics"));
+
+    click(&mut doc, ".market-modal .icon-button");
 
     // And back to Russian.
     doc.update(|| ui.settings(|settings| settings.language = LanguageChoice::Russian));

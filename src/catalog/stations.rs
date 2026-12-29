@@ -20,6 +20,7 @@ impl Catalog {
 
     pub async fn wave_tracks(
         &self, mode: crate::model::WaveMode, seed: &Track, recent: &[String],
+        blocked: &[crate::model::BlockedArtist],
     ) -> Result<Vec<Track>, ApiError> {
         use crate::model::WaveMode;
         use rand::seq::SliceRandom;
@@ -36,7 +37,7 @@ impl Catalog {
         if matches!(mode, WaveMode::Flow | WaveMode::Discovery) {
             match tokio::time::timeout(Duration::from_secs(5), self.similar_tracks(seed)).await {
                 Ok(Ok(mut similar)) => {
-                    filter_similar(&mut similar, seed, recent, &owned);
+                    filter_similar(&mut similar, seed, recent, &owned, blocked);
                     if !similar.is_empty() {
                         return Ok(similar);
                     }
@@ -79,7 +80,8 @@ impl Catalog {
             candidates.into_iter().flat_map(|group| group.tracks).filter(|track| !owned.contains(track.id.as_str())).collect()
         };
         let mut seen = std::collections::HashSet::new();
-        tracks.retain(|track| track.in_catalog() && track.id != seed.id && seen.insert(track.id.clone()));
+        tracks.retain(|track| track.in_catalog() && track.id != seed.id
+            && !track.blocked(blocked) && seen.insert(track.id.clone()));
         if tracks.iter().any(|track| !recent.contains(&track.id)) {
             tracks.retain(|track| !recent.contains(&track.id));
         }
@@ -153,10 +155,11 @@ pub(super) fn station_songs(page: Envelope, store: &str) -> Vec<Track> {
         .collect()
 }
 
-fn filter_similar(tracks: &mut Vec<Track>, seed: &Track, recent: &[String], owned: &std::collections::HashSet<&str>) {
+fn filter_similar(tracks: &mut Vec<Track>, seed: &Track, recent: &[String],
+    owned: &std::collections::HashSet<&str>, blocked: &[crate::model::BlockedArtist]) {
     let mut seen = std::collections::HashSet::new();
     tracks.retain(|t| t.in_catalog() && t.id != seed.id && !recent.contains(&t.id)
-        && !owned.contains(t.id.as_str()) && seen.insert(t.id.clone()));
+        && !owned.contains(t.id.as_str()) && !t.blocked(blocked) && seen.insert(t.id.clone()));
     tracks.truncate(20);
 }
 
@@ -164,6 +167,22 @@ fn filter_similar(tracks: &mut Vec<Track>, seed: &Track, recent: &[String], owne
 fn discovery_preserves_station_order_without_owned_or_recent_songs() {
     let song = |id: &str| Track { id: id.into(), ..Default::default() };
     let mut tracks = ["1", "5", "2", "3", "5", "4", "i.9"].map(song).to_vec();
-    filter_similar(&mut tracks, &song("1"), &["2".into()], &["3"].into_iter().collect());
+    filter_similar(&mut tracks, &song("1"), &["2".into()], &["3"].into_iter().collect(), &[]);
     assert_eq!(tracks, [song("5"), song("4")]);
+}
+
+#[test]
+fn wave_removes_blocked_artists_before_limiting_results_and_choosing_a_fallback() {
+    let blocked = [crate::model::BlockedArtist { name: "Skipped".into(), id: String::new() }];
+    let mut tracks: Vec<_> = (1..=20).map(|id| Track {
+        id: id.to_string(), artist: "Skipped".into(), ..Default::default()
+    }).collect();
+    let mut with_match = tracks.clone();
+    with_match.push(Track { id: "21".into(), ..Default::default() });
+    for batch in [&mut tracks, &mut with_match] {
+        filter_similar(batch, &Track::default(), &[], &Default::default(), &blocked);
+    }
+    assert!(tracks.is_empty());
+    assert_eq!(with_match.len(), 1);
+    assert_eq!(with_match[0].id, "21");
 }

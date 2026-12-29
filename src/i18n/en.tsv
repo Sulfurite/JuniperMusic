@@ -608,7 +608,6 @@ discord статус presence активность профиль	discord status
 Цвета, акцент и плотность интерфейса.	Colors, accent and interface density.
 Чей каталог показывать в «Обзоре».	Which region’s catalog Browse shows.
 Что вы слушаете — в вашем профиле Discord.	What you're listening to, in your Discord profile.
-Что открывается после старта приложения.	What opens when the app starts.
 Шестизначный код с доверенного устройства	Six-digit code from a trusted device
 Экран при запуске	Start screen
 Это не ID приложения — используется встроенный.	That's not an application ID; the built-in one is used.
@@ -1008,12 +1007,11 @@ Spotify (из кэша)	Spotify (cached)
 Скрыть окно	Hide window
 Выход	Quit
 Системный трей	System tray
-Сворачивать в трей при закрытии окна	Minimize to tray on close
+Сворачивать в трей при закрытии	Minimize to tray on close
 Кнопка закрытия скрывает окно в область уведомлений вместо выхода.	Closing the window hides it to the notification area instead of quitting.
-Сворачивать в трей при автозапуске	Start in the tray at sign-in
+Запускать в трее	Start in the tray at sign-in
 Только при входе в Windows. При запуске вручную окно откроется как обычно.	Only when signing in to Windows. Opening the app manually shows the window as usual.
 Запускать вместе с Windows	Launch at Windows startup
-Автоматически запускать Juniper Music при входе в систему.	Start Juniper Music automatically when you sign in.
 Не удалось обновить автозапуск Windows.	Could not update Windows startup setting.
 Пауза при отключении аудиоустройства	Pause when audio device disconnects
 Приостанавливать воспроизведение, если наушники или колонки отключились.	Pause playback when headphones or speakers disconnect.
@@ -1205,9 +1203,13 @@ Apple Music не сохранил оценку. Состояние восста�
 Скачать для оффлайна	Download for offline
 Удалить из загруженных	Remove download
 Загружается…	Downloading…
+В очереди на скачивание	Queued for download
+Не удалось сохранить трек. Проверьте свободное место и доступ к папке кэша.	Could not save the track. Check free disk space and access to the cache folder.
+Не удалось получить аудио для скачивания. Проверьте доступность трека и выбранное качество.	Could not get audio for download. Check track availability and the selected quality.
 Доступно оффлайн	Available offline
 Для оффлайн-кэша обновите Native Core из полного архива Juniper Music.	To use offline cache, update Native Core from the full Juniper Music download.
 Трек сохранён для оффлайн-прослушивания.	Track saved for offline playback.
+Не удалось скачать трек для оффлайн-прослушивания.	Could not download the track for offline playback.
 Загрузка треков в оффлайн-кэш начата…	Downloading tracks to offline cache…
 Все треки уже загружены для оффлайна.	All tracks are already downloaded for offline playback.
 Трек удалён из оффлайн-кэша.	Track removed from offline cache.
@@ -1260,10 +1262,10 @@ Apple Music не сохранил оценку. Состояние восста�
 Формат статуса	Status format
 Доступные подстановки: {title}, {artist}, {album}, {quality}, {year}.	Available placeholders: {title}, {artist}, {album}, {quality}, {year}.
 Слушает {}	Listening to {}
-Строка 1 (заголовок)	Line 1 (details)
-Строка 2 (подзаголовок)	Line 2 (state)
+Заголовок	Title
+Подзаголовок	Subtitle
 Подпись обложки	Cover tooltip
-Текст в списке участников	Member list text
+В списке участников	Member list
 Исполнитель (строка 2)	Artist (line 2)
 Название (строка 1)	Title (line 1)
 Название приложения	App name
@@ -1318,5 +1320,13 @@ Apple Music не сохранил оценку. Состояние восста�
 Ничего не найдено.	Nothing found.
 Нет доступных песен после фильтрации.	No songs available after filtering.
 Заблокированные артисты	Blocked artists
+Показать длительность песни	Show song duration
+Показать оставшееся время	Show remaining time
 Разблокировать — {}	Unblock — {}
 Свой файл TTML	Own TTML file
+Повторяйте фрагмент трека или пропускайте выбранные участки.	Repeat part of a track or skip selected sections.
+Слушайте музыку синхронно с друзьями в комнате по коду.	Listen in sync with friends in a room you join with a code.
+Показывает дату релиза, тип альбома и лейбл рядом с треком.	Show the release date, album type and label next to a track.
+Сохраняет историю прослушиваний в вашем профиле Last.fm.	Save your listening history to Last.fm.
+Отправляет в ListenBrainz текущий трек и историю прослушиваний.	Share your current track and listening history with ListenBrainz.
+Добавляет полупрозрачные панели и мягкую подсветку обложки.	Add translucent panels and soft lighting from the artwork.

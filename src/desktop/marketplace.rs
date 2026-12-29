@@ -1,8 +1,5 @@
-//! Settings → Extensions: the extensions and themes Juniper implements, as a catalogue of cards
-//! with tabs, sorting and search. A card shows a preview rendered from the app itself, the
-//! original author, a short description and tags; its button turns the item on or off, and a
-//! click on the card opens its settings. Third-party packages (`plugins`) installed by the user
-//! are listed beside the built-in items, with a "Сторонний" badge.
+//! The catalogue lists extensions and themes. The detail dialog keeps the full preview,
+//! tags, date, permission review and settings for the selected package.
 
 use super::{
     Ui,
@@ -28,7 +25,7 @@ struct Info {
     name: &'static str,
     author: &'static str,
     description: &'static str,
-    tags: Vec<&'static str>,
+    tags: &'static [String],
     /// When the package last changed: year, month, day.
     updated: (u16, u8, u8),
     source: Option<&'static str>,
@@ -42,10 +39,14 @@ impl Item {
             name: manifest.display_name(),
             author: &manifest.author,
             description: manifest.display_description(),
-            tags: manifest.display_tags().iter().map(String::as_str).collect(),
-            updated: manifest.updated.as_deref().and_then(super::plugins::manifest::parse_date).unwrap_or((2000, 1, 1)),
+            tags: manifest.display_tags(),
+            updated: self.updated(),
             source: manifest.homepage.as_deref(),
         }
+    }
+
+    fn updated(self) -> (u16, u8, u8) {
+        self.0.manifest.updated.as_deref().and_then(super::plugins::manifest::parse_date).unwrap_or((2000, 1, 1))
     }
 
     fn is_theme(self) -> bool {
@@ -100,6 +101,14 @@ impl Item {
         self.0.manifest.id != features::theme_id(crate::model::Palette::Default)
     }
 
+    fn row(self, info: &Info) -> (&'static str, &'static str) {
+        if self.third_party() || self.is_theme() {
+            ("", info.description)
+        } else {
+            extension_row(info.key, info.description)
+        }
+    }
+
     fn matches(self, filter: &str) -> bool {
         if filter.is_empty() {
             return true;
@@ -107,9 +116,9 @@ impl Item {
         // The text of every language, so a search in either one finds the item.
         let info = self.info();
         let manifest = &self.0.manifest;
-        [info.name, info.author, info.description, &manifest.name, &manifest.description]
+        [info.name, info.author, info.description, self.row(&info).1, &manifest.name, &manifest.description]
             .into_iter()
-            .chain(info.tags.iter().copied())
+            .chain(info.tags.iter().map(String::as_str))
             .chain(manifest.tags.iter().map(String::as_str))
             .chain(manifest.translations.values().flat_map(|text| {
                 text.name.iter().chain(&text.description).chain(text.tags.iter().flatten()).map(String::as_str)
@@ -245,13 +254,12 @@ pub(super) fn listed(player: &Player, tab: Tab, sort: Sort, filter: &str) -> Vec
         })
         .filter(|item| item.matches(filter))
         .collect::<Vec<_>>();
-    let name = |item: &Item| item.info().name.to_lowercase();
+    // Cache one key per package. Comparing two rows must not rebuild their entire metadata.
+    let name = |item: &Item| item.0.manifest.display_name().to_lowercase();
     match sort {
-        Sort::Name => items.sort_by_key(name),
-        Sort::Updated => items.sort_by(|a, b| b.info().updated.cmp(&a.info().updated).then_with(|| name(a).cmp(&name(b)))),
-        Sort::Installed => items.sort_by(|a, b| {
-            b.installed(player).cmp(&a.installed(player)).then_with(|| name(a).cmp(&name(b)))
-        }),
+        Sort::Name => items.sort_by_cached_key(name),
+        Sort::Updated => items.sort_by_cached_key(|item| (std::cmp::Reverse(item.updated()), name(item))),
+        Sort::Installed => items.sort_by_cached_key(|item| (!item.installed(player), name(item))),
     }
     items
 }
@@ -324,7 +332,13 @@ pub(super) fn Marketplace() -> Element {
                     Placeholder { text: placeholder, shown: search.read().is_empty() }
                     input { r#type: "search", placeholder, "aria-label": placeholder,
                         value: "{search}", oninput: move |event| search.set(event.value()),
-                        onkeydown: move |event| event.stop_propagation(),
+                        onkeydown: move |event| {
+                            event.stop_propagation();
+                            if event.key() == Key::Escape && !search.read().is_empty() {
+                                event.prevent_default();
+                                search.set(String::new());
+                            }
+                        },
                     }
                 }
             }
@@ -339,7 +353,7 @@ pub(super) fn Marketplace() -> Element {
             } else {
                 div { class: "market-grid",
                     for (item, installed) in items {
-                        Card { key: "{item.info().key}", item, installed }
+                        Card { key: "{item.0.manifest.id}", item, installed }
                     }
                 }
             }
@@ -351,7 +365,7 @@ pub(super) fn Marketplace() -> Element {
 #[component]
 fn InstallState(item: Item, installed: bool, #[props(default)] detail: bool) -> Element {
     let ui = use_context::<Ui>();
-    let name = item.info().name;
+    let name = item.0.manifest.display_name();
     let review = !detail && (item.third_party() || item.0.wasm.is_some()) && !item.0.manifest.permissions.is_empty();
     let set = move |event: MouseEvent, on: bool| {
         event.stop_propagation();
@@ -378,25 +392,56 @@ fn InstallState(item: Item, installed: bool, #[props(default)] detail: bool) -> 
     }
 }
 
+/// Look up bundled symbols by manifest ID, independent of language and display name.
+/// Themes and user packages keep their own preview artwork.
+fn extension_row(key: &str, description: &'static str) -> (&'static str, &'static str) {
+    match key {
+        "loopy-loop" => ("M17 2l3 3-3 3M20 5H8a5 5 0 0 0-5 5v1m4 11-3-3 3-3m-3 3h12a5 5 0 0 0 5-5v-1", t("Повторяйте фрагмент трека или пропускайте выбранные участки.")),
+        "listen-together" => ("M3 16v-5a9 9 0 0 1 18 0v5M3 13a3 3 0 0 1 3-3h1v9H6a3 3 0 0 1-3-3zm18 0a3 3 0 0 0-3-3h-1v9h1a3 3 0 0 0 3-3zM11 12v3m2-4v5", t("Слушайте музыку синхронно с друзьями в комнате по коду.")),
+        "release-date" => ("M4 5h16a1 1 0 0 1 1 1v13a1 1 0 0 1-1 1H4a1 1 0 0 1-1-1V6a1 1 0 0 1 1-1zM8 3v4m8-4v4M3 10h18M7 14h2m4 0h4m-10 3h2", t("Показывает дату релиза, тип альбома и лейбл рядом с треком.")),
+        "lastfm" => ("M2 14a5 5 0 1 1 9.6-2l1.2 3.2a5 5 0 0 0 4.7 3.3c5.4 0 6.2-5 1-6.1l-1.6-.4c-4-.9-3.1-5.8.8-5.8 1.8 0 2.8 1 3.4 2.2M2 14a5 5 0 0 0 7.8 3.3", t("Сохраняет историю прослушиваний в вашем профиле Last.fm.")),
+        "listenbrainz" => ("M3 10v4m3-8v12m3-10v8m3-13v18m3-14v10m3-8v6m3-4v2", t("Отправляет в ListenBrainz текущий трек и историю прослушиваний.")),
+        "liquid-glass" => ("M3 10l9-5 9 5-9 5zM3 14l9 5 9-5M3 18l9 5 9-5", t("Добавляет полупрозрачные панели и мягкую подсветку обложки.")),
+        "artist-data" => ("M4 20v-1a6 6 0 0 1 12 0v1M14 7a4 4 0 1 1-8 0 4 4 0 0 1 8 0ZM18 10v4m3-7v10", description),
+        "beautiful-lyrics" => ("M3 5h18v12H9l-5 4v-4H3ZM7 9h10M7 13h6", description),
+        "cosmic-sky" => ("M12 2l2.4 7.6L22 12l-7.6 2.4L12 22l-2.4-7.6L2 12l7.6-2.4ZM19 2v4m-2-2h4", description),
+        "cosmic-motion" => ("M3 18l7-7m-2 9 4-4M2 13l4-4m9-7 1.8 5.2L22 9l-5.2 1.8L15 16l-1.8-5.2L8 9l5.2-1.8Z", description),
+        "smart-wave" => ("M2 12h3l3-7 4 14 4-14 3 7h3", description),
+        "lyric-stage" => ("M3 9V4h5m8 0h5v5M3 15v5h5m8 0h5v-5M8 10h8m-8 4h6", description),
+        "queue-time" => ("M3 6h16M3 11h7m-7 5h5m13 0a5 5 0 1 1-10 0 5 5 0 1 1 10 0Zm-5-3v3l2 1", description),
+        "spicy-lyrics" => ("M12 2c1 6-7 6-7 13a7 7 0 1 0 14 0c0-2-1-5-3-7 0 4-2 5-2 5 1-5 0-9-2-11Z", description),
+        "wave-player" => ("M4 4h16a2 2 0 0 1 2 2v12a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V6a2 2 0 0 1 2-2Zm7 7h8v6h-8Z", description),
+        _ => ("M4 4h6v6H4zM14 4h6v6h-6zM4 14h6v6H4zm13 0v6m-3-3h6", description),
+    }
+}
+
 #[component]
 fn Card(item: Item, installed: bool) -> Element {
     let info = item.info();
     let third_party = item.third_party();
+    let (symbol, description) = item.row(&info);
     rsx! {
         article { class: "market-card", "data-key": info.key, "data-installed": installed.to_string(),
             "data-source": if third_party { "third-party" } else { "built-in" },
             button { class: "market-open", "aria-label": tf("{}: подробнее", &[&info.name]),
                 onclick: move |_| *OPEN.write() = Some(item),
-                span { class: "market-preview",
-                    img { src: preview_url(info.key), alt: "", draggable: "false" }
+                span { class: "market-preview", "aria-hidden": "true",
+                    if symbol.is_empty() {
+                        img { src: preview_url(info.key), alt: "", draggable: "false" }
+                    } else {
+                        svg { class: "glyph", view_box: "0 0 24 24",
+                            path { d: symbol, stroke: "currentColor", stroke_width: "1.5",
+                                fill: "none", stroke_linecap: "round", stroke_linejoin: "round" }
+                        }
+                    }
                 }
-                strong { class: "market-name", "{info.name}" }
-                span { class: "market-author", "{info.author}" }
-                span { class: "market-description", title: "{info.description}", {card_text(info.description)} }
-                span { class: "market-updated", {tf("Обновлено: {}", &[&date_text(info.updated)])} }
-                span { class: "market-tags",
-                    if third_party { span { class: "market-tag market-third-party", {t("Сторонний")} } }
-                    for tag in info.tags.iter().copied() { span { key: "{tag}", class: "market-tag", "{tag}" } }
+                span { class: "market-copy",
+                    strong { class: "market-name", title: info.name, "{info.name}" }
+                    span { class: "market-byline",
+                        span { class: "market-author", "{info.author}" }
+                        if third_party { span { class: "market-tag market-third-party", {t("Сторонний")} } }
+                    }
+                    span { class: "market-description", title: info.description, "{description}" }
                 }
             }
             footer { class: "market-footer", InstallState { item, installed } }
@@ -430,7 +475,7 @@ pub(super) fn Detail() -> Element {
     rsx! {
         // `Modal`, with a class of its own: the page shows through Liquid Glass less here.
         div { class: "modal-shade", onclick: move |_| *OPEN.write() = None,
-          section { id: "market-dialog", tabindex: "-1", class: "modal market-modal", role: "dialog", "aria-modal": "true", "aria-label": info.name,
+          section { id: "market-dialog", tabindex: "-1", class: "modal market-modal settings-controls", role: "dialog", "aria-modal": "true", "aria-label": info.name,
             onclick: move |event| event.stop_propagation(),
             onkeydown: move |event| {
                 event.stop_propagation();
@@ -451,7 +496,7 @@ pub(super) fn Detail() -> Element {
                         span { class: "market-author", {tf("Автор: {}", &[&info.author])} }
                         span { class: "market-updated", {tf("Обновлено: {}", &[&date_text(info.updated)])} }
                         span { class: "market-tags",
-                            for tag in info.tags.iter().copied() { span { key: "{tag}", class: "market-tag", "{tag}" } }
+                            for (i, tag) in info.tags.iter().enumerate() { span { key: "{i}-{tag}", class: "market-tag", "{tag}" } }
                         }
                         p { class: "market-detail-description", "{info.description}" }
                         div { class: "market-footer", InstallState { item, installed, detail: true } }
@@ -594,20 +639,6 @@ fn FeatureOptions(
     }
 }
 
-/// Characters of a description a card shows: three lines of the narrowest card. Blitz has no
-/// `line-clamp` ellipsis, so the card cuts the text at a word and adds one itself; the details
-/// show all of it.
-const CARD_TEXT: usize = 96;
-
-fn card_text(text: &str) -> String {
-    if text.chars().count() <= CARD_TEXT {
-        return text.to_owned();
-    }
-    let cut: String = text.chars().take(CARD_TEXT).collect();
-    let cut = cut.rsplit_once(' ').map_or(cut.as_str(), |(head, _)| head);
-    format!("{}…", cut.trim_end_matches([',', ';', ':', ' ', '—', '-']))
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -641,6 +672,24 @@ mod tests {
     }
 
     #[test]
+    #[ignore = "local catalogue timing, use an optimized build"]
+    fn catalogue_sort_timing() {
+        let player = player();
+        for sort in Sort::ALL {
+            let mut times = Vec::new();
+            for _ in 0..9 {
+                let start = std::time::Instant::now();
+                for _ in 0..1000 {
+                    std::hint::black_box(listed(&player, Tab::Extensions, sort, ""));
+                }
+                times.push(start.elapsed().as_micros());
+            }
+            times.sort_unstable();
+            eprintln!("sort={} median_ns={}", sort.key(), times[4]);
+        }
+    }
+
+    #[test]
     fn dates_read_in_russian() {
         assert_eq!(date_text((2026, 12, 3)), "3 дек. 2026");
         assert_eq!(date_text((2026, 5, 21)), "21 мая 2026");
@@ -664,6 +713,7 @@ mod tests {
         assert_eq!(updated[0].info().key, "loopy-loop");
 
         // Search reaches names, authors and tags.
+        assert_eq!(keys(listed(&player, Tab::Extensions, Sort::Name, "повторяйте фрагмент")), ["loopy-loop"]);
         assert_eq!(keys(listed(&player, Tab::Extensions, Sort::Name, "nlovx")), ["cosmic-motion", "cosmic-sky"]);
         assert_eq!(names(listed(&player, Tab::Extensions, Sort::Name, "spicy")), ["Spicy Lyrics"]);
         assert!(keys(listed(&player, Tab::Extensions, Sort::Name, "очередь")).contains(&"queue-time"));

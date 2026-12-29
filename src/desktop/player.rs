@@ -369,6 +369,8 @@ pub(super) struct Player {
     pub(super) offline: crate::offline::OfflineIndex,
     pub(super) offline_pending: HashSet<String>,
     offline_queue: VecDeque<Track>,
+    offline_request: u64,
+    offline_failed: bool,
     pub(super) song_info_overrides: crate::catalog::SongInfoOverrides,
     pub(super) song_info_draft: Option<super::song_info::SongInfoDraft>,
     pub(super) cloud_uploading: bool,
@@ -511,6 +513,8 @@ impl Player {
             },
             offline_pending: HashSet::new(),
             offline_queue: VecDeque::new(),
+            offline_request: 0,
+            offline_failed: false,
             song_info_overrides: if has_engine {
                 crate::catalog::SongInfoOverrides::load(
                     &crate::catalog::SongInfoOverrides::default_path(),
@@ -826,8 +830,11 @@ impl Player {
                     self.save_offline_index();
                 }
             }
-            Event::OfflineDownloadFinished(track, quality, result) => {
-                self.offline_pending.remove(&track.id);
+            Event::OfflineDownloadFinished(request, track, quality, result) => {
+                // A cleared download and a later request can have the same song ID.
+                if request != self.offline_request || !self.offline_pending.remove(&track.id) {
+                    return;
+                }
                 match result {
                     Ok(bytes) => {
                         let now = time::OffsetDateTime::now_utc().unix_timestamp();
@@ -844,14 +851,29 @@ impl Player {
                             self.send(Command::DeleteOfflineTrack(id));
                         }
                         self.save_offline_index();
-                        if self.offline_queue.is_empty() && self.offline_pending.is_empty() {
+                        if self.offline_queue.is_empty() && !self.offline_failed {
                             self.notice(t("Трек сохранён для оффлайн-прослушивания."));
                         }
                     }
-                    Err(msg) => {
-                        self.offline_queue.clear();
-                        self.notice(msg);
+                    Err(err @ (CoreError::Unavailable | CoreError::OfflineSource | CoreError::Decode | CoreError::Unsupported)) => {
+                        self.offline_failed = true;
+                        self.notice(if err == CoreError::Unavailable {
+                            t("Не удалось скачать трек для оффлайн-прослушивания.")
+                        } else {
+                            err.message()
+                        });
                     }
+                    Err(err) => {
+                        self.offline_queue.clear();
+                        self.notice(if err == CoreError::Incompatible {
+                            t("Для оффлайн-кэша обновите Native Core из полного архива Juniper Music.")
+                        } else {
+                            err.message()
+                        });
+                    }
+                }
+                if self.offline_queue.is_empty() {
+                    self.offline_failed = false;
                 }
                 self.pump_offline_queue();
             }
@@ -1953,7 +1975,7 @@ impl Player {
             && let Some(track) =
                 self.settings
                     .queue
-                    .next(ended, self.settings.repeat, self.settings.shuffle)
+                    .next_allowed(ended, self.settings.repeat, self.settings.shuffle, &self.settings.blocked_artists)
         {
             self.launch(track);
             self.continue_station();
@@ -1977,6 +1999,7 @@ impl Player {
                 self.settings.extensions.wave_mode,
                 seed,
                 recent,
+                self.settings.blocked_artists.clone(),
             ));
         }
     }
@@ -2037,7 +2060,7 @@ impl Player {
             && self.position().saturating_sub(first) > RESTART_AFTER_MS
         {
             self.seek_to(first);
-        } else if let Some(track) = self.settings.queue.previous() {
+        } else if let Some(track) = self.settings.queue.previous(&self.settings.blocked_artists) {
             self.launch(track);
         }
     }
@@ -2361,14 +2384,18 @@ impl Player {
             self.notice(t("Для оффлайн-кэша обновите Native Core из полного архива Juniper Music."));
             return;
         }
-        let mut added = 0usize;
-        for track in tracks {
-            if track.playable() && !self.is_downloaded(&track.id) && !self.is_downloading(&track.id) {
-                self.offline_queue.push_back(track);
-                added += 1;
-            }
-        }
-        if added > 0 {
+        // Decide membership while the IDs can still be borrowed, then move the tracks
+        // in input order without cloning their metadata or rescanning the growing queue.
+        let mut known: HashSet<&str> = self.offline.entries.iter().map(|e| e.track.id.as_str())
+            .chain(self.offline_pending.iter().map(String::as_str))
+            .chain(self.offline_queue.iter().map(|track| track.id.as_str()))
+            .collect();
+        let add: Vec<_> = tracks.iter()
+            .map(|track| track.playable() && known.insert(&track.id))
+            .collect();
+        let before = self.offline_queue.len();
+        self.offline_queue.extend(tracks.into_iter().zip(add).filter_map(|(track, new)| new.then_some(track)));
+        if self.offline_queue.len() > before {
             self.notice(t("Загрузка треков в оффлайн-кэш начата…"));
             self.pump_offline_queue();
         } else {
@@ -2388,7 +2415,8 @@ impl Player {
             .offline_cache_limit_mb
             .saturating_mul(1024 * 1024);
         self.offline_pending.insert(track.id.clone());
-        self.send(Command::DownloadTrack(track, self.settings.quality, max_bytes));
+        self.offline_request = self.offline_request.wrapping_add(1);
+        self.send(Command::DownloadTrack(self.offline_request, track, self.settings.quality, max_bytes));
     }
 
     pub(super) fn delete_offline_track(&mut self, track_id: &str) {
@@ -2403,6 +2431,7 @@ impl Player {
     pub(super) fn clear_offline_cache(&mut self) {
         self.offline_queue.clear();
         self.offline_pending.clear();
+        self.offline_failed = false;
         self.offline.clear();
         self.save_offline_index();
         self.send(Command::ClearOfflineCache);
@@ -3288,6 +3317,82 @@ mod tests {
     }
 
     #[test]
+    fn late_download_after_clear_cannot_replace_the_new_job_or_stop_music() {
+        let mut p = signed_in();
+        p.play(song("1"));
+        p.state.status = Playback::Playing;
+        p.download_track(song("2"));
+        let old = p.offline_request;
+        p.clear_offline_cache();
+        p.download_tracks(vec![song("2"), song("3")]);
+        let quality = p.settings.quality;
+        for result in [Ok(10), Err(CoreError::Pipe)] {
+            p.receive(Event::OfflineDownloadFinished(old, song("2"), quality, result));
+            assert!(!p.is_downloaded("2"));
+            assert!(p.is_downloading("2") && p.is_downloading("3"));
+        }
+        p.receive(Event::OfflineDownloadFinished(p.offline_request, song("2"), quality, Err(CoreError::Decode)));
+        assert!(p.offline_pending.contains("3"));
+        p.receive(Event::OfflineDownloadFinished(p.offline_request, song("3"), quality, Ok(256)));
+        assert!(p.is_downloaded("3") && !p.is_downloaded("2"));
+        assert_eq!(p.settings.queue.current, Some(song("1")));
+        assert_eq!(p.state.status, Playback::Playing);
+    }
+
+    #[test]
+    fn offline_batch_preserves_order_across_cached_active_and_queued_tracks() {
+        let mut p = signed_in();
+        p.offline.entries.push(crate::offline::OfflineTrackRecord {
+            track: song("1"), quality: crate::model::Quality::Lossless, bytes: 42, downloaded_at: 1,
+        });
+        p.offline_pending.insert("2".into());
+        p.offline_queue.push_back(song("3"));
+        p.download_tracks(["1", "4", "2", "", "3", "4", "i.a123", "5"].map(song).into());
+        assert_eq!(p.offline_queue.iter().map(|t| t.id.as_str()).collect::<Vec<_>>(), ["3", "4", "i.a123", "5"]);
+        assert_eq!(p.offline_pending, HashSet::from(["2".to_owned()]));
+    }
+
+    #[test]
+    #[ignore = "timing of batch processing without disk or network"]
+    fn offline_batch_timings() {
+        for count in [1_000, 10_000] {
+            let mut p = signed_in();
+            p.offline_pending.insert("0".into());
+            let tracks: Vec<_> = (1..=count).map(|id| song(&id.to_string())).collect();
+            let input = tracks.clone();
+            let start = Instant::now();
+            let mut reference = VecDeque::<Track>::new();
+            for track in tracks {
+                if track.playable() && !p.is_downloaded(&track.id) && !p.offline_pending.contains(&track.id)
+                    && !reference.iter().any(|other| other.id == track.id) {
+                    reference.push_back(track);
+                }
+            }
+            let old = start.elapsed();
+            let start = Instant::now();
+            p.download_tracks(input);
+            let elapsed = start.elapsed();
+            assert_eq!(reference, p.offline_queue);
+            eprintln!("offline count={count} previous_us={} new_us={}", old.as_micros(), elapsed.as_micros());
+        }
+    }
+
+    #[test]
+    fn previous_does_not_turn_a_blocked_list_member_into_a_manual_request() {
+        let mut p = signed_in();
+        let blocked = Track { artist: "Blocked".into(), ..song("2") };
+        p.play_collection(vec![song("1"), blocked, song("3")], false);
+        p.next(true);
+        assert_eq!(p.settings.queue.current.as_ref().unwrap().id, "2");
+        p.toggle_block("", "Blocked");
+        p.previous();
+        assert_eq!(p.settings.queue.current, Some(song("1")));
+        assert!(!p.settings.queue.has_manual_tracks());
+        p.next(true);
+        assert_eq!(p.settings.queue.current, Some(song("3")));
+    }
+
+    #[test]
     fn replacing_lists_preserves_manual_order_and_skips_blocked_songs() {
         let mut p = signed_in();
         p.settings.confirm_queue = true;
@@ -3501,6 +3606,26 @@ mod tests {
         p.receive(Event::Playback(id, State::default()));
         p.receive(Event::Wave(id, WaveMode::Flow, Ok(vec![song("2")])));
         assert_eq!(p.settings.queue.current.unwrap().id, "2");
+    }
+
+    #[test]
+    fn autoplay_recovers_after_timeout_and_checks_the_latest_blocklist() {
+        let mut p = signed_in();
+        p.settings.extensions.wave_mode = WaveMode::Flow;
+        p.play(song("1"));
+        let id = p.generation;
+        p.next(false);
+        assert!(p.wave_pending);
+        p.receive(Event::Wave(id, WaveMode::Flow, Err(ApiError::Network)));
+        assert!(!p.wave_pending);
+        p.next(false);
+        assert!(p.wave_pending);
+        p.toggle_block("", "Blocked");
+        let skip = Track { artist: "Blocked".into(), ..song("2") };
+        p.receive(Event::Wave(id, WaveMode::Flow, Ok(vec![skip, song("3")])));
+        assert_eq!(p.settings.queue.current.as_ref().unwrap().id, "3");
+        assert!(p.settings.queue.upcoming.is_empty());
+        assert!(!p.wave_pending);
     }
 
     #[test]

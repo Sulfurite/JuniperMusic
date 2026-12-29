@@ -112,6 +112,41 @@ func TestOfflineStoreEncryptDecryptSeekAndTamperDetection(t *testing.T) {
 	}
 }
 
+func TestOfflineLossless24BitWholeFrames(t *testing.T) {
+	store := NewOfflineStore(t.TempDir())
+	format := codec.Format{Codec: "alac", SampleRate: 96000, Bits: 24, Channels: 2}
+	pcm := make([]byte, 96000*6)
+	for i := range pcm {
+		pcm[i] = byte(i)
+	}
+	_, err := store.Save(t.Context(), "123", "hires", 1000, func(onFmt func(codec.Format) error, onPCM func([]byte) error) error {
+		if err := onFmt(format); err != nil {
+			return err
+		}
+		return onPCM(pcm)
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, start := range []float64{0, .25, .5} {
+		track, _, err := store.Open("123", start)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var got bytes.Buffer
+		err = track.Decode(t.Context(), nil, func(codec.Format) error { return nil }, func(data []byte) error {
+			if len(data)%6 != 0 {
+				t.Fatalf("split 24-bit sample frame: %d bytes", len(data))
+			}
+			_, err := got.Write(data)
+			return err
+		})
+		if err != nil || !bytes.Equal(got.Bytes(), pcm[int(start*96000)*6:]) {
+			t.Fatalf("offline audio mismatch at %v: %v", start, err)
+		}
+	}
+}
+
 func TestOfflineStoreEnforceLimitAndPathSafety(t *testing.T) {
 	dir := t.TempDir()
 	store := NewOfflineStore(dir)

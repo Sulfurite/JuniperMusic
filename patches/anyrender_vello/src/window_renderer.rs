@@ -7,6 +7,7 @@ use rustc_hash::FxHashMap;
 
 use crate::image_cache::{ImageTextures, Uploads};
 use std::{
+    panic::{AssertUnwindSafe, catch_unwind},
     sync::{Arc, atomic::{self, AtomicBool, AtomicU64}},
     time::{Duration, Instant},
 };
@@ -320,6 +321,16 @@ impl VelloWindowRenderer {
 impl VelloWindowRenderer {
     /// Sets up the GPU device and surface for the window. Returns `false` if left suspended.
     fn try_resume(&mut self, window_handle: Arc<dyn WindowHandle>, width: u32, height: u32) -> bool {
+        // Some drivers report a lost device by unwinding during setup.
+        catch_unwind(AssertUnwindSafe(|| self.set_up(window_handle, width, height)))
+            .unwrap_or_else(|_| {
+                self.render_state = RenderState::Suspended;
+                self.failed("GPU setup panicked");
+                false
+            })
+    }
+
+    fn set_up(&mut self, window_handle: Arc<dyn WindowHandle>, width: u32, height: u32) -> bool {
         self.window_handle = Some(window_handle.clone());
         if width == 0 || height == 0 {
             health::BROKEN.store(true, atomic::Ordering::Relaxed);
@@ -513,11 +524,26 @@ impl WindowRenderer for VelloWindowRenderer {
             && let RenderState::Active(state) = &mut self.render_state
             && (state.render_surface.config.width, state.render_surface.config.height) != (width, height)
         {
-            state.render_surface.resize(width, height);
+            if catch_unwind(AssertUnwindSafe(|| state.render_surface.resize(width, height))).is_err() {
+                self.lost.store(true, atomic::Ordering::Relaxed);
+                self.failed("surface resize panicked");
+            }
         };
     }
 
     fn render<F: FnOnce(&mut Self::ScenePainter<'_>)>(&mut self, draw_fn: F) {
+        if catch_unwind(AssertUnwindSafe(|| self.draw_frame(draw_fn))).is_err() {
+            // Discard the partially recorded frame and request a device rebuild.
+            self.lost.store(true, atomic::Ordering::Relaxed);
+            self.scene = VelloScene::new();
+            self.splitter = Splitter::default();
+            self.failed("rendering panicked");
+        }
+    }
+}
+
+impl VelloWindowRenderer {
+    fn draw_frame<F: FnOnce(&mut <Self as WindowRenderer>::ScenePainter<'_>)>(&mut self, draw_fn: F) {
         let render_start = self.frame_probe.as_ref().map(|_| Instant::now());
         self.maintain();
         let RenderState::Active(state) = &mut self.render_state else {
@@ -656,4 +682,20 @@ impl WindowRenderer for VelloWindowRenderer {
         self.splitter.segments = segments;
         self.splitter.reset();
     }
+}
+
+#[test]
+fn unwind_in_frame_discards_frame_and_requests_recovery() {
+    // Drop the frame callback while suspended, so the test needs no window or GPU.
+    struct SimulatedFault;
+    impl Drop for SimulatedFault {
+        fn drop(&mut self) { panic!("simulated renderer failure"); }
+    }
+    let mut renderer = VelloWindowRenderer::new();
+    let fault = SimulatedFault;
+    renderer.render(move |_| drop(fault));
+    assert!(health::broken());
+    assert!(renderer.lost.load(atomic::Ordering::Relaxed));
+    assert_eq!(renderer.recovery.failures(), 1);
+    renderer.render(|_| {});
 }

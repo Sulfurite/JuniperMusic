@@ -105,7 +105,7 @@ body:has(#juniper[data-stars="true"]) { background: #050505; }
 }
 
 /* Lightweight black-glass controls: translucent fills, no per-row blur. */
-#juniper[data-stars="true"] :is(.now, .native-select) {
+#juniper[data-stars="true"] :is(.now, .native-select:not(.settings-controls *)) {
     background: linear-gradient(180deg, #2d2d2db8, #0c0c0cc7);
     box-shadow: 0 0 0 1px #ffffff0d;
     /* The release-date tab under the song card: its bottom edge, opaque over the sky. */

@@ -362,7 +362,24 @@ func decryptSample(data []byte, patterns []mp4.SubSamplePattern, tenc *mp4.TencB
 	}
 	return nil
 }
-func samples(ctx context.Context, emit func([]byte) error, format codec.Format, data []byte, offset uint64, entries []track, trex *mp4.TrexBox, keys Keys, decoder codec.PCMDecoder, trim *int64) error {
+// A padded final packet can contain more PCM than the timeline presents.
+// Never invent missing frames or discard a mismatch inside a lossless track.
+func presentedPCM(pcm []byte, format codec.Format, duration uint32, last bool) ([]byte, error) {
+	frameBytes := int(format.Channels) * int(format.Bits/8)
+	if frameBytes == 0 || len(pcm)%frameBytes != 0 {
+		return nil, errors.New("decoded frames differ from sample duration")
+	}
+	frames := uint32(len(pcm) / frameBytes)
+	if duration == 0 || duration == frames {
+		return pcm, nil
+	}
+	if duration > frames || !(format.Codec == "aac" || (last && format.Codec == "alac")) {
+		return nil, errors.New("decoded frames differ from sample duration")
+	}
+	return pcm[:int(duration)*frameBytes], nil
+}
+
+func samples(ctx context.Context, emit func([]byte) error, format codec.Format, data []byte, offset uint64, entries []track, trex *mp4.TrexBox, keys Keys, decoder codec.PCMDecoder, trim *int64, lastSegment bool) error {
 	reader := bytes.NewReader(data)
 	var fragment *mp4.Fragment
 	for reader.Len() > 0 {
@@ -431,16 +448,12 @@ func samples(ctx context.Context, emit func([]byte) error, format codec.Format, 
 				if e != nil {
 					return e
 				}
+				pcm, e = presentedPCM(pcm, format, s.Dur, lastSegment && reader.Len() == 0 && i == len(full)-1)
+				if e != nil {
+					return e
+				}
 				frameBytes := int(format.Channels) * int(format.Bits/8)
 				frames := len(pcm) / frameBytes
-				if s.Dur != 0 && uint32(frames) != s.Dur {
-					if format.Codec != "aac" || s.Dur > uint32(frames) {
-						return errors.New("decoded frames differ from sample duration")
-					}
-					// The final AAC packet can have less playable audio than a full frame.
-					frames = int(s.Dur)
-					pcm = pcm[:frames*frameBytes]
-				}
 				if *trim >= int64(frames) {
 					*trim -= int64(frames)
 					continue
@@ -464,6 +477,7 @@ func samples(ctx context.Context, emit func([]byte) error, format codec.Format, 
 }
 
 type Prepared struct {
+	turn           decoderTurn
 	trackID        string
 	start          float64
 	segments       []mediaRange
@@ -554,7 +568,8 @@ func (p *Prepared) Decode(ctx context.Context, keys Keys, onFormat func(codec.Fo
 	lastKey := ""
 	first := p.segments[0]
 	trim := max(0, int64(math.Round((p.start-first.Start)*float64(format.SampleRate))))
-	consume := func(segment mediaRange, data []byte) error {
+	remaining := len(p.segments)
+	decodeSegment := func(segment mediaRange, data []byte, emit func([]byte) error) error {
 		if e := ctx.Err(); e != nil {
 			return e
 		}
@@ -568,7 +583,17 @@ func (p *Prepared) Decode(ctx context.Context, keys Keys, onFormat func(codec.Fo
 			}
 			lastKey = segment.Key
 		}
-		return samples(ctx, emit, format, data, uint64(segment.Offset), entries, trex, keys, decoder, &trim)
+		remaining--
+		return samples(ctx, emit, format, data, uint64(segment.Offset), entries, trex, keys, decoder, &trim, remaining == 0)
+	}
+	consume := func(segment mediaRange, data []byte) error {
+		return p.turn.run(ctx, format, emit, func(switched bool, output func([]byte) error) error {
+			if switched {
+				// The SDK currently belongs to a different stream.
+				lastKey = ""
+			}
+			return decodeSegment(segment, data, output)
+		})
 	}
 	ready, done, release := prefetch(ctx, p.segments[1:])
 	defer func() { cancel(); <-done }()

@@ -93,7 +93,7 @@ impl Category {
         }
     }
 
-    /// The stroke and fill paths of the white symbol on the coloured tile.
+    /// Stroke and fill paths for the monochrome navigation glyphs.
     fn icon(self) -> (&'static str, &'static str) {
         match self {
             Self::General => ("M4 7h9m4 0h3M4 17h3m4 0h9M15 4.5v5M9 14.5v5", ""),
@@ -102,8 +102,8 @@ impl Category {
             Self::Lyrics => ("M4 5h16v11h-8l-5 4v-4H4zm4 5h8m-8 3h5", ""),
             Self::Extensions => ("M5 5h5v5H5zM14 5h5v5h-5zM5 14h5v5H5zM16.5 13.5v6M13.5 16.5h6", ""),
             Self::Discord => (
-                "M7.5 7h9a4.5 4.5 0 0 1 4.5 4.5v3a2.5 2.5 0 0 1-4.3 1.7L15 14.5H9l-1.7 1.7A2.5 2.5 0 0 1 3 14.5v-3A4.5 4.5 0 0 1 7.5 7ZM8.5 9.5v4M6.5 11.5h4",
-                "M16.6 10.4a1 1 0 1 1-2 0 1 1 0 0 1 2 0Zm1.6 2.6a1 1 0 1 1-2 0 1 1 0 0 1 2 0Z",
+                "M9.2 16.5 7.5 19q-3-.5-5-2Q1 12 4 6.5A14 14 0 0 1 8 5l1 1.5Q12 6 15 6.5L16 5a14 14 0 0 1 4 1.5Q23 12 21.5 17q-2 1.5-5 2l-1.7-2.5M6.5 15.5q5.5 3 11 0",
+                "M10 12a1.4 1.7 0 1 1-2.8 0 1.4 1.7 0 0 1 2.8 0M16.8 12a1.4 1.7 0 1 1-2.8 0 1.4 1.7 0 0 1 2.8 0",
             ),
             Self::Account => ("M16 8a4 4 0 1 1-8 0 4 4 0 0 1 8 0ZM5 20a7 7 0 0 1 14 0", ""),
         }
@@ -119,6 +119,40 @@ impl Category {
         }
     }
 
+    // Keep multi-word labels together and reuse their translations.
+    fn search_labels(self) -> &'static [&'static str] {
+        match self {
+            Self::General => &[
+                "Язык интерфейса", "Экран при запуске", "Запускать вместе с Windows",
+                "Системный трей", "Сворачивать в трей при закрытии", "Запускать в трее",
+                "Замена очереди", "Выход из приложения", "Поверх других окон",
+                "Проверять обновления", "Заблокированные артисты", "Журнал работы",
+                "Отчёт для разработчика",
+            ],
+            Self::Playback => &[
+                "Нормализация громкости", "Плавный переход", "Качество потока",
+                "Вывод звука", "Устройство воспроизведения", "Эксклюзивный режим WASAPI",
+                "Пауза при отключении аудиоустройства", "Включить эквалайзер", "Пресет эквалайзера",
+            ],
+            Self::Appearance => &[
+                "Масштаб интерфейса", "Цвет акцента", "Тема оформления", "Оформление",
+                "Свёрнутое боковое меню", "Компактные списки", "Клик по закреплённому",
+            ],
+            Self::Lyrics => &[
+                "Стиль текста", "Размер текста", "Количество строк", "Вторая строка",
+                "Размер шрифта", "Прозрачность фона", "Ширина окна", "Позиция окна",
+                "Приоритет источников", "Публикуемый ключ",
+            ],
+            Self::Extensions => &["Last.fm", "Lastfm", "ListenBrainz", "Loopy Loop", "Spicy Lyrics", "Beautiful Lyrics"],
+            Self::Discord => &[
+                "Показывать трек в Discord", "Формат статуса", "Заголовок", "Подзаголовок",
+                "Подпись обложки", "В списке участников", "Таймер трека", "ID приложения",
+                "Кнопка «Слушать в Apple Music»",
+            ],
+            Self::Account => &["Регион обзора", "Отправлять историю прослушиваний в Apple Music"],
+        }
+    }
+
     fn matches(self, filter: &str) -> bool {
         filter.is_empty()
             || [
@@ -130,18 +164,18 @@ impl Category {
                 t(self.extra_keywords()),
             ]
                 .into_iter()
+                .chain(self.search_labels().iter().flat_map(|&key| [key, t(key)]))
                 .any(|text| text.to_lowercase().contains(filter))
     }
 }
 
-/// The coloured tile with the symbol of a settings page, as in System Settings.
 #[component]
 fn SectionIcon(category: Category) -> Element {
     let (stroke, fill) = category.icon();
     rsx! {
         span { class: "settings-icon", "data-section": category.key(), "aria-hidden": "true",
             svg { class: "glyph", view_box: "0 0 24 24",
-                path { d: stroke, fill: "none", stroke: "currentColor", stroke_width: "1.9", stroke_linecap: "round", stroke_linejoin: "round" }
+                path { d: stroke, fill: "none", stroke: "currentColor", stroke_width: "1.65", stroke_linecap: "round", stroke_linejoin: "round" }
                 if !fill.is_empty() { path { d: fill, fill: "currentColor" } }
             }
         }
@@ -159,9 +193,9 @@ pub(super) fn Preferences(connections: bool) -> Element {
             Category::General
         }
     });
-    // Settings → Appearance sends the user to the themes of the catalogue.
-    use_context_provider(|| category);
     let mut search = use_signal(String::new);
+    let mut expanded = use_signal(|| false);
+    let indicator = if expanded() { "up" } else { "down" };
     let filter = search().trim().to_lowercase();
     let items = Category::ALL
         .into_iter()
@@ -173,41 +207,66 @@ pub(super) fn Preferences(connections: bool) -> Element {
         items.first().copied()
     };
     rsx! {
-        h1 { {t("Настройки")} }
-        div { class: "settings-layout", "data-section": selected.map(Category::key),
-            nav { class: "settings-nav", "aria-label": t("Разделы настроек"),
+        div { class: "settings-layout settings-controls", "data-section": selected.map(Category::key),
+            nav { class: "settings-nav", "aria-label": t("Разделы настроек"), "data-open": expanded().to_string(),
+                h1 { {t("Настройки")} }
+                button { class: "settings-picker", "aria-expanded": expanded().to_string(),
+                    "aria-controls": "settings-sections", title: t("Разделы настроек"),
+                    onclick: move |_| expanded.toggle(),
+                    if let Some(item) = selected { SectionIcon { category: item } }
+                    span { {selected.map_or(t("Настройки"), Category::label)} }
+                    Glyph { name: indicator }
+                }
                 label { class: "search-field",
                     Glyph { name: "search" }
-                    Placeholder { text: t("Поиск"), shown: search.read().is_empty() }
-                    input { r#type: "search", placeholder: t("Поиск"), "aria-label": t("Поиск настроек"),
-                        value: "{search}", oninput: move |event| search.set(event.value()),
-                        onkeydown: move |event| event.stop_propagation(),
+                    Placeholder { text: t("Поиск настроек"), shown: search.read().is_empty() }
+                    input { r#type: "search", placeholder: t("Поиск настроек"), "aria-label": t("Поиск настроек"),
+                        value: "{search}", oninput: move |event| {
+                            search.set(event.value());
+                            expanded.set(false);
+                        },
+                        onkeydown: move |event| {
+                            event.stop_propagation();
+                            if event.key() == Key::Escape {
+                                event.prevent_default();
+                                search.set(String::new());
+                                expanded.set(false);
+                            }
+                        },
                     }
                 }
-                div { class: "settings-tabs",
+                div { class: "settings-tabs", id: "settings-sections",
                     for item in items {
                         button { key: "{item.key()}", class: "settings-tab", "data-section": item.key(),
                             "aria-current": if selected == Some(item) { "page" } else { "false" },
-                            onclick: move |_| category.set(item),
+                            onclick: move |_| {
+                                category.set(item);
+                                expanded.set(false);
+                            },
                             SectionIcon { category: item }
                             span { "{item.label()}" }
                         }
                     }
                 }
             }
-            section { class: "settings-detail", "data-section": selected.map(Category::key),
+            // Remount the scroll container only when changing sections, never while editing.
+            for key in [selected.map_or("empty", Category::key)] {
+            section { key: "{key}", class: "settings-detail", "data-section": selected.map(Category::key),
                 if let Some(selected) = selected {
-                    header { class: "settings-header",
-                        SectionIcon { category: selected }
-                        div { class: "settings-heading",
-                            h2 { "{selected.label()}" }
-                            p { "{selected.summary()}" }
-                        }
+                    header { class: "settings-header settings-heading",
+                        h2 { "aria-description": selected.summary(), "{selected.label()}" }
                     }
                     match selected {
                         Category::General => rsx! { GeneralSettings {} },
                         Category::Playback => rsx! { AudioSettings {} },
-                        Category::Appearance => rsx! { AppearanceSettings {} },
+                        Category::Appearance => rsx! {
+                            AppearanceSettings { open_themes: move |_| {
+                                // A filter such as "цвет" excludes the destination section.
+                                search.set(String::new());
+                                category.set(Category::Extensions);
+                                *super::marketplace::TAB.write() = super::marketplace::Tab::Themes;
+                            } }
+                        },
                         Category::Lyrics => rsx! { LyricsSettings {} },
                         Category::Extensions => rsx! { super::marketplace::Marketplace {} },
                         Category::Discord => rsx! { DiscordSettings {} },
@@ -216,6 +275,7 @@ pub(super) fn Preferences(connections: bool) -> Element {
                 } else {
                     p { class: "settings-empty", {t("Ничего не найдено. Попробуйте другое слово.")} }
                 }
+            }
             }
         }
     }
@@ -249,7 +309,7 @@ fn GeneralSettings() -> Element {
             }
         }
         Group { title: t("Запуск"),
-            SettingRow { label: t("Экран при запуске"), hint: t("Что открывается после старта приложения."), dropdown: true,
+            SettingRow { label: t("Экран при запуске"), dropdown: true,
                 Dropdown { label: t("Экран при запуске"),
                     value: match player.settings.start_page { StartPage::Home => "home", StartPage::Browse => "browse", StartPage::Library => "library" },
                     change: move |value: String| match value.as_str() {
@@ -267,7 +327,6 @@ fn GeneralSettings() -> Element {
             }
             Switch {
                 label: t("Запускать вместе с Windows"),
-                hint: t("Автоматически запускать Juniper Music при входе в систему."),
                 checked: player.settings.launch_at_startup,
                 change: move |checked| {
                     match super::tray::set_launch_at_startup(checked) {
@@ -282,13 +341,13 @@ fn GeneralSettings() -> Element {
         }
         Group { title: t("Системный трей"),
             Switch {
-                label: t("Сворачивать в трей при закрытии окна"),
+                label: t("Сворачивать в трей при закрытии"),
                 hint: t("Кнопка закрытия скрывает окно в область уведомлений вместо выхода."),
                 checked: player.settings.minimize_to_tray,
                 change: move |checked| ui.settings(|s| s.minimize_to_tray = checked),
             }
             Switch {
-                label: t("Сворачивать в трей при автозапуске"),
+                label: t("Запускать в трее"),
                 hint: t("Только при входе в Windows. При запуске вручную окно откроется как обычно."),
                 checked: player.settings.start_minimized_to_tray,
                 change: move |checked| ui.settings(|s| s.start_minimized_to_tray = checked),
@@ -485,21 +544,15 @@ fn Hotkeys() -> Element {
 }
 
 #[component]
-fn AppearanceSettings() -> Element {
+fn AppearanceSettings(open_themes: EventHandler<()>) -> Element {
     let ui = use_context::<Ui>();
-    let category = try_use_context::<Signal<Category>>();
     let _ = ui.structure.read();
     let player = ui.player.peek();
     rsx! {
         Group { title: t("Тема"),
             SettingRow { label: t("Тема оформления"), hint: t("Темы ставятся и меняются в каталоге расширений и тем."),
                 button { class: "button theme-catalogue",
-                    onclick: move |_| {
-                        *super::marketplace::TAB.write() = super::marketplace::Tab::Themes;
-                        if let Some(mut category) = category {
-                            category.set(Category::Extensions);
-                        }
-                    },
+                    onclick: move |_| open_themes.call(()),
                     {t("Открыть темы")}
                 }
             }
@@ -522,7 +575,7 @@ fn AppearanceSettings() -> Element {
                         ].into(),
                     }
                 }
-                SettingRow { label: t("Цвет акцента"), hint: t("Кнопки, переключатели и выделение."),
+                SettingRow { label: t("Цвет акцента"), field: true, hint: t("Кнопки, переключатели и выделение."),
                     AccentColor { color: player.settings.accent }
                 }
             }
@@ -1297,10 +1350,11 @@ pub(super) fn SettingRow(
     #[props(into)] label: String,
     #[props(into)] hint: Option<String>,
     #[props(default)] dropdown: bool,
+    #[props(default)] field: bool,
     children: Element,
 ) -> Element {
     rsx! {
-        div { class: "setting-row", "data-layout": dropdown.then_some("dropdown"),
+        div { class: "setting-row", "data-layout": if dropdown { Some("dropdown") } else { field.then_some("field") },
             SettingText { label, hint }
             div { class: "setting-control", "data-dropdown": dropdown.then_some("true"), {children} }
         }
@@ -1488,6 +1542,7 @@ fn AudioSettings() -> Element {
                 },
                 div { class: "audio-device-control",
                     Dropdown { label: t("Устройство воспроизведения"), value: selected_device.clone(),
+                        compact_label: (selected_device == "default").then(|| t("Как в системе")),
                         disabled: device_selection_disabled,
                         change: move |value: String| {
                             ui.update(|p| {
@@ -1783,7 +1838,7 @@ fn DiscordSettings() -> Element {
         t("Необязательно. Пустое поле — приложение Juniper Music.")
     };
     rsx! {
-        Group { title: t("Статус в Discord"),
+        section { class: "group-card discord-status", "aria-label": t("Статус в Discord"),
             Switch { label: t("Показывать трек в Discord"), hint: t("Название, исполнитель и обложка в вашем профиле."),
                 checked: enabled, change: move |checked| ui.settings(|s| s.discord_enabled = checked) }
             if enabled {
@@ -1793,24 +1848,6 @@ fn DiscordSettings() -> Element {
                         "{state}"
                     }
                 }
-            }
-        }
-        Disclosure { label: t("Дополнительно"), hint: t("Своё приложение Discord вместо встроенного."), open: !raw.is_empty(),
-            SettingRow { label: t("ID приложения"), hint: id_hint,
-                span { class: "native-field id-field",
-                    Placeholder { text: t("Встроенный"), shown: raw.is_empty() }
-                    input { r#type: "text", maxlength: "20", inputmode: "numeric", placeholder: t("Встроенный"),
-                        "aria-label": t("Свой ID приложения Discord"),
-                        value: "{player.settings.discord_id}", onkeydown: move |event| event.stop_propagation(),
-                        oninput: move |event| ui.settings(|s| s.discord_id = event.value().trim().to_owned()),
-                    }
-                }
-            }
-            SettingRow { label: "Discord Developer Portal", hint: t("Здесь создаётся своё приложение и его ID."),
-                if !raw.is_empty() {
-                    button { class: "button", onclick: move |_| ui.settings(|s| s.discord_id.clear()), {t("Сбросить")} }
-                }
-                button { class: "button", onclick: move |_| { crate::desktop::open_external("https://discord.com/developers/applications"); }, {t("Открыть")} }
             }
         }
         if enabled {
@@ -1828,7 +1865,7 @@ fn DiscordSettings() -> Element {
                     artist: sample_track.map_or("Muse", |t| t.artist.as_str()),
                     album: sample_track.map_or("Black Holes and Revelations", |t| t.album.as_str()),
                     quality: preview_quality,
-                    year: sample_track.filter(|t| !t.year.is_empty()).map_or("2006", |t| t.year.as_str()),
+                    year: sample_track.map_or("2006", |t| t.year.as_str()),
                 };
                 let (preview_line1, preview_line2, preview_large) = discord::format_song_lines(&fmt, &vars);
                 let is_default = fmt == crate::model::DiscordFormatSettings::default();
@@ -1841,43 +1878,46 @@ fn DiscordSettings() -> Element {
                     Group {
                         title: t("Формат статуса"),
                         note: Some(t("Доступные подстановки: {title}, {artist}, {album}, {quality}, {year}.").to_owned()),
-                        div { class: "discord-preview",
-                            span { class: "discord-preview-eyebrow",
-                                {tf("Слушает {}", &[&status_line])}
+                        div { class: "discord-preview", title: tf("Слушает {}", &[&status_line]),
+                            span { class: "discord-wave", "aria-hidden": "true", Glyph { name: "audio-wave" } }
+                            div { class: "discord-preview-text",
+                                strong { "{preview_line1}" }
+                                if !preview_line2.is_empty() { span { "{preview_line2}" } }
+                                if !preview_large.is_empty() { span { "{preview_large}" } }
                             }
-                            strong { class: "discord-preview-line1", "{preview_line1}" }
-                            if !preview_line2.is_empty() {
-                                span { class: "discord-preview-line2", "{preview_line2}" }
-                            }
-                            if !preview_large.is_empty() {
-                                span { class: "discord-preview-album", "{preview_large}" }
+                            if !is_default {
+                                button {
+                                    class: "button discord-reset",
+                                    onclick: move |_| ui.settings(|s| s.discord_format = crate::model::DiscordFormatSettings::default()),
+                                    {t("Сбросить формат")}
+                                }
                             }
                         }
-                        SettingRow { label: t("Строка 1 (заголовок)"),
+                        SettingRow { label: t("Заголовок"), field: true,
                             span { class: "native-field discord-template-field",
                                 input {
                                     r#type: "text",
                                     maxlength: "128",
-                                    "aria-label": t("Строка 1 (заголовок)"),
+                                    "aria-label": t("Заголовок"),
                                     value: "{fmt.line1_template}",
                                     onkeydown: move |event| event.stop_propagation(),
                                     oninput: move |event| ui.settings(|s| s.discord_format.line1_template = event.value()),
                                 }
                             }
                         }
-                        SettingRow { label: t("Строка 2 (подзаголовок)"),
+                        SettingRow { label: t("Подзаголовок"), field: true,
                             span { class: "native-field discord-template-field",
                                 input {
                                     r#type: "text",
                                     maxlength: "128",
-                                    "aria-label": t("Строка 2 (подзаголовок)"),
+                                    "aria-label": t("Подзаголовок"),
                                     value: "{fmt.line2_template}",
                                     onkeydown: move |event| event.stop_propagation(),
                                     oninput: move |event| ui.settings(|s| s.discord_format.line2_template = event.value()),
                                 }
                             }
                         }
-                        SettingRow { label: t("Подпись обложки"),
+                        SettingRow { label: t("Подпись обложки"), field: true,
                             span { class: "native-field discord-template-field",
                                 input {
                                     r#type: "text",
@@ -1889,9 +1929,9 @@ fn DiscordSettings() -> Element {
                                 }
                             }
                         }
-                        SettingRow { label: t("Текст в списке участников"), dropdown: true,
+                        SettingRow { label: t("В списке участников"), dropdown: true,
                             Dropdown {
-                                label: t("Текст в списке участников"),
+                                label: t("В списке участников"),
                                 value: fmt.status_display.key(),
                                 change: move |value: String| {
                                     if let Some(mode) = crate::model::DiscordStatusDisplay::from_key(&value) {
@@ -1924,17 +1964,26 @@ fn DiscordSettings() -> Element {
                             checked: fmt.show_button,
                             change: move |checked| ui.settings(|s| s.discord_format.show_button = checked),
                         }
-                        if !is_default {
-                            div { class: "group-actions",
-                                button {
-                                    class: "button",
-                                    onclick: move |_| ui.settings(|s| s.discord_format = crate::model::DiscordFormatSettings::default()),
-                                    {t("Сбросить формат")}
-                                }
-                            }
-                        }
                     }
                 }
+            }
+        }
+        Disclosure { label: t("Дополнительно"), hint: t("Своё приложение Discord вместо встроенного."), open: !raw.is_empty(),
+            SettingRow { label: t("ID приложения"), field: true, hint: id_hint,
+                span { class: "native-field id-field",
+                    Placeholder { text: t("Встроенный"), shown: raw.is_empty() }
+                    input { r#type: "text", maxlength: "20", inputmode: "numeric", placeholder: t("Встроенный"),
+                        "aria-label": t("Свой ID приложения Discord"),
+                        value: "{player.settings.discord_id}", onkeydown: move |event| event.stop_propagation(),
+                        oninput: move |event| ui.settings(|s| s.discord_id = event.value().trim().to_owned()),
+                    }
+                }
+            }
+            SettingRow { label: "Discord Developer Portal", hint: t("Здесь создаётся своё приложение и его ID."),
+                if !raw.is_empty() {
+                    button { class: "button", onclick: move |_| ui.settings(|s| s.discord_id.clear()), {t("Сбросить")} }
+                }
+                button { class: "button", onclick: move |_| { crate::desktop::open_external("https://discord.com/developers/applications"); }, {t("Открыть")} }
             }
         }
     }
@@ -2115,6 +2164,11 @@ mod tests {
         assert_eq!(found("клавиши"), [Category::General]);
         assert_eq!(found("громкость"), [Category::Playback]);
         assert!(found("акцент").contains(&Category::Appearance));
+        assert_eq!(found("масштаб интерфейса"), [Category::Appearance]);
+        assert_eq!(found("таймер трека"), [Category::Discord]);
+        assert_eq!(found("подпись обложки"), [Category::Discord]);
+        assert_eq!(found("last.fm"), [Category::Extensions]);
+        assert_eq!(found("устройство воспроизведения"), [Category::Playback]);
         assert!(found("нет такого").is_empty());
     }
 
@@ -2153,7 +2207,7 @@ mod tests {
             rsx! {
                 div { class: "app", "data-renderer": "native", "data-content-width": breakpoints,
                     style: "--window-width:{width}px;--window-height:740px;--cq:{content / 100.0}px;display:block;overflow:auto;",
-                    main { class: "content", style: "padding:20px 40px;", Preferences { connections: false } }
+                    main { class: "content settings-content split-content", style: "height:100%;padding:20px 40px;", Preferences { connections: false } }
                 }
             }
         }
@@ -2195,7 +2249,9 @@ mod tests {
                 assert_eq!(doc.text(".settings-heading h2").as_deref(), Some(category.label()));
                 let tab = sized(doc.rect(".settings-tab[aria-current=\"page\"]"), "the current tab");
                 assert!(tab.height >= 30.0 && tab.width >= 150.0, "{tab:?}");
-                sized(doc.rect(".settings-header .settings-icon"), "the page icon");
+                let icon = sized(doc.rect(".settings-tab[aria-current='page'] .settings-icon .glyph"), "the section icon");
+                assert!(icon.width >= 18.0 && icon.width <= tab.height);
+                assert!(doc.rect(".settings-header .settings-icon").is_none());
                 if category != Category::Extensions {
                     let card = sized(doc.rect(".settings-detail .group-card"), "a card");
                     let row = sized(doc.rect(".settings-detail .group-card > .setting-row"), "a row");
@@ -2206,7 +2262,7 @@ mod tests {
                     (".settings-detail .native-select", 150.0, 30.0),
                     (".settings-detail .native-slider", 100.0, 18.0),
                     (".settings-detail .theme-choice", 90.0, 50.0),
-                    (".settings-detail .market-card", 150.0, 300.0),
+                    (".settings-detail .market-card", 500.0, 90.0),
                 ] {
                     if let Some(rect) = doc.rect(selector) {
                         assert!(rect.width >= width && rect.height >= height, "{selector} on {key}: {rect:?}");
@@ -2234,13 +2290,17 @@ mod tests {
             let label = sized(doc.rect(".settings-detail .setting-label"), "the switch label");
             let card = sized(doc.rect(".settings-detail .group-card"), "the card");
             let inset = card.x + card.width - (switch.x + switch.width);
-            assert!((15.0..=18.0).contains(&inset), "the switch sits on the right: {switch:?} {card:?}");
+            assert!((18.0..=20.0).contains(&inset), "the switch sits on the right: {switch:?} {card:?}");
             assert!(label.x < switch.x && (label.x - row.x).abs() <= 1.0, "{label:?} {row:?}");
             assert_eq!(doc.text(".settings-detail .setting-label").as_deref(), Some("Показывать трек в Discord"));
             let badge = sized(doc.rect(".status-badge"), "the connection state");
             assert!(badge.width > 40.0);
             assert!(doc.rect(".id-field").is_none(), "the custom ID stays folded");
 
+            doc.scroll(".settings-detail", 0., 1000.);
+            let toggle = sized(doc.rect(".disclosure-toggle"), "advanced settings");
+            let detail = sized(doc.rect(".settings-detail"), "the scroll pane");
+            assert!(toggle.y >= detail.y && toggle.y + toggle.height <= detail.y + detail.height + 1.);
             click(&mut doc, ".disclosure-toggle");
             let field = sized(doc.rect(".id-field"), "the ID field");
             let input = sized(doc.rect(".id-field input"), "the ID input");
@@ -2248,6 +2308,7 @@ mod tests {
             click(&mut doc, ".disclosure-toggle");
             assert!(doc.rect(".id-field").is_none());
 
+            doc.scroll(".settings-detail", 0., -1000.);
             click(&mut doc, ".settings-detail .toggle-switch");
             assert!(!doc.update(|| ui.player.peek().settings.discord_enabled));
             assert!(doc.rect(".status-badge").is_none());
@@ -2258,15 +2319,94 @@ mod tests {
         }
 
         #[test]
+        fn opening_themes_from_filtered_appearance_reaches_the_catalogue() {
+            let (mut doc, runtime) = render(1100, "");
+            let _guard = runtime.enter();
+            click(&mut doc, ".settings-nav input");
+            for ch in "цвет".chars() {
+                doc.key(Key::Character(ch.to_string()), Modifiers::empty());
+            }
+            assert!(doc.rect(".settings-tab[data-section='extensions']").is_none());
+            click(&mut doc, ".theme-catalogue");
+            assert!(doc.rect(".market-tab[data-tab='themes'][aria-selected='true']").is_some());
+            assert_eq!(doc.rects(".settings-tab").len(), Category::ALL.len());
+            doc.assert_tree_consistent();
+        }
+
+        #[test]
+        fn discord_preview_never_invents_a_year_for_a_real_track() {
+            let (mut doc, runtime) = render(1100, "");
+            let _guard = runtime.enter();
+            let ui = UI.get().unwrap();
+            doc.update(|| ui.settings(|s| {
+                s.discord_enabled = true;
+                s.discord_format.line1_template = "{title} · {year}".into();
+                s.queue.current = Some(crate::model::Track { title: "Unknown year".into(), ..Default::default() });
+            }));
+            click(&mut doc, ".settings-tab[data-section='discord']");
+            assert_eq!(doc.text(".discord-preview strong").as_deref(), Some("Unknown year"));
+        }
+
+        #[test]
+        fn discord_fields_stay_aligned_while_editing_and_changing_songs() {
+            for (width, breaks) in [(1180, ""), (740, "690 790"), (490, "430 515 525 640 690 790")] {
+                let (mut doc, runtime) = render(width, breaks);
+                let _guard = runtime.enter();
+                let ui = UI.get().unwrap();
+                if width == 490 { click(&mut doc, ".settings-picker"); }
+                click(&mut doc, ".settings-tab[data-section='discord']");
+                let detail = doc.rect(".settings-detail").unwrap();
+                let fields = |doc: &Headless| {
+                    let mut controls = doc.rects(".discord-template-field");
+                    controls.extend(doc.rects(".settings-detail .native-select"));
+                    assert_eq!(controls.len(), 5);
+                    let first = &controls[0];
+                    for field in &controls {
+                        assert!(field.width >= 150.0 && field.height >= 32.0, "{width}: {field:?}");
+                        assert!((first.x - field.x).abs() < 1.0 && (first.width - field.width).abs() < 1.0
+                            && (first.height - field.height).abs() < 1.0, "{width}: {first:?} vs {field:?}");
+                        assert!(field.x >= detail.x && field.x + field.width <= detail.x + detail.width + 0.5);
+                    }
+                    controls.iter().map(|field| field.y.round() as i32).collect::<Vec<_>>()
+                };
+                let original = fields(&doc);
+                let bottom = doc.rect(".disclosure-toggle").unwrap().y;
+                doc.update(|| ui.settings(|s| {
+                    s.discord_format.line2_template.clear();
+                    s.discord_format.large_text_template.clear();
+                    s.queue.current = Some(crate::model::Track {
+                        title: "Трек с очень длинным названием ".repeat(30),
+                        ..Default::default()
+                    });
+                }));
+                assert!(doc.rect(".discord-reset").is_some());
+                assert_eq!(original, fields(&doc));
+                assert!((bottom - doc.rect(".disclosure-toggle").unwrap().y).abs() < 0.5);
+                if width >= 740 {
+                    click(&mut doc, ".discord-reset");
+                    assert!(doc.rect(".discord-reset").is_none());
+                    click(&mut doc, ".discord-template-field input");
+                    doc.key(Key::Character("x".into()), Modifiers::empty());
+                    assert!(ui.player.peek().settings.discord_format.line1_template.contains('x'));
+                    assert_eq!(original, fields(&doc));
+                }
+                doc.assert_tree_consistent();
+            }
+        }
+
+        #[test]
         fn narrow_windows_put_the_sections_above_the_page() {
-            let (doc, runtime) = render(560, "430 515 525 640");
+            let (mut doc, runtime) = render(560, "515 525 640 690 790");
             let _guard = runtime.enter();
             let nav = sized(doc.rect(".settings-nav"), "the section list");
             let detail = sized(doc.rect(".settings-detail"), "the page");
             assert!(detail.y >= nav.y + nav.height - 0.5, "{nav:?} above {detail:?}");
+            assert!(detail.y < 120.0, "{detail:?}");
+            click(&mut doc, ".settings-picker");
             let first = sized(doc.rect(".settings-tab[data-section=\"general\"]"), "a tab");
             let second = sized(doc.rect(".settings-tab[data-section=\"playback\"]"), "a tab");
             assert!((first.y - second.y).abs() < 1.0 && second.x > first.x, "two columns: {first:?} {second:?}");
+            click(&mut doc, ".settings-tab[data-section='general']");
             let select = sized(doc.rect(".settings-detail .native-select"), "the start page dropdown");
             assert!(select.x + select.width <= detail.x + detail.width + 0.5, "{select:?} in {detail:?}");
         }

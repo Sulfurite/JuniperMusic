@@ -8,7 +8,6 @@ use super::{
     controls::{Glyph, IconButton, Slider},
     media::Cover,
     player::{Player, View},
-    time_text,
 };
 use crate::{
     i18n::{n_, t, tf},
@@ -395,11 +394,8 @@ pub(super) fn StationNowPlaying(station: Station) -> Element {
                 super::signal_path_ui::QualityBadge { radio: true }
             }
             if duration > 0 && !mini {
+                super::controls::PlaybackTimes { position, duration }
                 div { class: "now-progress",
-                    div { class: "now-times", "aria-hidden": "true",
-                        time { "{time_text(position)}" }
-                        time { "{time_text(duration)}" }
-                    }
                     Slider {
                         min: 0.0, max: duration as f64, step: 100.0, value: position as f64,
                         disabled: true, label: t("Позиция в песне станции"),

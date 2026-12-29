@@ -761,7 +761,7 @@ mod whole_app {
         assert!(doc.rect(&format!("{card}[data-source=\"third-party\"]")).is_some(), "{:?}", doc.texts(".market-name"));
         assert!(doc.texts(&format!("{card} .market-tag")).contains(&"Сторонний".to_owned()));
         let preview = doc.rect(&format!("{card} .market-preview img")).unwrap();
-        assert!(preview.width > 100.0, "{preview:?}");
+        assert!(preview.width >= 54.0 && preview.height == preview.width, "{preview:?}");
         assert_eq!(doc.text(".plugin-open-folder").as_deref(), Some("Открыть папку расширений"));
 
         click(&mut doc, &format!("{card} .market-install"));
@@ -770,6 +770,8 @@ mod whole_app {
         doc.update(|| crate::desktop::controls::native_shortcut(ui, Key::Escape, Modifiers::empty()));
         assert!(doc.rect(".market-modal").is_none());
         click(&mut doc, &format!("{card} .market-open"));
+        let artwork = doc.rect(".market-detail .market-preview img").unwrap();
+        assert!(artwork.width > 100.0, "{artwork:?}");
         let permissions = doc.texts(".plugin-permission");
         assert_eq!(permissions.len(), 4, "{permissions:?}");
         assert!(permissions.iter().any(|text| text.trim_start_matches('•') == Permission::PlaybackControl.label()), "{permissions:?}");

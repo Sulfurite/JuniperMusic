@@ -19,6 +19,24 @@ import (
 	"time"
 )
 
+func TestPresentedPCMTrimsOnlyFinalALACPadding(t *testing.T) {
+	f := codec.Format{Codec: "alac", SampleRate: 96000, Bits: 24, Channels: 2}
+	packet := make([]byte, 4096*6)
+	for _, tc := range []struct {
+		duration uint32
+		last     bool
+		want     int
+	}{
+		{4096, false, 4096}, {0, true, 4096}, {1000, true, 1000},
+		{1000, false, -1}, {4097, true, -1},
+	} {
+		got, err := presentedPCM(packet, f, tc.duration, tc.last)
+		if (tc.want < 0) != (err != nil) || err == nil && len(got) != tc.want*6 {
+			t.Fatalf("%+v: got %d bytes, %v", tc, len(got), err)
+		}
+	}
+}
+
 type syntheticKeys struct{ opened int }
 
 func (k *syntheticKeys) OpenKey(id, uri string) error { k.opened++; return nil }
@@ -126,6 +144,27 @@ func TestEncryptedHLSToPCMAndSeek(t *testing.T) {
 		if keys.opened != 1 {
 			t.Fatal("wrong license context count")
 		}
+	}
+	// Use the same synthetic Hi-Res source to exercise the complete cache
+	// path, then verify the saved audio independently of any HTTP requests.
+	cache := NewOfflineStore(t.TempDir())
+	_, err := cache.Save(t.Context(), p.TrackID, "hires", 1000, func(onFormat func(codec.Format) error, onPCM func([]byte) error) error {
+		return Decode(t.Context(), p, 0, &syntheticKeys{}, onFormat, onPCM)
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	cached, _, err := cache.Open(p.TrackID, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var offline bytes.Buffer
+	err = cached.Decode(t.Context(), nil, func(codec.Format) error { return nil }, func(data []byte) error {
+		_, err := offline.Write(data)
+		return err
+	})
+	if err != nil || !bytes.Equal(offline.Bytes(), want) {
+		t.Fatalf("cached Hi-Res mismatch: got %d bytes, want %d, err=%v", offline.Len(), len(want), err)
 	}
 }
 

@@ -114,6 +114,7 @@ fn glyph_paths(name: &str) -> (&'static str, &'static str) {
         }
         "playlist" => "M3 7h8M3 10.4h8M3 13.8h8",
         "down" => "m6 9 6 6 6-6",
+        "up" => "m6 15 6-6 6 6",
         "grip" => "M6 8h12M6 12h12M6 16h12",
         "sort" => "M3 7h18M6 12h12M9 17h6",
         "pencil" => "m4 16 12-12 4 4L8 20l-5 1 1-5Zm10-10 4 4",
@@ -697,6 +698,7 @@ pub(super) fn Dropdown(
     change: EventHandler<String>,
     #[props(default)] disabled: bool,
     #[props(default)] confirm_selection: bool,
+    #[props(default)] compact_label: Option<&'static str>,
 ) -> Element {
     {
         let ui = use_context::<Ui>();
@@ -829,7 +831,7 @@ pub(super) fn Dropdown(
                             }
                         }
                     },
-                    span { class: "native-select-value", "{selected}" }
+                    span { class: "native-select-value", title: "{selected}", {compact_label.unwrap_or(&selected)} }
                     Glyph { name: "down" }
                 }
             }
@@ -1559,6 +1561,14 @@ fn NowPlaying() -> Element {
             if !mini && track.is_some() {
                 super::signal_path_ui::QualityBadge {}
             }
+            // Blitz hit-testing clips children above the slider's 12px box. Keep the
+            // interactive times inside the card, including palettes with an edge slider.
+            if player.duration() > 0 {
+                PlaybackTimes {
+                    position: player.seek.map_or_else(|| player.position(), |value| value as u64),
+                    duration: player.duration()
+                }
+            }
             if !edge_progress { NowProgress {} }
             ReleaseDate { placement: Placement::Pill }
         }
@@ -1588,10 +1598,42 @@ fn SleepMenu() -> Element {
     }
 }
 
+fn end_time(position: u64, duration: u64, remaining: bool) -> String {
+    if remaining {
+        format!("-{}", time_text(duration.saturating_sub(position)))
+    } else {
+        time_text(duration)
+    }
+}
+
+#[test]
+fn duration_switches_to_remaining_and_clamps_at_zero() {
+    assert_eq!(end_time(61_000, 180_000, false), "3:00");
+    assert_eq!(end_time(61_000, 180_000, true), "-1:59");
+    assert_eq!(end_time(181_000, 180_000, true), "-0:00");
+}
+
+#[component]
+pub(super) fn PlaybackTimes(position: u64, duration: u64) -> Element {
+    let ui = use_context::<Ui>();
+    let _ = ui.structure.read();
+    let remaining = ui.player.peek().settings.show_time_left;
+    let label = if remaining { t("Показать длительность песни") } else { t("Показать оставшееся время") };
+    rsx! {
+        div { class: "now-times",
+            time { "aria-hidden": "true", "{time_text(position)}" }
+            button { class: "now-end", title: label, "aria-label": label,
+                onclick: move |_| ui.settings(|s| s.show_time_left = !s.show_time_left),
+                "{end_time(position, duration, remaining)}"
+            }
+        }
+    }
+}
+
 /// The playback position slider. `--progress` and `.progress-tooltip` carry Dribbblish's
 /// "elapsed / duration" tooltip (theme.js), which themes.css shows and places.
 #[component]
-pub(super) fn NowProgress() -> Element {
+pub(super) fn NowProgress(#[props(default)] stage: bool) -> Element {
     let ui = use_context::<Ui>();
     let _ = ui.playback.read();
     let player = ui.player.peek();
@@ -1624,10 +1666,7 @@ pub(super) fn NowProgress() -> Element {
     let progress = (position as f64 / duration as f64).clamp(0.0, 1.0) * 100.0;
     rsx! {
         div { class: "now-progress", style: "--progress:{progress:.4}%",
-            div { class: "now-times", "aria-hidden": "true",
-                time { "{time_text(position)}" }
-                time { "{time_text(duration)}" }
-            }
+            if stage { PlaybackTimes { position, duration } }
             Slider {
                 min: 0.0, max: duration as f64, step: 100.0, value: position as f64,
                 context_at: enabled.then_some(open),
@@ -1725,8 +1764,10 @@ pub(super) fn TrackMenu(
     let downloading = player.is_downloading(&track.id);
     let download_label = if downloaded {
         t("Удалить из загруженных")
-    } else if downloading {
+    } else if player.offline_pending.contains(&track.id) {
         t("Загружается…")
+    } else if downloading {
+        t("В очереди на скачивание")
     } else {
         t("Скачать для оффлайна")
     };

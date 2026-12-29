@@ -23,7 +23,7 @@ html, body { width: 100%; height: 100%; overflow: hidden; background: #141619; }
     animation-duration: 0s !important;
     transition-duration: 0s !important;
 }
-.app .now-times { z-index: 0; }
+.app .now-times { z-index: 2; }
 .app .now-progress .slider { z-index: 1; }
 .app .modal-shade, .app .resize-shade, .app .toast { position: absolute; }
 .app .strip-step { top: calc(var(--strip-art) / 2 - 13px); transform: none; }

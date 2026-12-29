@@ -88,6 +88,7 @@ type keyStartup struct {
 }
 
 type Player struct {
+	decoder        stream.DecoderQueue
 	op             sync.Mutex
 	playRequest    uint64 // protected by op
 	mu             sync.Mutex
@@ -150,6 +151,9 @@ func planKey(account, id, quality string) string { return account + "\x00" + id 
 
 // resolve answers from the plan cache, or asks the resolver and remembers its answer.
 func (p *Player) resolve(ctx context.Context, resolver Resolver, id, quality string) (catalog.Plan, error) {
+	if resolver == nil {
+		return catalog.Plan{}, errors.New("catalog unavailable")
+	}
 	key := planKey(accountOf(resolver), id, quality)
 	now := time.Now()
 	p.mu.Lock()
@@ -459,6 +463,11 @@ func (p *Player) clearAheadLocked() {
 }
 
 func (p *Player) prepareNext(j *job, resolver Resolver, quality string, nearEnd bool, remaining time.Duration) {
+	// A cache hit needs no catalog client. Leave the next track to the
+	// normal Play path instead of starting a resolver-less prefetch.
+	if resolver == nil {
+		return
+	}
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	if j.nextID == "" || p.job != j || j.ctx.Err() != nil {
@@ -569,8 +578,39 @@ func (p *Player) offlineStore() *stream.OfflineStore {
 	return stream.NewOfflineStore(p.config.Native.Profile)
 }
 
-// DownloadTrack decrypts and caches a track locally in AES-256-GCM encrypted form.
+// Keep upload buffers private, but do not start a second SDK on the same
+// profile. The two streams share the session one segment at a time.
 func (p *Player) DownloadTrack(ctx context.Context, id, quality string, maxBytes int64) (stream.OfflineEntry, error) {
+	worker := New(p.config)
+	defer worker.Close()
+	return worker.downloadTrack(ctx, p, id, quality, maxBytes)
+}
+
+// DownloadErrorCode returns only protocol constants, never paths, URLs or SDK messages.
+func DownloadErrorCode(err error) string {
+	var pathErr *os.PathError
+	var linkErr *os.LinkError
+	switch {
+	case errors.As(err, &pathErr), errors.As(err, &linkErr):
+		return "offlineStorage"
+	case err != nil && err.Error() == "invalid":
+		return "invalid"
+	}
+	code := classify(err)
+	if code == "unavailable" {
+		return "offlineSource"
+	}
+	return code
+}
+
+func (p *Player) downloadTrack(ctx context.Context, owner *Player, id, quality string, maxBytes int64) (result stream.OfflineEntry, failure error) {
+	stage := "validate"
+	start := time.Now()
+	defer func() {
+		if failure != nil && !errors.Is(failure, context.Canceled) {
+			fmt.Fprintf(os.Stderr, "offline stage=%s code=%s elapsed_ms=%d\n", stage, DownloadErrorCode(failure), time.Since(start).Milliseconds())
+		}
+	}()
 	if !catalogID.MatchString(id) && !catalog.IsLibraryID(id) {
 		return stream.OfflineEntry{}, errors.New("invalid")
 	}
@@ -588,9 +628,12 @@ func (p *Player) DownloadTrack(ctx context.Context, id, quality string, maxBytes
 	var err error
 	resolver := p.config.Resolver
 	if resolver == nil {
-		keys, err = p.openKeys(ctx)
-		if err != nil {
-			return stream.OfflineEntry{}, err
+		stage = "session"
+		if !catalog.IsLibraryID(id) {
+			keys, err = owner.openKeys(ctx)
+			if err != nil {
+				return stream.OfflineEntry{}, err
+			}
 		}
 		tokens, err := catalog.LoadTokens(p.config.Native.Profile)
 		if err != nil {
@@ -600,6 +643,7 @@ func (p *Player) DownloadTrack(ctx context.Context, id, quality string, maxBytes
 	}
 	var input decoding
 	var duration int64
+	stage = "resolve"
 	if catalog.IsLibraryID(id) {
 		ready, dur, err := p.uploadedSong(ctx, resolver, id, 0)
 		if err != nil {
@@ -612,20 +656,29 @@ func (p *Player) DownloadTrack(ctx context.Context, id, quality string, maxBytes
 			return stream.OfflineEntry{}, err
 		}
 		duration = plan.DurationMs
+		stage = "prepare"
 		ready, err := stream.Prepare(ctx, plan, 0, 0)
 		if err != nil {
 			return stream.OfflineEntry{}, err
 		}
+		owner.decoder.Schedule(ready, true)
 		input = ready
 		if keys == nil {
-			keys, err = p.openKeys(ctx)
+			stage = "session"
+			keys, err = owner.openKeys(ctx)
 			if err != nil {
 				return stream.OfflineEntry{}, err
 			}
 		}
 	}
+	stage = "cache"
 	entry, err := store.Save(ctx, id, quality, duration, func(onFmt func(codec.Format) error, onPCM func([]byte) error) error {
-		return input.Decode(ctx, keys, onFmt, onPCM)
+		stage = "decode"
+		if err := input.Decode(ctx, keys, onFmt, onPCM); err != nil {
+			return err
+		}
+		stage = "save"
+		return nil
 	})
 	if err != nil {
 		return stream.OfflineEntry{}, err
@@ -676,6 +729,7 @@ func (p *Player) run(j *job, resolver Resolver, id, quality string, ahead *prepa
 			}
 		}
 	}
+	uploaded := catalog.IsLibraryID(id)
 	// Resuming the native SDK refreshes cached API tokens before catalog access.
 	if !offline && p.config.Resolver == nil {
 		keys, err = p.openKeys(j.ctx)
@@ -687,7 +741,6 @@ func (p *Player) run(j *job, resolver Resolver, id, quality string, ahead *prepa
 			}
 		}
 	}
-	uploaded := catalog.IsLibraryID(id)
 	if !offline && err == nil && ahead != nil && ahead.account == accountOf(resolver) {
 		// A preparation still under way is the same work a fresh start would do again;
 		// it ends within its own timeout, so wait for it rather than download twice.
@@ -726,6 +779,9 @@ func (p *Player) run(j *job, resolver Resolver, id, quality string, ahead *prepa
 	}
 	if !offline && err == nil && !uploaded && keys == nil && j.ctx.Err() == nil {
 		keys, err = p.openKeys(j.ctx)
+	}
+	if prepared, ok := input.(*stream.Prepared); ok && prepared != nil {
+		p.decoder.Schedule(prepared, false)
 	}
 	var format codec.Format
 	if err == nil && j.ctx.Err() == nil {

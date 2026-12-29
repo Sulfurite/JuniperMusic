@@ -282,9 +282,20 @@ impl Queue {
         track
     }
 
-    pub fn next(&mut self, ended: bool, repeat: Repeat, shuffle: bool) -> Option<Track> {
-        if ended && repeat == Repeat::One {
+    #[cfg(test)]
+    fn next(&mut self, ended: bool, repeat: Repeat, shuffle: bool) -> Option<Track> {
+        self.next_allowed(ended, repeat, shuffle, &[])
+    }
+
+    pub fn next_allowed(&mut self, ended: bool, repeat: Repeat, shuffle: bool, blocked: &[BlockedArtist]) -> Option<Track> {
+        if ended && repeat == Repeat::One && !self.current.as_ref().is_some_and(|t| t.blocked(blocked)) {
             return self.current.clone();
+        }
+        // Going back can put a blocked song in front again. A manual selection
+        // may play once, but it should not be picked up on a natural transition.
+        if ended && !blocked.is_empty() {
+            let skip = self.upcoming.iter().take_while(|t| !t.queued_by_user && !t.room_hint && t.blocked(blocked)).count();
+            self.upcoming.drain(..skip);
         }
         if self.upcoming.is_empty() && repeat == Repeat::All {
             if let Some(list) = &mut self.list {
@@ -294,6 +305,17 @@ impl Queue {
                 }
                 list.member = false;
                 list.previous_members.clear();
+                if !blocked.is_empty() {
+                    self.upcoming.retain(|t| !t.blocked(blocked));
+                }
+            } else if !blocked.is_empty() {
+                // Keep Previous intact and repeat only the filtered cycle. A list
+                // prevents each wrap from copying previous cycles into the next.
+                self.upcoming = self.history.iter().chain(&self.current)
+                    .filter(|t| !t.blocked(blocked)).cloned().collect();
+                if !self.upcoming.is_empty() {
+                    self.list = Some(ListCursor::default());
+                }
             } else {
                 self.upcoming = std::mem::take(&mut self.history);
                 self.upcoming.extend(self.current.take());
@@ -326,7 +348,7 @@ impl Queue {
         Some(self.activate(track))
     }
 
-    pub fn previous(&mut self) -> Option<Track> {
+    pub fn previous(&mut self, blocked: &[BlockedArtist]) -> Option<Track> {
         let Some(previous) = self.history.pop() else {
             return self.current.clone();
         };
@@ -337,7 +359,11 @@ impl Queue {
                     && list.prefix.last().is_some_and(|t| t.same_song(&previous));
                 if list.member { list.prefix.pop(); }
             }
-            self.upcoming.insert(0, current);
+            // Going back is not a request to play a blocked song again. In
+            // particular, exclude_blocked may already have cleared list.member.
+            if !current.blocked(blocked) {
+                self.upcoming.insert(0, current);
+            }
         }
         Some(previous)
     }
@@ -1496,6 +1522,7 @@ pub struct Settings {
     pub confirm_queue: bool,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub blocked_artists: Vec<BlockedArtist>,
+    pub show_time_left: bool,
     pub confirm_exit: bool,
     pub minimize_to_tray: bool,
     pub start_minimized_to_tray: bool,
@@ -1573,6 +1600,7 @@ impl Default for Settings {
             start_page: StartPage::Home,
             confirm_queue: true,
             blocked_artists: Vec::new(),
+            show_time_left: false,
             confirm_exit: false,
             minimize_to_tray: false,
             start_minimized_to_tray: false,
@@ -1966,6 +1994,34 @@ mod tests {
     }
 
     #[test]
+    fn saved_settings_without_time_mode_keep_their_values() {
+        let settings: Settings = serde_json::from_str(r#"{"discord_enabled":false,"compact":true}"#).unwrap();
+        assert!(settings.compact && !settings.discord_enabled && !settings.show_time_left);
+    }
+
+    #[test]
+    fn blocked_songs_play_by_hand_once_but_do_not_repeat() {
+        let artist = [BlockedArtist { name: "Blocked".into(), id: String::new() }];
+        let blocked = Track { artist: "Blocked".into(), ..track("2") };
+        let mut queue = Queue::default();
+        queue.start(track("1"));
+        queue.start(blocked.clone());
+        queue.enqueue([blocked.clone()], true);
+        assert_eq!(queue.next_allowed(true, Repeat::One, false, &artist), Some(blocked.clone()));
+        for _ in 0..3 {
+            assert_eq!(queue.next_allowed(true, Repeat::All, false, &artist), Some(track("1")));
+            assert!(queue.upcoming.is_empty());
+        }
+        assert!(queue.history_tracks().contains(&blocked));
+        let mut queue = Queue::default();
+        queue.start(blocked.clone());
+        for repeat in [Repeat::One, Repeat::All] {
+            assert!(queue.next_allowed(true, repeat, false, &artist).is_none());
+            assert_eq!(queue.current.as_ref(), Some(&blocked));
+        }
+    }
+
+    #[test]
     fn queue_preserves_explicit_order_and_repeat_one() {
         let mut queue = Queue::default();
         queue.start(track("1"));
@@ -1976,7 +2032,7 @@ mod tests {
         assert_eq!(queue.next(true, Repeat::Off, false).unwrap().id, "3");
         assert_eq!(queue.next(true, Repeat::All, false).unwrap().id, "1");
         assert_eq!(queue.next(true, Repeat::All, false).unwrap().id, "2");
-        assert_eq!(queue.previous().unwrap().id, "1");
+        assert_eq!(queue.previous(&[]).unwrap().id, "1");
         assert_eq!(queue.next(false, Repeat::Off, false).unwrap().id, "2");
     }
 
@@ -2002,7 +2058,7 @@ mod tests {
             match rng.random_range(0..7) {
                 0 => { list.push(id); queue.enqueue([track(id)], false); }
                 1 => { list.insert(cursor+1, id); queue.enqueue([track(id)], true); }
-                2 => { cursor = cursor.saturating_sub(1); queue.previous(); }
+                2 => { cursor = cursor.saturating_sub(1); queue.previous(&[]); }
                 3 => { queue.next(true, Repeat::One, false); }
                 4 => { list.truncate(cursor+1); queue.upcoming.clear(); }
                 _ => {
@@ -2030,7 +2086,7 @@ mod tests {
         queue.enqueue([track("1001")], true);
         assert_eq!(next(&mut queue), track("1001"));
         assert_eq!(next(&mut queue), track("722"));
-        assert_eq!(queue.previous().unwrap(), track("1001"));
+        assert_eq!(queue.previous(&[]).unwrap(), track("1001"));
         assert_eq!(next(&mut queue), track("722"));
         queue = serde_json::from_slice(&serde_json::to_vec(&queue).unwrap()).unwrap();
         for expected in songs[722..].iter().chain(&songs).chain(&songs) {
@@ -2125,7 +2181,7 @@ mod tests {
         queue.log_playback();
         queue.start(track("2"));
         queue.log_playback();
-        assert_eq!(queue.previous().unwrap().id, "1");
+        assert_eq!(queue.previous(&[]).unwrap().id, "1");
         assert_eq!(
             queue
                 .recent()

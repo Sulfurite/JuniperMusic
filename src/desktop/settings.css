@@ -1,48 +1,81 @@
-/* Settings, after macOS System Settings: a list of sections with coloured tiles on the left,
-   and on the right a titled page of grouped cards. A row is a label with a one-line hint and
-   its control on the right. Flex everywhere: Blitz and the WebView lay it out the same. */
-.settings-layout {
-    display: grid;
-    grid-template-columns: clamp(176px, calc(26 * var(--cq, 1cqw)), 224px) minmax(0, 680px);
-    gap: clamp(18px, calc(3 * var(--cq, 1cqw)), 36px);
-    align-items: start;
+/* Keep both columns in place when changing sections, including the catalogue. */
+.settings-controls {
+    --settings-field: var(--bg);
+    --switch-on: color-mix(in srgb, var(--accent) 62%, var(--text));
+    --switch-thumb: var(--bg);
+    --control-height: 34px;
 }
-.settings-nav { display: flex; flex-direction: column; gap: 12px; min-width: 0; }
+.app .settings-content { padding-bottom: 0; }
+.settings-layout {
+    flex: 1 1 auto; min-height: 0;
+    grid-template-rows: minmax(0, 1fr);
+    display: grid;
+    grid-template-columns: clamp(208px, calc(24 * var(--cq, 1cqw)), 238px) minmax(0, 900px);
+    gap: clamp(18px, calc(3.8 * var(--cq, 1cqw)), 44px);
+    align-items: stretch; justify-content: center;
+}
+.app[data-theme="dark"][data-palette="default"]:not([data-plugin-theme], [data-stars="true"]) .settings-content {
+    background: #101012; --surface: #19191c; --settings-search: #1b1b1f; --muted: #9e9ea6;
+}
+.app[data-theme="dark"][data-palette="default"]:not([data-plugin-theme], [data-stars="true"]) .settings-controls {
+    --settings-field: #121214;
+}
+/* Cosmic Sky replaces the global accent with white. Keep the chosen switch colour. */
+.app[data-stars="true"] .settings-controls {
+    --switch-on: color-mix(in srgb, var(--user-accent, #179cff) 62%, var(--text));
+}
+.settings-nav {
+    display: flex; flex-direction: column; gap: 16px; min-width: 0;
+    padding-inline-end: clamp(10px, calc(2 * var(--cq, 1cqw)), 23px);
+    border-inline-end: 1px solid var(--border);
+    min-height: 0; overflow-y: auto; scrollbar-width: thin; padding-bottom: 16px;
+}
 .settings-nav > * { flex-shrink: 0; }
-.settings-tabs { display: flex; flex-direction: column; gap: 2px; }
+.settings-nav h1, .settings-heading h2 {
+    font-size: 23px; line-height: 30px; letter-spacing: -.7px; font-weight: var(--weight-semibold); margin: 0;
+}
+.settings-nav h1 { margin: 0 0 7px 6px; }
+.settings-tabs { display: flex; flex-direction: column; gap: 3px; }
 .settings-tab {
-    display: flex; align-items: center; gap: 10px; flex-shrink: 0;
-    min-height: 36px; padding: 5px 10px 5px 6px; border-radius: 8px;
-    color: var(--text); font-weight: var(--weight-medium); line-height: var(--line-body);
+    display: flex; align-items: center; gap: 11px; flex-shrink: 0;
+    min-height: 40px; padding: 5px 8px 5px 9px; border-radius: 8px;
+    color: color-mix(in srgb, var(--text) 88%, transparent);
+    font-size: 13.5px; font-weight: var(--weight-medium); line-height: var(--line-body);
 }
 .settings-tab > span:last-child { flex: 1 1 auto; min-width: 0; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
 .settings-tab:hover { background: var(--hover); }
-.settings-tab[aria-current="page"] { background: var(--accent-tint); font-weight: var(--weight-semibold); }
+.settings-tab[aria-current="page"] { color: var(--text); background: color-mix(in srgb, var(--text) 8%, transparent); font-weight: var(--weight-semibold); }
+.settings-icon { display: flex; align-items: center; justify-content: center; flex: none; width: 20px; height: 20px; color: var(--muted); }
+.settings-icon .glyph { width: 19px; height: 19px; }
+.settings-tab[aria-current="page"] .settings-icon { color: var(--text); }
 
-/* The section's symbol on a coloured tile. */
-.settings-icon {
-    display: flex; align-items: center; justify-content: center; flex: none;
-    width: 24px; height: 24px; border-radius: 6px; color: #fff; background: #8e8e93;
-}
-.settings-icon .glyph { width: 15px; height: 15px; }
-.settings-icon[data-section="general"] { background: linear-gradient(#a1a1a8, #7c7c83); }
-.settings-icon[data-section="playback"] { background: linear-gradient(#ff5c7c, #fa233b); }
-.settings-icon[data-section="appearance"] { background: linear-gradient(#4aa3ff, #0a72e8); }
-.settings-icon[data-section="lyrics"] { background: linear-gradient(#cf7cf5, #a845e0); }
-.settings-icon[data-section="extensions"] { background: linear-gradient(#ffb340, #f58a07); }
-.settings-icon[data-section="discord"] { background: linear-gradient(#7984f5, #5865f2); }
-.settings-icon[data-section="account"] { background: linear-gradient(#4fd1c5, #1aa3a3); }
-
-/* The page. */
-.settings-detail { display: flex; flex-direction: column; gap: 24px; min-width: 0; overflow-wrap: anywhere; }
+.settings-detail { display: flex; flex-direction: column; gap: 22px; min-width: 0; overflow-wrap: anywhere; }
+.settings-detail { min-height: 0; overflow-y: auto; scrollbar-width: thin; padding-right: 10px; }
+.settings-detail::after { content: ""; flex: none; height: 22px; }
 .settings-detail > * { flex-shrink: 0; }
-.settings-header { display: flex; align-items: center; gap: 14px; }
-.settings-header .settings-icon { width: 44px; height: 44px; border-radius: 11px; }
-.settings-header .settings-icon .glyph { width: 26px; height: 26px; }
-.settings-heading { display: flex; flex-direction: column; gap: 2px; min-width: 0; }
-.settings-heading h2 { font-size: var(--type-title); line-height: var(--line-title); letter-spacing: var(--track-title); font-weight: var(--weight-bold); }
-.settings-heading p { color: var(--muted); line-height: var(--line-body); }
+.settings-picker { display: none; }
+.settings-detail:is([data-section="extensions"], [data-section="discord"]) { gap: 20px; }
 .settings-empty { padding: 30px 4px; color: var(--muted); }
+
+/* Flat fields stay readable over glass and the sky. */
+.app .settings-controls :is(.native-field, .search-field, .native-select) {
+    background: var(--settings-field); border: 1px solid var(--control-border);
+    border-radius: 7px; box-shadow: none; height: var(--control-height);
+}
+.app .settings-controls :is(.search-field, .market-sort .native-select) { background: var(--settings-search, var(--surface)); }
+.app .settings-controls :is(.native-field, .search-field, .native-select):hover { border-color: var(--control-border-strong); }
+.app .settings-controls :is(.native-field, .search-field, .native-select):focus-within,
+.app .settings-controls .native-select[aria-expanded="true"] { border-color: var(--accent); }
+.app .settings-controls :is(.native-field, .search-field) input { background: transparent; box-shadow: none; }
+.settings-detail .setting-group { gap: 9px; }
+.settings-detail .group-title { font-size: 14px; letter-spacing: 0; margin-left: 2px; }
+.settings-detail .group-card { border: 0; border-radius: 11px; }
+.settings-detail .group-card > .setting-row { min-height: 52px; margin: 0 19px; padding: 12px 0; }
+.settings-detail .setting-text { gap: 4px; }
+.settings-detail .setting-label { font-size: 14px; font-weight: var(--weight-medium); }
+.settings-detail .setting-hint { font-size: 12px; }
+.settings-detail .disclosure-toggle { width: auto; }
+.settings-detail .group-note { margin: 0; }
 
 /* A titled card of rows divided by inset rules, with a note under it. */
 .setting-group { display: flex; flex-direction: column; gap: 8px; min-width: 0; }
@@ -110,6 +143,15 @@
     .app[data-motion="true"] .switch-knob { transition: left 160ms cubic-bezier(.2, 0, 0, 1), width 120ms ease-out; }
 }
 
+/* Compact, two-tone switches inside preferences. */
+.settings-controls .toggle-switch { width: 34px; height: 20px; background: color-mix(in srgb, var(--text) 17%, var(--surface)); }
+.settings-controls .switch-knob { width: 14px; height: 14px; top: 3px; left: 3px; background: var(--muted); box-shadow: none; }
+.settings-controls .toggle-switch[aria-checked="true"] { background: var(--switch-on); }
+.settings-controls .toggle-switch[aria-checked="true"] .switch-knob { left: 17px; background: var(--switch-thumb); }
+.settings-controls .toggle-switch[aria-checked="true"]:hover:not([disabled]) { background: color-mix(in srgb, var(--switch-on) 88%, var(--text)); }
+.settings-controls .toggle-switch:active:not([disabled]) .switch-knob { width: 16px; }
+.settings-controls .toggle-switch[aria-checked="true"]:active:not([disabled]) .switch-knob { left: 15px; }
+
 /* Text fields drawn with their placeholder (controls::Placeholder). */
 .setting-control .native-field { flex: none; width: clamp(160px, 22vw, 210px); }
 .setting-control .native-field input { flex: 1 1 auto; width: 100%; min-width: 0; border: 0; }
@@ -149,23 +191,73 @@
 .theme-choice[aria-pressed="true"] { border-color: var(--accent); background: var(--accent-tint); }
 .theme-choice strong { padding: 0 3px 3px; font-size: 12px; font-weight: 600; }
 
-/* Narrow windows: the sections become a two-column grid above the page. */
-@container (max-width: 640px) {
-    .settings-layout { grid-template-columns: minmax(0, 1fr); }
-    .settings-tabs { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 4px; }
+/* A template change, long track name or missing album must not move the editor. */
+.settings-detail[data-section="discord"] { --discord-field: clamp(210px, calc(32 * var(--cq, 1cqw)), 365px); }
+.settings-detail[data-section="discord"] .setting-row { min-height: 50px; padding-block: 9px; }
+.settings-detail .discord-status > .setting-row { min-height: 57px; }
+.settings-detail .discord-status .status-badge { background: none; padding: 0; color: var(--muted); }
+.settings-detail .discord-status .status-badge i { width: 6px; height: 6px; }
+.settings-detail[data-section="discord"] :is(.native-field, .native-dropdown) { width: var(--discord-field); }
+.discord-preview {
+    display: flex; align-items: center; gap: 19px; padding: 0 19px; height: 105px;
+    background: color-mix(in srgb, var(--text) 3%, transparent);
 }
-.app[data-content-width~="640"] .settings-layout { grid-template-columns: minmax(0, 1fr); }
-.app[data-content-width~="640"] .settings-tabs { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 4px; }
-@container (max-width: 430px) {
-    .settings-detail .setting-row[data-layout="dropdown"] { flex-direction: column; align-items: stretch; gap: 8px; }
-    .settings-detail .setting-row[data-layout="dropdown"] .setting-control { justify-content: flex-start; }
+.discord-wave {
+    display: flex; align-items: center; justify-content: center; flex: none;
+    width: 72px; height: 72px; color: var(--muted); background: var(--hover); border-radius: 8px;
 }
-.app[data-content-width~="430"] .settings-detail .setting-row[data-layout="dropdown"] {
+.discord-wave .glyph { width: 32px; height: 32px; }
+.discord-preview-text { flex: 1 1 auto; min-width: 0; display: flex; flex-direction: column; gap: 4px; }
+.discord-preview-text > * { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.discord-preview-text strong { font-size: 16px; line-height: 21px; }
+.discord-preview-text span { font-size: 12.5px; color: var(--muted); }
+.discord-reset { flex: none; }
+
+/* Keep navigation available while only the selected section scrolls. */
+.app[data-content-width~="640"] .settings-layout {
+    grid-template-columns: minmax(0, 1fr); grid-template-rows: auto minmax(0, 1fr); gap: 16px;
+}
+.app[data-content-width~="640"] .settings-nav {
+    display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+    gap: 10px; padding: 0; border: 0; max-height: calc(var(--window-height, 740px) - var(--header-height) - 48px);
+}
+.app[data-content-width~="640"] .settings-nav h1,
+.app[data-content-width~="640"] .settings-heading,
+.app[data-content-width~="640"] .settings-tabs { display: none; }
+.app[data-content-width~="640"] .settings-picker {
+    display: flex; align-items: center; gap: 8px; min-width: 0; height: 34px;
+    border-radius: 7px; padding: 0 10px; font-size: 14px; font-weight: var(--weight-semibold);
+    background: var(--surface); color: var(--text); border: 1px solid var(--control-border);
+}
+.settings-picker > span:last-of-type { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+.settings-picker > .glyph { margin-left: auto; flex: none; width: 15px; height: 15px; }
+.settings-picker:hover, .settings-picker[aria-expanded="true"] { border-color: var(--control-border-strong); }
+.app[data-content-width~="640"] .settings-nav[data-open="true"] .settings-tabs {
+    display: grid; grid-column: 1 / -1; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 4px;
+}
+.app[data-content-width~="640"] .settings-detail { padding-right: 8px; }
+.app[data-content-width~="430"] .settings-nav { grid-template-columns: minmax(0, 1fr); gap: 8px; }
+.app[data-content-width~="430"] .settings-tab { gap: 6px; padding-inline: 5px; font-size: 12.5px; }
+.app[data-content-width~="430"] .settings-tab > span:last-child { white-space: normal; }
+.app[data-content-width~="430"] .settings-detail .group-card > .setting-row { margin-inline: 12px; }
+.app[data-content-width~="430"] .discord-wave { display: none; }
+.app[data-content-width~="430"] .discord-preview { padding-inline: 12px; gap: 8px; }
+.app[data-content-width~="430"] .discord-reset { font-size: 12px; padding-inline: 7px; }
+
+/* At the sidebar breakpoint the detail panel can be narrower than in a small window. */
+.app[data-content-width~="790"] .settings-detail .setting-row[data-layout] {
     flex-direction: column; align-items: stretch; gap: 8px;
 }
-.app[data-content-width~="430"] .settings-detail .setting-row[data-layout="dropdown"] .setting-control {
+.app[data-content-width~="790"] .settings-detail .setting-row[data-layout] .setting-control {
     justify-content: flex-start;
 }
+.app[data-content-width~="790"] .settings-detail[data-section="discord"] { --discord-field: 100%; }
+.app[data-content-width~="790"] .settings-detail .setting-control > .native-dropdown,
+.app[data-content-width~="790"] .settings-detail :is(.ui-scale-control, .audio-device-control) { width: 100%; }
+.app[data-content-width~="790"] .settings-detail :is(.ui-scale-control, .audio-device-control) .native-dropdown {
+    flex: 1 1 auto; min-width: 0;
+}
+.app[data-content-width~="790"] .settings-detail .accent-editor { justify-content: flex-start; }
 
 /* The lyrics' settings window: categories as tabs over one card, a fixed height so switching
    tabs does not make the window jump, the card scrolling inside it. */

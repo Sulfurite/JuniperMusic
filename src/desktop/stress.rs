@@ -899,6 +899,90 @@ mod whole_app {
         }
     }
 
+    #[test]
+    #[ignore = "writes PNG screenshots for visual review"]
+    fn settings_layout_snapshots() {
+        let runtime = runtime();
+        let _runtime = runtime.enter();
+        let mut p = app_player();
+        // This player has no engine or Discord transport.
+        p.settings.discord_enabled = true;
+        p.settings.collapsed = true;
+        p.settings.queue.current = Some(Track {
+            title: "Автопилот".into(), artist: "Dora & Платина".into(),
+            album: "Miss".into(), ..track(1, "")
+        });
+        let (mut doc, ui) = open_with(p, 1360, 900);
+        go(&mut doc, ui, Route::View(View::Settings));
+        for (prefix, width, theme, stars) in [
+            ("dark", 1360, Theme::Dark, false),
+            ("light", 1100, Theme::Light, false),
+            ("sky", 950, Theme::Dark, true),
+            ("minimum", 650, Theme::Dark, false),
+            ("narrow", 540, Theme::Dark, false),
+        ] {
+            doc.resize(width, 900);
+            doc.update(|| ui.settings(|s| {
+                s.appearance = theme;
+                s.extensions.cosmic_sky = stars;
+                s.extensions.cosmic_motion = false;
+            }));
+            for key in ["general", "discord", "extensions"] {
+                if let Some(rect) = doc.rect(".settings-picker").filter(|r| r.width > 0.) {
+                    doc.click(rect.x + rect.width * 0.5, rect.y + rect.height * 0.5);
+                }
+                let selector = format!(".settings-tab[data-section='{key}']");
+                let rect = doc.rect(&selector).unwrap();
+                doc.click(rect.x + rect.width * 0.5, rect.y + rect.height * 0.5);
+                doc.settle();
+                assert!(doc.rect(&format!(".settings-detail[data-section='{key}']")).is_some());
+                doc.screenshot(&format!("settings-{prefix}-{key}"));
+                for selector in [".settings-detail", ".settings-nav", ".window-close", ".market-footer .button"] {
+                    for rect in doc.rects(selector) {
+                        assert!(rect.x >= 0.0 && rect.x + rect.width <= f64::from(width) + 1.0,
+                            "{prefix} {key} {selector} {rect:?} outside {width}");
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    #[ignore = "writes PNG screenshots for visual review"]
+    fn settings_review_snapshots() {
+        let runtime = runtime();
+        let _runtime = runtime.enter();
+        for (width, height, key) in [
+            (650, 500, "extensions"), (740, 600, "playback"), (740, 600, "appearance"),
+            (1100, 740, "extensions"), (1280, 800, "extensions"),
+        ] {
+            let mut p = app_player();
+            p.settings.collapsed = true;
+            p.settings.extensions.cosmic_sky = width == 1280;
+            p.settings.extensions.cosmic_motion = false;
+            p.settings.glass = false;
+            let (mut doc, ui) = open_with(p, width, height);
+            go(&mut doc, ui, Route::View(View::Settings));
+            let select = |doc: &mut Headless, selector: &str| {
+                let r = doc.rect(selector).unwrap();
+                doc.click(r.x + r.width / 2., r.y + r.height / 2.);
+                doc.advance(1.);
+            };
+            if doc.rect(".settings-picker").is_some_and(|r| r.width > 0.) {
+                select(&mut doc, ".settings-picker");
+            }
+            select(&mut doc, &format!(".settings-tab[data-section='{key}']"));
+            assert!(doc.rect(&format!(".settings-detail[data-section='{key}']")).is_some());
+            if width == 1100 {
+                doc.scroll(".settings-detail", 0., 700.);
+            } else if width == 1280 {
+                select(&mut doc, ".market-card[data-key='release-date'] .market-open");
+                assert!(doc.rect(".market-detail").is_some());
+            }
+            doc.screenshot(&format!("review-{width}-{key}"));
+        }
+    }
+
     /// Screenshots for reviewing type and form controls: every settings section, an open
     /// dropdown, the search window, the song table and a collection. Run like `snapshots`,
     /// with `controls_snapshots`.
@@ -2277,6 +2361,49 @@ mod whole_app {
         }
 
         #[test]
+        fn clicking_duration_toggles_remaining_without_seeking() {
+            let runtime = runtime();
+            let _runtime = runtime.enter();
+            for (palette, width, height, mini) in [
+                (Palette::Default, 650, 500, false),
+                (Palette::Default, 520, 92, true),
+                (Palette::Default, 1100, 740, false),
+                (Palette::SleekCherry, 1100, 740, false),
+                (Palette::NordDark, 1100, 740, false),
+                (Palette::CatppuccinMocha, 1100, 740, false),
+            ] {
+                let mut player = playing();
+                player.settings.palette = palette;
+                player.settings.mini = mini;
+                let (mut doc, ui) = open_with(player, width, height);
+                let title = doc.rect(".now-title").unwrap();
+                assert!(title.width >= 45.0, "{width} {title:?}");
+                let end = ".now button.now-end";
+                assert_eq!(doc.text(end).as_deref(), Some("4:05"), "{palette:?}");
+                for (remaining, expected) in [(true, "-3:55"), (false, "4:05")] {
+                    let rect = doc.rect(end).unwrap();
+                    // Measure the actual artist/album links. The container has
+                    // empty padding on either side reserved for the time labels.
+                    let artist = doc.rect(".now-subtitle .artist-link").unwrap();
+                    for label in [Some(artist), doc.rect(".now-subtitle .now-album")].into_iter().flatten() {
+                        assert!(label.y + label.height <= rect.y || label.x + label.width <= rect.x,
+                            "{width} {label:?} overlaps {rect:?}");
+                    }
+                    let x = rect.x + rect.width / 2.0;
+                    let y = rect.y + rect.height / 2.0;
+                    assert_eq!(doc.element_at(x, y).as_deref(), Some("button.now-end"), "{palette:?} {rect:?}");
+                    doc.click(x, y);
+                    assert_eq!(doc.text(end).as_deref(), Some(expected), "{palette:?}");
+                    doc.update(|| {
+                        let player = ui.player.peek();
+                        assert_eq!(player.settings.show_time_left, remaining);
+                        assert_eq!(player.state.position, 9_200);
+                    });
+                }
+            }
+        }
+
+        #[test]
         fn loopy_progress_menu_edits_the_song_without_seeking() {
             let runtime = runtime();
             let _runtime = runtime.enter();
@@ -2358,6 +2485,95 @@ mod whole_app {
         }
 
         #[test]
+        fn settings_navigation_stays_visible_and_each_section_starts_at_the_top() {
+            let runtime = runtime();
+            let _guard = runtime.enter();
+            let (mut doc, _) = open_catalogue(1100, 740);
+            let nav = ".settings-tab[data-section='discord']";
+            let original = doc.rect(nav).unwrap();
+            let top = doc.rect(".settings-heading").unwrap().y;
+            doc.scroll(".settings-detail", 0., 700.);
+            assert!(doc.rect(".settings-heading").unwrap().y < top - 400.);
+            assert_eq!(doc.rect(nav).unwrap().y, original.y);
+            click(&mut doc, nav);
+            assert!(doc.rect(".settings-detail[data-section='discord']").is_some());
+            assert!((doc.rect(".settings-heading").unwrap().y - top).abs() < 1.);
+            click(&mut doc, ".settings-tab[data-section='extensions']");
+            assert!((doc.rect(".settings-heading").unwrap().y - top).abs() < 1.);
+            click(&mut doc, ".market-search input");
+            doc.key(Key::Character("x".into()), Modifiers::empty());
+            assert!(names(&doc).len() < 15);
+            doc.key(Key::Escape, Modifiers::empty());
+            assert_eq!(names(&doc).len(), 15);
+            doc.assert_tree_consistent();
+        }
+
+        #[test]
+        fn compact_settings_show_the_first_action_and_keep_sections_reachable() {
+            let runtime = runtime();
+            let _guard = runtime.enter();
+            let mut p = app_player();
+            p.settings.collapsed = true;
+            let (mut doc, ui) = open_with(p, 650, 500);
+            go(&mut doc, ui, Route::View(View::Settings));
+            click(&mut doc, ".settings-picker");
+            click(&mut doc, ".settings-tab[data-section='extensions']");
+            let action = doc.rect(".market-card .market-footer button").unwrap();
+            assert!(action.y >= 61. && action.y + action.height <= 500., "{action:?}");
+            click(&mut doc, ".settings-nav input");
+            for ch in "масштаб".chars() {
+                doc.key(Key::Character(ch.to_string()), Modifiers::empty());
+            }
+            assert!(doc.rect(".ui-scale-control").is_some());
+            doc.key(Key::Escape, Modifiers::empty());
+            assert!(doc.rect(".market-card").is_some());
+            click(&mut doc, ".settings-picker");
+            click(&mut doc, ".settings-tab[data-section='playback']");
+            assert!(doc.rect(".audio-device-control").is_some());
+            doc.assert_tree_consistent();
+        }
+
+        #[test]
+        #[ignore = "extended settings navigation and dialog stress"]
+        fn settings_repeated_navigation() {
+            let runtime = runtime();
+            let _runtime = runtime.enter();
+            let (mut doc, ui) = open_catalogue(1280, 800);
+            let mut first = None;
+            let mut samples = Vec::new();
+            for round in 0..60 {
+                let start = std::time::Instant::now();
+                click(&mut doc, ".market-search input");
+                for ch in "loopy".chars() {
+                    doc.key(Key::Character(ch.to_string()), Modifiers::empty());
+                }
+                assert_eq!(names(&doc), ["Loopy Loop"]);
+                click(&mut doc, ".market-open");
+                doc.advance(1.0);
+                assert!(doc.rect(".market-detail[data-key='loopy-loop']").is_some());
+                click(&mut doc, ".modal-title button");
+                assert!(doc.rect(".market-detail").is_none());
+                click(&mut doc, ".settings-tab[data-section='discord']");
+                doc.update(|| ui.settings(|s| {
+                    s.discord_enabled = true;
+                    s.queue.current = Some(track(1, &format!("Трек {round} 🎵")));
+                }));
+                assert!(doc.rect(".discord-preview").is_some());
+                click(&mut doc, ".settings-tab[data-section='general']");
+                click(&mut doc, ".settings-tab[data-section='extensions']");
+                doc.settle();
+                doc.assert_tree_consistent();
+                assert_eq!(names(&doc).len(), 15);
+                let nodes = doc.node_count();
+                let baseline = *first.get_or_insert(nodes);
+                assert!(nodes <= baseline + 10, "round={round}, nodes={nodes}, initial={baseline}");
+                samples.push(start.elapsed().as_micros());
+            }
+            samples.sort_unstable();
+            eprintln!("settings cycles=60 nodes={:?}/{} median_us={} p95_us={}", first, doc.node_count(), samples[30], samples[56]);
+        }
+
+        #[test]
         fn tabs_search_and_sorting_choose_the_cards() {
             let runtime = runtime();
             let _runtime = runtime.enter();
@@ -2365,16 +2581,22 @@ mod whole_app {
             assert_eq!(names(&doc).len(), 15, "{:?}", names(&doc));
             assert_eq!(doc.text(".market-tab[aria-selected=\"true\"]").as_deref(), Some("Расширения"));
 
-            // Cards of a row share their height, and the preview is square and loaded.
-            let first = doc.rect(".market-card").unwrap();
-            let second = doc.rect(".market-card:nth-child(2)").unwrap();
-            assert!((first.y - second.y).abs() < 0.5 && (first.height - second.height).abs() < 0.5, "{first:?} {second:?}");
-            assert!((160.0..=260.0).contains(&first.width), "{first:?}");
-            let preview = doc.rect(".market-card .market-preview img").unwrap();
-            assert!((preview.width - preview.height).abs() <= 1.5 && preview.width > 130.0, "{preview:?}");
+            let rows = doc.rects(".market-card");
+            let list = doc.rect(".market-grid").unwrap();
+            assert_eq!(rows.len(), 15);
+            assert!(list.width > 600.0);
+            for row in &rows {
+                assert!((row.width - list.width).abs() < 1.0 && row.height >= 96.0, "{row:?} {list:?}");
+            }
+            assert!(rows.windows(2).all(|pair| pair[0].y + pair[0].height <= pair[1].y + 0.5));
+            let icons = doc.rects(".market-card .market-preview .glyph");
+            assert_eq!(icons.len(), rows.len());
+            assert!(icons.iter().all(|icon| icon.width >= 24.0 && icon.width == icon.height));
 
             click(&mut doc, ".market-tab[data-tab=\"themes\"]");
             let themes = names(&doc);
+            let preview = doc.rect(".market-card .market-preview img").unwrap();
+            assert!((preview.width - preview.height).abs() <= 1.5 && preview.width >= 54.0, "{preview:?}");
             assert_eq!(themes.len(), Palette::CHOICES.len());
             assert!(themes.contains(&"SharkBlue".to_owned()));
             click(&mut doc, ".market-tab[data-tab=\"installed\"]");
@@ -2512,7 +2734,7 @@ mod whole_app {
                 click(&mut doc, ".modal-title button");
                 let lyrics = ".market-card[data-key=\"beautiful-lyrics\"] .market-open";
                 let rect = doc.rect(lyrics).unwrap();
-                doc.scroll("#juniper-content", 0., rect.y - 200.);
+                doc.scroll(".settings-detail", 0., rect.y - 200.);
                 click(&mut doc, lyrics);
                 assert!(doc.rect(".market-detail[data-key=\"beautiful-lyrics\"]").is_some());
                 doc.screenshot(&format!("market-{width}-detail-lyrics"));

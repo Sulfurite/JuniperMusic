@@ -16,6 +16,7 @@ import (
 	"os"
 	"path/filepath"
 	"sync"
+	"time"
 )
 
 const ProtocolVersion = 1
@@ -48,9 +49,47 @@ type Server struct {
 	writeMu        sync.Mutex
 	authMu         sync.Mutex
 	authenticating bool
+	download       *downloadJob // protected by authMu
 	embedded       *embeddedPrompt
 	quality        string
 	mu             sync.Mutex
+}
+
+type downloadJob struct {
+	cancel context.CancelFunc
+	done   chan struct{}
+}
+
+// Hold authMu only while admitting the job. The exclusive profile operations
+// below cancel and join it before modifying the profile. Playback need not wait.
+func (s *Server) startDownload(ctx context.Context) (context.Context, func(), error) {
+	s.authMu.Lock()
+	defer s.authMu.Unlock()
+	if s.authenticating {
+		return nil, nil, errors.New("busy")
+	}
+	if s.download != nil {
+		select {
+		case <-s.download.done:
+		default:
+			return nil, nil, errors.New("busy")
+		}
+	}
+	ctx, cancel := context.WithTimeout(ctx, 5*time.Minute)
+	job := &downloadJob{cancel: cancel, done: make(chan struct{})}
+	s.download = job
+	return ctx, func() {
+		cancel()
+		close(job.done)
+	}, nil
+}
+
+func (s *Server) cancelDownloadLocked() {
+	if job := s.download; job != nil {
+		job.cancel()
+		<-job.done
+		s.download = nil
+	}
 }
 
 func New(c Config) *Server {
@@ -120,6 +159,10 @@ func (s *Server) Serve(ctx context.Context, in io.Reader, out io.Writer) error {
 				switch e.Error() {
 				case "signIn", "unsupported", "setup", "busy", "invalid":
 					code = e.Error()
+				default:
+					if r.Method == "downloadTrack" {
+						code = player.DownloadErrorCode(e)
+					}
 				}
 				reply.Result = nil
 				reply.Error = &fault{code, message(code)}
@@ -293,6 +336,7 @@ func (s *Server) Call(ctx context.Context, r Request) (any, error) {
 			return nil, errors.New("busy")
 		}
 		if p.Current {
+			s.cancelDownloadLocked()
 			s.player.Release()
 			return true, auth.DeauthorizeCurrent(s.config.Native.Profile)
 		}
@@ -321,11 +365,11 @@ func (s *Server) Call(ctx context.Context, r Request) (any, error) {
 		s.player.Stop()
 		return true, nil
 	case "downloadTrack":
-		s.authMu.Lock()
-		defer s.authMu.Unlock()
-		if s.authenticating {
-			return nil, errors.New("busy")
+		ctx, finish, err := s.startDownload(ctx)
+		if err != nil {
+			return nil, err
 		}
+		defer finish()
 		s.mu.Lock()
 		q := s.quality
 		s.mu.Unlock()
@@ -336,6 +380,12 @@ func (s *Server) Call(ctx context.Context, r Request) (any, error) {
 	case "deleteOfflineTrack":
 		return true, s.player.DeleteOfflineTrack(p.TrackID)
 	case "clearOfflineCache":
+		s.authMu.Lock()
+		defer s.authMu.Unlock()
+		if s.authenticating {
+			return nil, errors.New("busy")
+		}
+		s.cancelDownloadLocked()
 		return true, s.player.ClearOfflineCache()
 	case "offlineStats":
 		return s.player.OfflineStats(), nil
@@ -356,6 +406,7 @@ func (s *Server) Call(ctx context.Context, r Request) (any, error) {
 		if s.config.Setup == nil {
 			return nil, errors.New("setup")
 		}
+		s.cancelDownloadLocked()
 		return true, s.config.Setup(ctx)
 	case "auth", "authEmbedded":
 		s.authMu.Lock()
@@ -363,6 +414,7 @@ func (s *Server) Call(ctx context.Context, r Request) (any, error) {
 			s.authMu.Unlock()
 			return nil, errors.New("busy")
 		}
+		s.cancelDownloadLocked()
 		s.authenticating = true
 		prompt := s.config.Prompt
 		if r.Method == "authEmbedded" {
@@ -397,6 +449,7 @@ func (s *Server) Call(ctx context.Context, r Request) (any, error) {
 		if s.authenticating {
 			return nil, errors.New("busy")
 		}
+		s.cancelDownloadLocked()
 		s.player.Release()
 		// Profile is a dedicated directory selected by the embedding application.
 		if s.config.Native.Profile == "" || filepath.Clean(s.config.Native.Profile) == "." || filepath.Dir(filepath.Clean(s.config.Native.Profile)) == filepath.Clean(s.config.Native.Profile) {

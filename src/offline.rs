@@ -75,8 +75,8 @@ impl OfflineIndex {
     /// Reconciles the metadata index with the track IDs actually present in native-core's cache.
     pub fn retain_present(&mut self, present_ids: &[String]) -> bool {
         let before = self.entries.len();
-        self.entries
-            .retain(|e| present_ids.iter().any(|id| id == &e.track.id));
+        let present: std::collections::HashSet<_> = present_ids.iter().map(String::as_str).collect();
+        self.entries.retain(|entry| present.contains(entry.track.id.as_str()));
         self.entries.len() != before
     }
 
@@ -144,6 +144,17 @@ mod tests {
             bytes,
             downloaded_at: at,
         }
+    }
+
+    #[test]
+    fn reconciling_offline_ids_keeps_local_order_and_ignores_duplicate_ids() {
+        let mut index = OfflineIndex { entries: vec![sample("3", 3, 3), sample("1", 1, 1), sample("2", 2, 2)] };
+        let present = ["2".to_owned(), "3".to_owned(), "3".to_owned(), "5".to_owned()];
+        assert!(index.retain_present(&present));
+        assert_eq!(index.entries, [sample("3", 3, 3), sample("2", 2, 2)]);
+        assert!(!index.retain_present(&present));
+        assert!(index.retain_present(&[]));
+        assert!(index.entries.is_empty());
     }
 
     #[test]

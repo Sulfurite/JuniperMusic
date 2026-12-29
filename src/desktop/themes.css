@@ -331,12 +331,11 @@
     background: color-mix(in srgb, var(--spice-main-secondary, var(--raised)) 70%, var(--bar));
     --now-tab: color-mix(in srgb, var(--spice-main-secondary, var(--raised)) 70%, var(--bar));
 }
-/* A 2 px bar without corners, and the "elapsed / duration" tooltip in place of the times. */
+/* A 2 px bar without corners, and an "elapsed / duration" tooltip. */
 #juniper:is([data-palette="nord-dark"], [data-palette="catppuccin-mocha"]) .titlebar > .now-progress .native-slider-track {
     background: color-mix(in srgb, var(--spice-text) 20%, transparent);
 }
 #juniper:is([data-palette="nord-dark"], [data-palette="catppuccin-mocha"]) .titlebar > .now-progress .native-slider-fill { background: var(--spice-button); }
-#juniper:is([data-palette="nord-dark"], [data-palette="catppuccin-mocha"]) .titlebar > .now-progress .now-times { display: none; }
 /* theme.js centres the tooltip on the playback position and keeps it 12 px inside the bar. */
 #juniper:is([data-palette="nord-dark"], [data-palette="catppuccin-mocha"]) .titlebar > .now-progress .progress-tooltip {
     display: block; position: absolute; z-index: 3;
@@ -364,7 +363,7 @@
 #juniper:is([data-palette="nord-dark"], [data-palette="catppuccin-mocha"]) .collection-copy .action-row .icon-button:not([disabled]):hover { color: var(--spice-text); }
 #juniper:is([data-palette="nord-dark"], [data-palette="catppuccin-mocha"]) .explicit-badge { background: var(--spice-subtext); color: var(--spice-main); }
 /* Fields are a single underline. */
-#juniper:is([data-palette="nord-dark"], [data-palette="catppuccin-mocha"]) :is(.search-field, .native-field) {
+#juniper:is([data-palette="nord-dark"], [data-palette="catppuccin-mocha"]) :is(.search-field, .native-field):not(.settings-controls *) {
     background: transparent;
     border: 0;
     border-bottom: 1px solid var(--spice-text);
@@ -428,27 +427,13 @@
     color: color-mix(in srgb, var(--spice-selected-row) 70%, transparent);
 }
 #juniper:is([data-palette="sleek-cherry"], [data-palette="sleek-deep"]) .now-favorite[data-active="true"] { color: var(--spice-button-active); }
-/* Progress: playback-bar on button-disabled, square, along the bar's edge; the times sit at its
-   ends behind a sidebar-coloured glow while the controls or the track are hovered. */
+/* Sleek keeps its square slider along the edge and the times inside the song card. */
 #juniper:is([data-palette="sleek-cherry"], [data-palette="sleek-deep"]) .native-slider-fill { background: var(--spice-playback-bar); }
 #juniper:is([data-palette="sleek-cherry"], [data-palette="sleek-deep"]) .titlebar > .now-progress .native-slider-track {
     top: 3px; height: 4px;
     background: var(--spice-button-disabled);
 }
 #juniper:is([data-palette="sleek-cherry"], [data-palette="sleek-deep"]) .titlebar > .now-progress .native-slider-thumb { top: .5px; background: var(--spice-subtext); }
-#juniper:is([data-palette="sleek-cherry"], [data-palette="sleek-deep"]) .titlebar > .now-progress .now-times {
-    inset: auto 0 13px;
-    transition: opacity .3s;
-}
-#juniper:is([data-palette="sleek-cherry"], [data-palette="sleek-deep"]) .titlebar > .now-progress .now-times time {
-    padding: 0 4px;
-    border-radius: 8px;
-    background: color-mix(in srgb, var(--spice-sidebar) 50%, transparent);
-    box-shadow: 0 0 20px 20px color-mix(in srgb, var(--spice-sidebar) 50%, transparent);
-    color: var(--spice-text);
-    font-size: 11px;
-}
-#juniper:is([data-palette="sleek-cherry"], [data-palette="sleek-deep"]) .titlebar > :is(.transport-start, .now):hover ~ .now-progress .now-times { opacity: 1; }
 
 /* Page. */
 #juniper:is([data-palette="sleek-cherry"], [data-palette="sleek-deep"]) .album-art {
@@ -460,7 +445,7 @@
 #juniper:is([data-palette="sleek-cherry"], [data-palette="sleek-deep"]) :is(.collection-links, .album-actions) .icon-button:not([disabled]) {
     color: var(--spice-button-secondary);
 }
-#juniper:is([data-palette="sleek-cherry"], [data-palette="sleek-deep"]) .native-select { background: var(--spice-main-secondary); border-radius: 8px; }
+#juniper:is([data-palette="sleek-cherry"], [data-palette="sleek-deep"]) .native-select:not(.settings-controls *) { background: var(--spice-main-secondary); border-radius: 8px; }
 #juniper:is([data-palette="sleek-cherry"], [data-palette="sleek-deep"]) .native-placeholder { color: var(--spice-subtext); }
 /* The top bar's links (Juniper's tab chips). */
 #juniper:is([data-palette="sleek-cherry"], [data-palette="sleek-deep"]) .tabs button {
@@ -493,22 +478,22 @@
 #juniper:is([data-palette="sleek-cherry"], [data-palette="sleek-deep"]) .context-menu hr { border-top-color: var(--spice-button-disabled); }
 /* Toggles: an outlined track with a small knob, filled with the button colour when on; the
    switch keeps its size (settings.css), the knob is 4 px inside the outline. */
-#juniper:is([data-palette="sleek-cherry"], [data-palette="sleek-deep"]) .toggle-switch {
+#juniper:is([data-palette="sleek-cherry"], [data-palette="sleek-deep"]) .toggle-switch:not(.settings-controls *) {
     background: transparent;
     box-shadow: 0 0 0 1px var(--spice-subtext);
 }
-#juniper:is([data-palette="sleek-cherry"], [data-palette="sleek-deep"]) .toggle-switch:hover:not([disabled]) { background: var(--spice-main-secondary); }
-#juniper:is([data-palette="sleek-cherry"], [data-palette="sleek-deep"]) .toggle-switch[aria-checked="true"],
-#juniper:is([data-palette="sleek-cherry"], [data-palette="sleek-deep"]) .toggle-switch[aria-checked="true"]:hover:not([disabled]) { background: var(--spice-button); box-shadow: none; }
-#juniper:is([data-palette="sleek-cherry"], [data-palette="sleek-deep"]) .toggle-switch .switch-knob {
+#juniper:is([data-palette="sleek-cherry"], [data-palette="sleek-deep"]) .toggle-switch:not(.settings-controls *):hover:not([disabled]) { background: var(--spice-main-secondary); }
+#juniper:is([data-palette="sleek-cherry"], [data-palette="sleek-deep"]) .toggle-switch:not(.settings-controls *)[aria-checked="true"],
+#juniper:is([data-palette="sleek-cherry"], [data-palette="sleek-deep"]) .toggle-switch:not(.settings-controls *)[aria-checked="true"]:hover:not([disabled]) { background: var(--spice-button); box-shadow: none; }
+#juniper:is([data-palette="sleek-cherry"], [data-palette="sleek-deep"]) .toggle-switch:not(.settings-controls *) .switch-knob {
     top: 4px; left: 4px;
     width: 14px; height: 14px;
     background: var(--spice-subtext);
     box-shadow: none;
 }
-#juniper:is([data-palette="sleek-cherry"], [data-palette="sleek-deep"]) .toggle-switch[aria-checked="true"] .switch-knob { left: 20px; background: var(--on-accent); }
-#juniper:is([data-palette="sleek-cherry"], [data-palette="sleek-deep"]) .toggle-switch:active:not([disabled]) .switch-knob { width: 17px; }
-#juniper:is([data-palette="sleek-cherry"], [data-palette="sleek-deep"]) .toggle-switch[aria-checked="true"]:active:not([disabled]) .switch-knob { left: 17px; }
+#juniper:is([data-palette="sleek-cherry"], [data-palette="sleek-deep"]) .toggle-switch:not(.settings-controls *)[aria-checked="true"] .switch-knob { left: 20px; background: var(--on-accent); }
+#juniper:is([data-palette="sleek-cherry"], [data-palette="sleek-deep"]) .toggle-switch:not(.settings-controls *):active:not([disabled]) .switch-knob { width: 17px; }
+#juniper:is([data-palette="sleek-cherry"], [data-palette="sleek-deep"]) .toggle-switch:not(.settings-controls *)[aria-checked="true"]:active:not([disabled]) .switch-knob { left: 17px; }
 
 /* ---------- SharkBlue ---------- */
 #juniper[data-palette="sharkblue"] h1 { font-weight: 700; }
@@ -536,4 +521,4 @@
 #juniper[data-palette="sharkblue"] .track-list:not(.song-table) .track-row:not(.listen-panel *) .track-title { font-size: calc(var(--type-body, 13px) + 2px); }
 #juniper[data-palette="sharkblue"] .track-list:not(.song-table) .track-row:not(.listen-panel *) .track-artist { font-size: calc(var(--type-secondary, 12px) + 1px); }
 #juniper[data-palette="sharkblue"] .search-field input { font-size: var(--type-headline, 15px); }
-#juniper[data-palette="sharkblue"] .native-select { background: var(--spice-button-disabled); }
+#juniper[data-palette="sharkblue"] .native-select:not(.settings-controls *) { background: var(--spice-button-disabled); }

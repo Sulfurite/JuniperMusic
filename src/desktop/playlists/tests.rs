@@ -34,6 +34,10 @@ fn songs() -> Vec<Track> {
 }
 
 fn player() -> Player {
+    player_with_tracks(songs())
+}
+
+fn player_with_tracks(tracks: Vec<Track>) -> Player {
     let mut settings = Settings::default();
     settings.discord_enabled = false;
     let mut p = Player::from_settings(settings, Default::default(), None);
@@ -48,13 +52,64 @@ fn player() -> Player {
         p.request,
         Ok(Arc::new(Page {
             collection: Some(item()),
-            groups: vec![Group {
-                tracks: songs(),
-                ..Default::default()
-            }],
+            groups: vec![Group { tracks, ..Default::default() }],
         })),
     ));
     p
+}
+
+#[test]
+fn explicit_badge_centers_with_and_without_download_indicator() {
+    let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
+    let _guard = runtime.enter();
+    let mut tracks = songs();
+    for track in &mut tracks {
+        track.title = "Кошка".into();
+        track.explicit = true;
+    }
+    let mut p = player_with_tracks(tracks);
+    p.download_track(songs()[1].clone());
+    desktop::plugins::tests::set_fixture(p);
+    let mut doc = Headless::new(desktop::App, 1040, 750);
+    for width in [1040, 650] {
+        doc.resize(width, 750);
+        let titles = doc.rects(".track-title");
+        let badges = doc.rects(".track-title-line .explicit-badge");
+        assert_eq!(titles.len(), 3);
+        assert_eq!(badges.len(), titles.len());
+        assert_eq!(doc.rects(".offline-badge").len(), 1);
+        for (title, badge) in titles.iter().zip(&badges) {
+            let center = title.y + title.height / 2.;
+            assert!((badge.y + badge.height / 2. - center).abs() <= 1.);
+        }
+        doc.screenshot(&format!("explicit-badge-{width}"));
+    }
+}
+
+#[test]
+fn offline_indicator_centers_on_the_track_title() {
+    let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
+    let _guard = runtime.enter();
+    let mut p = player();
+    p.download_tracks(songs());
+    desktop::plugins::tests::set_fixture(p);
+    let mut doc = Headless::new(desktop::App, 1040, 750);
+    for width in [1040, 650] {
+        doc.resize(width, 750);
+        let titles = doc.rects(".track-title");
+        let badges = doc.rects(".offline-badge");
+        assert_eq!(badges.len(), 3);
+        assert_eq!(doc.rects(".offline-badge.queued").len(), 1);
+        let spinner = doc.rect(".offline-badge .spinner").unwrap();
+        assert_eq!((spinner.width, spinner.height), (12., 12.));
+        for (i, badge) in badges.iter().enumerate() {
+            let center = titles[i].y + titles[i].height / 2.;
+            assert!((badge.y + badge.height / 2. - center).abs() <= 1.);
+            if i == 0 {
+                assert!((spinner.y + spinner.height / 2. - center).abs() <= 1.);
+            }
+        }
+    }
 }
 
 #[test]
@@ -886,8 +941,16 @@ fn songs_search_belongs_to_the_header_and_resets_on_navigation() {
     click(&mut doc, ".track-filter input");
     doc.key(Key::Character("g".into()), Modifiers::empty());
     assert_eq!(doc.texts(".track-title"), ["Night"; 4]);
+    assert!(doc.rect(".track-row[data-reorder]").is_none());
+    let rows = doc.rects(".track-name");
+    let point = |i: usize| (rows[i].x + 40., rows[i].y + rows[i].height / 2.);
+    doc.drag(point(0), point(1));
+    assert!(doc.rect(".playlist-drag-label").is_none());
+    doc.release(point(1));
+    assert!(!ui.player.peek().playlists.busy());
     click(&mut doc, ".track-filter-row .icon-button");
     assert_eq!(doc.rects(".track-row").len(), 12);
+    assert_eq!(doc.rects(".track-row[data-reorder]").len(), 12);
     doc.assert_tree_consistent();
 }
 

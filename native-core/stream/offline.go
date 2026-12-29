@@ -403,10 +403,13 @@ func (t *OfflineTrack) Decode(
 		return err
 	}
 	frameBytes := int64(t.header.Format.Channels) * int64(max(t.header.Format.Bits/8, 1))
-	skipBytes := int64(t.startSec*float64(t.header.Format.SampleRate)) * frameBytes
-	if frameBytes > 0 {
-		skipBytes -= skipBytes % frameBytes
+	if frameBytes <= 0 {
+		return errors.New("invalid offline audio format")
 	}
+	skipBytes := int64(t.startSec*float64(t.header.Format.SampleRate)) * frameBytes
+	// A 256 KiB block can end in the middle of a 24-bit stereo frame.
+	// Carry the tail across blocks, including when reading older files.
+	var tail []byte
 
 	var lenBuf [4]byte
 	var chunkIndex uint32
@@ -419,6 +422,9 @@ func (t *OfflineTrack) Decode(
 		}
 		_, err := io.ReadFull(f, lenBuf[:])
 		if errors.Is(err, io.EOF) {
+			if len(tail) != 0 || seenBytes != t.header.PCMBytes {
+				return io.ErrUnexpectedEOF
+			}
 			return nil
 		}
 		if err != nil {
@@ -457,6 +463,22 @@ func (t *OfflineTrack) Decode(
 			}
 		}
 		seenBytes += plainLen
+		if len(tail) > 0 {
+			n := min(int(frameBytes)-len(tail), len(plain))
+			tail = append(tail, plain[:n]...)
+			plain = plain[n:]
+			if len(tail) < int(frameBytes) {
+				continue
+			}
+			if err := onPCM(tail); err != nil {
+				return err
+			}
+			tail = nil
+		}
+		if n := len(plain) % int(frameBytes); n != 0 {
+			tail = append([]byte(nil), plain[len(plain)-n:]...)
+			plain = plain[:len(plain)-n]
+		}
 		if len(plain) > 0 {
 			if err := onPCM(plain); err != nil {
 				return err

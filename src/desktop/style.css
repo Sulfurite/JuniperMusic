@@ -141,7 +141,8 @@ body:has(.app[data-stars="true"]) { background: #080808; }
     background: transparent; box-shadow: none;
 }
 .mini .now > .now-art { border-radius: 9px; }
-.mini .now-meta { grid-column: 2; align-items: flex-start; text-align: left; padding: 4px 0 13px; overflow: hidden; }
+.mini .now-meta { grid-column: 2; align-items: flex-start; text-align: left; padding: 0 0 23px; overflow: hidden; }
+.mini .now-times { inset: auto 0 7px calc(var(--player-height) + 10px); }
 .mini .now-heading { justify-content: flex-start; }
 .mini .now-title { font-size: 15px; line-height: 19px; text-align: left; }
 .mini .now-subtitle { font-size: 12px; line-height: 15px; justify-content: flex-start; }
@@ -321,6 +322,7 @@ button.now-title:hover { text-decoration: underline; }
 .artist-link { flex: 0 1 auto; min-width: 0; color: var(--muted); }
 .artist-link:is(:hover, :focus-visible) { color: var(--text); text-decoration: underline; }
 .now-album { flex: 0 2 auto; }
+.app:not(.mini) .now-meta > .now-subtitle { padding-inline: 8px; }
 /* The progress: a 3 px track on the card's bottom edge across its whole width, clipped to
    its corners; 9 px of it above the line take the pointer, and it thickens under it. */
 .now-progress { position: absolute; inset: auto 0 0 0; height: 12px; z-index: 1; }
@@ -331,11 +333,11 @@ button.now-title:hover { text-decoration: underline; }
 .now-progress .slider:focus-visible { outline-offset: -2px; }
 .now-times {
     position: absolute; inset: auto 4px 8px calc(var(--player-height) + 4px); display: flex; justify-content: space-between;
-    pointer-events: none; opacity: 0;
+    pointer-events: none;
 }
-.now-progress:focus-within .now-times, .now-progress:hover .now-times { opacity: 1; }
-time { font-variant-numeric: tabular-nums; }
-.now-times time {
+time, .now-end { font-variant-numeric: tabular-nums; }
+.now-times .now-end { pointer-events: auto; cursor: pointer; border: 0; }
+.now-times :is(time, .now-end) {
     padding: 0 4px; border-radius: 4px; color: var(--muted); font-size: 9.5px; line-height: 13px;
     background: color-mix(in srgb, var(--raised) 66%, var(--bar));
 }
@@ -716,7 +718,7 @@ time { font-variant-numeric: tabular-nums; }
 .track-name { display: flex; align-items: center; gap: 10px; font-weight: var(--weight-medium); min-height: 33px; }
 .song-table .track-name { min-height: 28px; }
 .track-copy { display: grid; gap: 2px; }
-.track-title-line, .collection-name { display: flex; align-items: baseline; gap: 5px; min-width: 0; }
+.track-title-line, .collection-name { display: flex; align-items: center; gap: 5px; min-width: 0; }
 .explicit-badge {
     flex: none; padding: 1px 3px; border-radius: 2px; background: var(--raised);
     color: var(--muted); font-size: 10px; font-weight: var(--weight-semibold); line-height: 13px;
@@ -879,7 +881,7 @@ time { font-variant-numeric: tabular-nums; }
 .lyrics-stage-now .now-progress .native-slider-fill { background: var(--text); }
 .lyrics-stage-now .now-progress .native-slider-thumb { display: none; }
 .lyrics-stage-now .now-times { position: static; inset: auto; opacity: 1; padding: 0; }
-.lyrics-stage-now .now-times time { padding: 0; background: none; color: var(--muted); font-size: 12px; line-height: 15px; }
+.lyrics-stage-now .now-times :is(time, .now-end) { padding: 0; background: none; color: var(--muted); font-size: 12px; line-height: 15px; }
 .lyrics-window-drag { position: absolute; z-index: 1; inset: 0 172px auto 0; height: 32px; }
 .app[data-lyrics-stage="true"] { grid-template-rows: minmax(0, 1fr); }
 .lyrics-stage-cover {
@@ -922,8 +924,6 @@ time { font-variant-numeric: tabular-nums; }
 .lyrics-stage-next-strip {
     grid-area: 2 / 2; position: relative; z-index: 1; align-self: end; min-width: 0;
     display: flex; align-items: center; height: 78px; padding-inline: 26px var(--stage-gutter);
-    backdrop-filter: blur(14px);
-    background: linear-gradient(180deg, transparent, #0000001f);
 }
 .lyrics-stage-next {
     position: relative; min-width: 0; max-width: min(100%, 380px);
@@ -1058,6 +1058,18 @@ select, input:not([type="range"], [type="checkbox"], [type="search"]) {
 }
 @media (max-width: 690px) {
     .titlebar { gap: 5px; }
+    /* Keep both times inside the card without covering the song or its actions. */
+    .app:not(.mini) .titlebar .now { grid-template-columns: 0 28px minmax(0, 1fr) 28px; }
+    .app:not(.mini) .titlebar .now > .now-art { display: none; }
+    .app:not(.mini) .titlebar .now-heading.has-actions { padding-left: 0; }
+    .app:not(.mini) .titlebar .now-times { inset-inline: 0; }
+    .app:not(.mini) .titlebar .now-subtitle :is(.now-separator, .now-album) { display: none; }
+}
+/* At high UI scale the title bar must not widen the workspace below it. */
+@media (max-width: 610px) {
+    .app:not(.mini) .titlebar { min-width: 0; grid-template-columns: auto minmax(0, 1fr) auto; gap: 2px; }
+    .app:not(.mini) .titlebar :is(.player-controls, .player-tools, .title-nav) .icon-button { width: 24px; }
+    .app:not(.mini) .titlebar .window-drag { width: 8px; }
 }
 @container (max-width: 690px) {
     .song-table .track-grid { grid-template-columns: 20px minmax(0, 1.7fr) 41px minmax(0, 1fr) minmax(0, 1fr) 79px 70px 28px; gap: 6px; }
@@ -1122,8 +1134,10 @@ select, input:not([type="range"], [type="checkbox"], [type="search"]) {
 .library-heading-controls { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
 .upload-songs-btn { display: inline-flex; align-items: center; gap: 6px; }
 .upload-songs-btn .glyph { width: 15px; height: 15px; }
-.offline-badge { display: inline-flex; align-items: center; flex: none; color: var(--accent-text); margin-left: 4px; }
+.offline-badge { display: flex; align-self: center; align-items: center; justify-content: center; flex: none; width: 14px; height: 14px; color: var(--accent-text); }
 .offline-badge .glyph { width: 14px; height: 14px; }
+.offline-badge .spinner { box-sizing: border-box; width: 12px; height: 12px; border-width: 1.5px; border-top-color: currentColor; }
+.offline-badge.queued { color: var(--muted); }
 .downloads-header { display: flex; align-items: flex-end; justify-content: space-between; gap: 16px; flex-wrap: wrap; margin-bottom: 18px; }
 .downloads-summary { display: flex; flex-direction: column; gap: 4px; }
 .downloads-actions { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
@@ -1135,19 +1149,9 @@ select, input:not([type="range"], [type="checkbox"], [type="search"]) {
 .song-info-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px 12px; }
 .song-info-numbers { grid-column: 1 / -1; display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 8px; }
 .song-info-check { display: inline-flex; align-items: center; gap: 8px; font-size: 13px; color: var(--text); }
-/* UI Scaling & Custom Discord Rich Presence preview. */
+/* UI scaling. */
 .ui-scale-control { display: flex; align-items: center; gap: 6px; }
 .ui-scale-step { min-width: 32px; padding-inline: 8px; font-weight: 700; }
-.discord-preview {
-    display: flex; flex-direction: column; gap: 3px;
-    padding: 12px 14px; margin: 10px 16px 6px; border-radius: 10px;
-    background: color-mix(in srgb, var(--bg) 70%, transparent);
-    border: 1px solid var(--border);
-}
-.discord-preview-eyebrow { font-size: 11px; font-weight: 700; text-transform: uppercase; letter-spacing: .04em; color: var(--accent-text); }
-.discord-preview-line1 { font-size: 14px; color: var(--text); }
-.discord-preview-line2, .discord-preview-album { font-size: 12.5px; color: var(--muted); }
-.discord-template-field { min-width: 210px; }
 /* Apple ID authorized devices management. */
 .device-label { display: inline-flex; align-items: center; gap: 8px; flex-wrap: wrap; }
 .device-badge {

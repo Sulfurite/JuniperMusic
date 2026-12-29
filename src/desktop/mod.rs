@@ -463,7 +463,7 @@ fn App() -> Element {
         let (content, panel) = native_content_width(outer, f64::from(width), player.lyrics_open, player.queue_panel_open, artist);
         use std::fmt::Write as _;
         let _ = write!(css, "--cq:{}px;--listen-panel-width:{panel}px;--window-width:{outer}px;--window-height:{height}px;", content / 100.0);
-        let breakpoints = [430, 515, 525, 640, 690]
+        let breakpoints = [430, 515, 525, 640, 690, 790]
             .into_iter()
             .filter(|n| content <= f64::from(*n))
             .map(|n| n.to_string())

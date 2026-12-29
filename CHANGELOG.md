@@ -7,6 +7,23 @@ All notable changes to Juniper Music are listed here. The format follows
 
 ## [Unreleased]
 
+## [0.3.0] - 2026-12-29
+
+### Changed
+- Redesigned Settings and extension cards, improved navigation in smaller windows and expanded settings search.
+- Improved search ranking for artists and albums. Home now loads new releases in the background.
+- Click the track duration to switch between total and remaining time. Clicking a lyric starts playback slightly before the line.
+- Show song titles for saved TTML lyrics and reject incomplete files.
+- Look up public album artwork for uploaded songs in Discord Rich Presence.
+
+### Fixed
+- Download tracks while listening without starting a second Apple Music session. The queue now distinguishes active downloads from waiting tracks.
+- Fixed a crash when playing a cached track with another song queued, including MP3 uploads from iCloud.
+- Fixed playback across 24-bit audio block boundaries and handling of padding at the end of Lossless tracks.
+- Prevented playlist reordering while a search filter is active and restored generated cover colors in custom themes.
+- Improved artist blocking in automatic playback and limited how long Autoplay waits for recommendations.
+- Aligned track badges and fixed the background behind Up Next in fullscreen lyrics.
+
 ## [0.2.3] - 2026-12-28
 
 ### Added
@@ -173,7 +190,8 @@ Apple Music playback through Native Core, the library, search, artist pages, syn
 full-window lyrics stage, radio, themes, Liquid Glass, the plugin API with its catalogue,
 Listen Together, Discord Rich Presence, and the Russian and English interface.
 
-[Unreleased]: https://github.com/Sulfurite/JuniperMusic/compare/v0.2.3...HEAD
+[Unreleased]: https://github.com/Sulfurite/JuniperMusic/compare/v0.3.0...HEAD
+[0.3.0]: https://github.com/Sulfurite/JuniperMusic/compare/v0.2.3...v0.3.0
 [0.2.3]: https://github.com/Sulfurite/JuniperMusic/compare/v0.2.2...v0.2.3
 [0.2.2]: https://github.com/Sulfurite/JuniperMusic/compare/v0.2.1...v0.2.2
 [0.2.1]: https://github.com/Sulfurite/JuniperMusic/compare/v0.2.0...v0.2.1
