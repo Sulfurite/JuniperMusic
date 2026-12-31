@@ -21,6 +21,7 @@ pub(super) struct SongInfoDraft {
     pub disc_num_text: String,
     pub disc_count_text: String,
     pub pending_artwork: Option<Vec<u8>>,
+    pub cover_url: String,
     pub saving: bool,
     pub error: Option<&'static str>,
 }
@@ -35,6 +36,7 @@ impl SongInfoDraft {
             disc_count_text: edit.disc_count.map_or_else(String::new, |v| v.to_string()),
             edit,
             pending_artwork: None,
+            cover_url: String::new(),
             saving: false,
             error: None,
         }
@@ -72,7 +74,10 @@ pub(super) fn SongInfoDialog() -> Element {
         return rsx! {};
     };
     let valid = draft.valid();
-    let art = draft.edit.custom_art.clone();
+    let album_key = crate::covers::key(&draft.edit.artist, &draft.edit.album);
+    let reset_key = album_key.clone();
+    let manual = player.settings.album_covers.get(&album_key);
+    let art = manual.map(|c| c.local.clone()).or_else(|| draft.edit.custom_art.clone());
     let has_new_art = draft.pending_artwork.is_some();
     rsx! {
         Modal {
@@ -112,6 +117,47 @@ pub(super) fn SongInfoDialog() -> Element {
                             }
                             if has_new_art {
                                 span { class: "subtle", {t("Новая обложка выбрана")} }
+                            }
+                        }
+                    }
+                    if draft.edit.track_id.starts_with("i.") && !draft.edit.album.trim().is_empty() {
+                        label { class: "playlist-field", {t("Обложка альбома по ссылке")}
+                            input { r#type: "text", value: "{draft.cover_url}", placeholder: "https://…",
+                                oninput: move |e| update_draft(ui, |d| d.cover_url = e.value()) }
+                        }
+                        div { class: "modal-actions",
+                            button { class: "button", disabled: draft.cover_url.trim().is_empty(),
+                                onclick: {
+                                    let key = album_key.clone();
+                                    let raw = draft.cover_url.clone();
+                                    move |_| {
+                                        let (key, raw) = (key.clone(), raw.clone());
+                                        update_draft(ui, |d| { d.saving = true; d.error = None; });
+                                        spawn(async move {
+                                            let result = crate::covers::import(&raw).await;
+                                            ui.update(|p| {
+                                                let Some(d) = p.song_info_draft.as_mut() else { return };
+                                                d.saving = false;
+                                                if let Some(cover) = result {
+                                                    d.cover_url.clear();
+                                                    p.settings.album_covers.insert(key, cover);
+                                                    p.changed();
+                                                    p.refresh_cover_tone();
+                                                } else {
+                                                    d.error = Some(t("Не удалось загрузить обложку. Укажите публичную HTTPS-ссылку на изображение или страницу альбома."));
+                                                }
+                                            });
+                                        });
+                                    }
+                                },
+                                {t("Применить к альбому")}
+                            }
+                            if manual.is_some() {
+                                button { class: "button", onclick: move |_| ui.update(|p| {
+                                    p.settings.album_covers.remove(&reset_key);
+                                    p.changed();
+                                    p.refresh_cover_tone();
+                                }), {t("Сбросить обложку альбома")} }
                             }
                         }
                     }

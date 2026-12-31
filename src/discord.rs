@@ -35,7 +35,7 @@ pub struct Song {
     pub album: String,
     pub track_id: String,
     pub artwork: Option<String>,
-    // Raw tags are for a public Apple artwork lookup only, never the Discord wire format.
+    // Raw tags are for a public artwork lookup only, never the Discord wire format.
     cover_key: Option<covers::Album>,
     pub url: Option<String>,
     /// Unix milliseconds when the track started and will end.
@@ -200,7 +200,9 @@ pub fn presence_with_quality(
             DiscordTimerMode::Off => None,
             DiscordTimerMode::Remaining | DiscordTimerMode::Elapsed => playback_ms,
         };
-        let artwork = track.art.as_deref().and_then(covers::public_url);
+        let artwork = crate::covers::manual(settings, track)
+            .and_then(|cover| crate::covers::discord_url(&cover.image))
+            .or_else(|| track.art.as_deref().and_then(covers::public_url));
         Song {
             title,
             artist,
@@ -208,7 +210,10 @@ pub fn presence_with_quality(
             track_id: track.id.clone(),
             cover_key: if artwork.is_none() { covers::Album::uploaded(track) } else { None },
             artwork,
-            url: track.url.clone(),
+            url: track.url.as_deref().and_then(crate::catalog::public_music_url).filter(|url| {
+                reqwest::Url::parse(url).is_ok_and(|url| url.fragment().is_none()
+                    && url.query_pairs().all(|(k, v)| k == "i" && v.bytes().all(|b| b.is_ascii_digit())))
+            }),
             playback_ms,
             status_display_type: fmt.status_display.wire(),
             timer_mode: fmt.timer_mode,

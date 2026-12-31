@@ -595,7 +595,7 @@ impl Player {
     pub(super) fn refresh_cover_tone(&mut self) {
         let template = match &self.radio {
             Some(station) => station.art.clone(),
-            None => self.settings.queue.current.as_ref().and_then(|track| track.art.clone()),
+            None => self.settings.queue.current.as_ref().and_then(|track| crate::covers::artwork(&self.settings, track)),
         };
         if template == self.tone_requested {
             return;

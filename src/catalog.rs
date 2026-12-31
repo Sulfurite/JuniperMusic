@@ -36,7 +36,7 @@ pub use artwork::{artwork_identity, artwork_url, private_artwork};
 pub use cloud::{SongInfoEdit, SongInfoOverrides, UploadSummary};
 pub use devices::{APPLE_MANAGE_DEVICES_URL, AuthorizedDevice, current_pc_device};
 pub use pins::{pin_from_collection, pin_from_track, pin_to_collection};
-pub use playlists::{MAX_ARTWORK_BYTES, custom_art_file, custom_art_id};
+pub use playlists::{MAX_ARTWORK_BYTES, custom_art_file, custom_art_id, custom_art_url, prepare_custom_artwork};
 pub use ratings::{suggest_less_key, supports_suggest_less};
 use self::{api::*, artwork::*, library::*, snapshot::*};
 #[cfg(test)]

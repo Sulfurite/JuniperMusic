@@ -1075,7 +1075,7 @@ pub(super) fn Transport() -> Element {
     rsx! {
         header { class: "titlebar", onmousedown: title_drag,
             if mini && player.mini_expanded {
-                Cover { art: player.radio.as_ref().map_or_else(|| player.settings.queue.current.as_ref().and_then(|track| track.art.clone()), |station| station.art.clone()), pixels: 720, class: "mini-backdrop" }
+                Cover { art: player.radio.as_ref().map_or_else(|| player.settings.queue.current.as_ref().and_then(|track| crate::covers::artwork(&player.settings, track)), |station| station.art.clone()), pixels: 720, class: "mini-backdrop" }
             }
             if mini { NowPlaying {} }
             div { class: "transport-start",
@@ -1501,7 +1501,7 @@ fn NowPlaying() -> Element {
             &[&quality, &format.bits, &format!("{:.1}", f64::from(format.sample_rate) / 1000.0)],
         ))
     });
-    let art = track.as_ref().and_then(|track| track.art.clone());
+    let art = track.as_ref().and_then(|track| crate::covers::artwork(&player.settings, track));
     let title_action = track
         .as_ref()
         .is_some_and(|track| track.in_catalog() && !album.is_empty())

@@ -1565,6 +1565,8 @@ pub struct Settings {
     pub offline_cache_limit_mb: u64,
     /// Pinned tracks, albums, playlists, and artists shown at the top of Library and sidebar.
     pub music_pins: Vec<MusicPin>,
+    #[serde(default, skip_serializing_if = "HashMap::is_empty")]
+    pub album_covers: HashMap<String, crate::covers::AlbumCover>,
     /// Default action when clicking a pinned item.
     pub pin_click_action: PinClickAction,
     pub recent_searches: Vec<String>,
@@ -1637,6 +1639,7 @@ impl Default for Settings {
             apple_play_activity: true,
             offline_cache_limit_mb: 4096,
             music_pins: Vec::new(),
+            album_covers: HashMap::new(),
             pin_click_action: PinClickAction::default(),
             recent_searches: vec![],
             hotkeys: std::collections::BTreeMap::new(),

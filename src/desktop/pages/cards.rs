@@ -495,7 +495,7 @@ pub(super) fn HomeTracks(label: String, tracks: Vec<Track>) -> Element {
                     rsx! {
                         button { key: "{index}-{track.id}", class: "music-card", disabled: !track.playable() || !player.playable(),
                             onclick: move |_| ui.transport(|p| p.play(action_track.clone())),
-                            Cover { art: track.art.clone(), pixels: 400 }
+                            Cover { art: crate::covers::artwork(&player.settings, track), pixels: 400 }
                             span { class: "card-copy", strong { "{track.title}" } span { "{track.artist}" } }
                         }
                     }

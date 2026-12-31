@@ -1330,3 +1330,7 @@ AutoMix (бета)	AutoMix (beta)
 Сохраняет историю прослушиваний в вашем профиле Last.fm.	Save your listening history to Last.fm.
 Отправляет в ListenBrainz текущий трек и историю прослушиваний.	Share your current track and listening history with ListenBrainz.
 Добавляет полупрозрачные панели и мягкую подсветку обложки.	Add translucent panels and soft lighting from the artwork.
+Обложка альбома по ссылке	Album cover from a URL
+Не удалось загрузить обложку. Укажите публичную HTTPS-ссылку на изображение или страницу альбома.	Could not load the cover. Enter a public HTTPS link to an image or album page.
+Применить к альбому	Apply to album
+Сбросить обложку альбома	Reset album cover

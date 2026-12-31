@@ -52,15 +52,15 @@ pub(in crate::desktop) fn LyricsStage() -> Element {
             },
             "data-next": next.is_some().to_string(),
             if let Some(backdrop) = backdrop {
-                super::super::lyric_sync::LyricsBackdrop { mode: backdrop.mode, art: track.and_then(|track| track.art.clone()),
+                super::super::lyric_sync::LyricsBackdrop { mode: backdrop.mode, art: track.and_then(|track| crate::covers::artwork(&player.settings, track)),
                     artist: backdrop.artist, animated: backdrop.animated, blur: backdrop.blur, fps: backdrop.fps,
-                    grain: backdrop.grain, poster: poster.then(|| track.and_then(|track| track.art.clone())).flatten() }
+                    grain: backdrop.grain, poster: poster.then(|| track.and_then(|track| crate::covers::artwork(&player.settings, track))).flatten() }
             }
             // Over the artwork background the shader draws the poster; over the theme's colour
             // it is a picture whose edge a gradient fades into that colour.
             if poster && !has_backdrop {
                 div { class: "lyrics-stage-poster", "aria-hidden": "true",
-                    Cover { art: track.and_then(|track| track.art.clone()), pixels: 1200, eager: true }
+                    Cover { art: track.and_then(|track| crate::covers::artwork(&player.settings, track)), pixels: 1200, eager: true }
                     div { class: "lyrics-stage-poster-fade" }
                 }
             }
@@ -68,7 +68,7 @@ pub(in crate::desktop) fn LyricsStage() -> Element {
             if artwork {
                 div { class: "lyrics-stage-cover",
                     div { class: "lyrics-stage-stack",
-                        Cover { art: track.and_then(|track| track.art.clone()), pixels: 720, eager: true, motion, large_motion: true }
+                        Cover { art: track.and_then(|track| crate::covers::artwork(&player.settings, track)), pixels: 720, eager: true, motion, large_motion: true }
                         if buttons { super::super::controls::PlayerControls {} }
                     }
                 }
@@ -104,7 +104,7 @@ pub(in crate::desktop) fn LyricsStage() -> Element {
                 div { class: "lyrics-stage-next-strip",
                     button { class: "lyrics-stage-next", "aria-label": tf("Далее — {}. Включить", &[&next.title]),
                         onclick: move |_| ui.update(|player| player.next(false)),
-                        Cover { art: next.art.clone(), pixels: 96, class: "lyrics-stage-next-art" }
+                        Cover { art: crate::covers::artwork(&player.settings, next), pixels: 96, class: "lyrics-stage-next-art" }
                         div { class: "lyrics-stage-next-copy",
                             span { class: "lyrics-stage-next-label", {t("Далее")} }
                             strong { title: "{next.title}", "{next.title}" }
@@ -219,7 +219,7 @@ pub(super) fn LyricsPanel(#[props(default)] stage: bool) -> Element {
     } else {
         LyricsBackground::None
     };
-    let art = track.as_ref().and_then(|track| track.art.clone());
+    let art = track.as_ref().and_then(|track| crate::covers::artwork(&player.settings, track));
     let artist = track.as_ref().and_then(|track| {
         player
             .collection
@@ -261,7 +261,7 @@ pub(super) fn LyricsPanel(#[props(default)] stage: bool) -> Element {
         header { class: if stage { "lyrics-stage-actions" } else { "lyrics-head" },
           if !stage {
             if let Some(track) = track.as_ref() {
-                Cover { art: track.art.clone(), pixels: 96, class: "lyric-art" }
+                Cover { art: crate::covers::artwork(&player.settings, track), pixels: 96, class: "lyric-art" }
                 div { class: "lyrics-track",
                     h2 { title: "{track.title}", "{track.title}" }
                     if player.has_catalog() && !track.artist.trim().is_empty() {

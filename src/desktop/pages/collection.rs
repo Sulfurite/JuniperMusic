@@ -49,7 +49,9 @@ pub(super) fn CollectionHeader(item: Collection, tracks: Vec<Track>) -> Element 
         .filter(|text| !text.is_empty())
         .collect::<Vec<_>>()
         .join(" · ");
-    let motion = (player.settings.motion_artwork && super::super::motion_allowed(&player.settings))
+    let manual = item.kind.ends_with("albums").then(|| tracks.iter()
+        .find_map(|track| crate::covers::manual(&player.settings, track))).flatten();
+    let motion = (manual.is_none() && player.settings.motion_artwork && super::super::motion_allowed(&player.settings))
         .then(|| item.motion_square.clone())
         .flatten();
     let album = item.kind.ends_with("albums");
@@ -64,7 +66,7 @@ pub(super) fn CollectionHeader(item: Collection, tracks: Vec<Track>) -> Element 
     let art_playlist_id = item.id.clone();
     rsx! {
         header { class: "collection-hero album-hero", class: if playlist { "playlist-hero" },
-            if let Some(art) = item.art.clone() {
+            if let Some(art) = manual.map(|c| c.local.clone()).or_else(|| item.art.clone()) {
                 // A click shows the cover large.
                 button { class: "cover-zoom", "aria-label": t("Увеличить обложку"), title: t("Увеличить обложку"),
                     onclick: {

@@ -691,7 +691,7 @@ pub(super) fn TrackRow(
                     else { p.track_action(&play, TrackAction::Play); }
                 });
             },
-                if !table && !album { Cover { art: track.art.clone(), pixels: 96 } }
+                if !table && !album { Cover { art: crate::covers::artwork(&player.settings, &track), pixels: 96 } }
                 span { class: "track-copy",
                     span { class: "track-title-line",
                         span { class: "track-title", title: "{track.title}", "{track.title}" }

@@ -6,6 +6,7 @@ mod audio_eq;
 mod catalog;
 mod cloud_upload;
 mod core;
+mod covers;
 mod credentials;
 mod desktop;
 mod discord;
