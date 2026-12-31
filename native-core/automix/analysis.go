@@ -49,12 +49,12 @@ func Analyze(pcm []float32, rate, channels int) Analysis {
 	if a.Last == 0 || len(e) < 1000 {
 		return a
 	}
-	// Positive spectral-energy changes suppress sustained notes. Normalized
-	// autocorrelation avoids treating a sparse, isolated onset as a grid.
+	// Ignore small fluctuations in the RMS of a stationary tone as it
+	// moves in and out of phase with the analysis windows.
 	onset := make([]float64, len(e))
 	var total float64
 	for i := 1; i < len(e); i++ {
-		v := max(0, float64(e[i]-e[i-1]))
+		v := max(0, float64(e[i]-e[i-1]-.02*peak))
 		onset[i] = v
 		total += v * v
 	}
@@ -63,7 +63,7 @@ func Analyze(pcm []float32, rate, channels int) Analysis {
 	}
 	best, lag := 0., 0
 	fps := float64(rate) / float64(hop)
-	for l := int(fps * 60 / 184); l <= int(fps*60/68); l++ {
+	for l := int(math.Ceil(fps * 60 / 184)); l <= int(fps*60/68); l++ {
 		var score float64
 		for i := l + 1; i < len(e)-1; i++ {
 			score += onset[i] * max(onset[i-l], .8*onset[i-l-1], .8*onset[i-l+1])
@@ -113,11 +113,19 @@ func Analyze(pcm []float32, rate, channels int) Analysis {
 	}
 	offset := math.Mod((sy-period*sx)/weight+period, period)
 	accents := make([]float64, 32)
+	var aligned float64
 	for i, v := range onset {
 		k := math.Round((float64(i) - offset) / period)
 		if math.Abs(float64(i)-offset-k*period) < period*.12 {
 			accents[(int(k)+32)%32] += v * v
+			aligned += v * v
 		}
+	}
+	// A sustained low note can correlate at many lags. A credible beat
+	// must concentrate onset energy near its predicted grid, not just
+	// have a high autocorrelation score.
+	if aligned < .40*total {
+		return a
 	}
 	bars := make([]float64, 4)
 	for i, v := range accents {

@@ -80,3 +80,62 @@ func TestEqualPowerTrim(t *testing.T) {
 		t.Fatal(p)
 	}
 }
+
+func TestGlideKeepsPitch(t *testing.T) {
+	const rate = 44100
+	const pitch = 440
+	x := make([]float32, rate*8)
+	for i := range x {
+		x[i] = .34 * float32(math.Sin(2*math.Pi*pitch*float64(i)/rate))
+	}
+	for _, speed := range []float64{.93, 1.08} {
+		frames := int(math.Round(2 * float64(len(x)) / (1 + speed)))
+		y := glide(x, frames, rate, 1, 1, speed)
+		if len(y) != frames {
+			t.Fatal("unexpected output length")
+		}
+		// Allow the priming and splice windows at the edges. A resampler would
+		// shift this tone by around 30 Hz near the end of the ramp.
+		for start := rate / 2; start+rate < frames-rate/4; start += rate {
+			crossings := 0
+			var energy float64
+			for i := start; i < start+rate; i++ {
+				if y[i-1] < 0 && y[i] >= 0 {
+					crossings++
+				}
+				energy += float64(y[i]) * float64(y[i])
+			}
+			t.Logf("speed %.2f second %d: %d Hz", speed, start/rate, crossings)
+			if math.Abs(float64(crossings-pitch)) > 2 || !(energy > 100) {
+				t.Fatal("pitch shift or silence")
+			}
+		}
+	}
+}
+
+func TestGridRejectsContinuousTones(t *testing.T) {
+	const rate = 44100
+	x := make([]float32, rate*12)
+	for _, hz := range []float64{40, 60, 65, 80, 110, 220, 440, 523.25, 1895} {
+		for i := range x {
+			x[i] = float32(.4 * math.Sin(float64(i)*2*math.Pi*hz/rate))
+		}
+		a := Analyze(x, rate, 1)
+		t.Logf("steady %.2f Hz: BPM %.2f confidence %.2f", hz, a.BPM, a.Confidence)
+		if plan := PlanTransition(a, a, rate, 0, 50000, 50000); plan.Kind == "beat" {
+			t.Errorf("false beat at %.2f Hz", hz)
+		}
+	}
+}
+
+func TestBeatWindows(t *testing.T) {
+	const rate = 8000
+	for _, c := range []struct{ seconds, beats int }{{7, 8}, {12, 16}, {24, 32}} {
+		a, b := Analyze(rhythm(rate, 120, c.seconds), rate, 1), Analyze(rhythm(rate, 124, c.seconds), rate, 1)
+		plan := PlanTransition(a, b, rate, 0, 50000, 50000)
+		t.Logf("available %ds: %s", c.seconds, plan.Label(rate))
+		if plan.Beats != c.beats {
+			t.Errorf("want %d beats", c.beats)
+		}
+	}
+}

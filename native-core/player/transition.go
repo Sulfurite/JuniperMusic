@@ -80,8 +80,11 @@ func (p *Player) schedule(j *job, resolver Resolver) (*deck, CrossfadeConfig) {
 		}
 		j.next = p.startDeck(j, resolver, j.nextID, 0, nil, secs)
 	}
-	if cfg.Mode == CrossfadeModeOff && j.next.usable() && compatible(j.next.format, *p.state.Format) {
-		j.stage = DSPStage{Kind: "gapless", Name: "Gapless"}
+	if j.next.usable() && compatible(j.next.format, *p.state.Format) {
+		short := cfg.Mode == CrossfadeModeAuto && min(p.state.Duration, j.next.duration) < 20000
+		if cfg.Mode == CrossfadeModeOff || short {
+			j.stage = DSPStage{Kind: "gapless", Name: "Gapless"}
+		}
 	}
 	return j.next, cfg
 }
@@ -279,6 +282,14 @@ func (m *mixer) transition(a *deck, tail []byte, resolver Resolver) (*deck, []by
 	prefix := len(tail)
 	if len(mix) > 0 {
 		prefix = plan.StartA * fs
+	} else {
+		// With no overlap the last write of A can also be the last
+		// chance to report the fallback before the output clock advances.
+		p.mu.Lock()
+		if j.next == b {
+			j.stage = DSPStage{Kind: "gapless", Name: "Gapless"}
+		}
+		p.mu.Unlock()
 	}
 	if err := m.write(tail[:prefix], false); err != nil {
 		return nil, nil, err
@@ -289,11 +300,9 @@ func (m *mixer) transition(a *deck, tail []byte, resolver Resolver) (*deck, []by
 		p.mu.Unlock()
 		return finish(tail)
 	}
-	kind := "transition"
-	if len(mix) == 0 {
-		kind = "gapless"
+	if len(mix) > 0 {
+		j.stage = DSPStage{Kind: "transition", Name: plan.Label(rate)}
 	}
-	j.stage = DSPStage{Kind: kind, Name: plan.Label(rate)}
 	p.mu.Unlock()
 	for written := 0; written < len(mix); {
 		if b.ctx.Err() != nil {
