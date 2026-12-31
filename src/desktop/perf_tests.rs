@@ -518,3 +518,138 @@ fn a_changed_attribute_restyles_what_it_selects() {
         assert_eq!(under, glass, "glass {glass}: workspace at {}, titlebar to {}", workspace.y, titlebar.y + titlebar.height);
     }
 }
+
+mod long_list {
+    //! Manual regression gates. Run one per process, with --ignored --nocapture.
+    use crate::desktop::{App, Ui, player::Player, plugins, shell::Headless};
+    use crate::{
+        catalog::{Collection, Group, Page},
+        engine::{Connection, Event},
+        model::{Settings, Track},
+    };
+    use dioxus::{
+        dioxus_core::{ScopeId, consume_context_from_scope},
+        prelude::{Key, Modifiers, ReadableExt},
+    };
+    use std::{sync::Arc, time::Instant};
+
+    #[test]
+    #[ignore = "5,000-track playlist, layout and interaction timing"]
+    fn playlist_5000_frames() {
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        let _guard = runtime.enter();
+        let item = Collection {
+            id: "p.bench".into(),
+            name: "Bench".into(),
+            kind: "library-playlists".into(),
+            store: "us".into(),
+            can_edit: true,
+            ..Default::default()
+        };
+        let tracks: Vec<_> = (1..=5000)
+            .map(|id| Track {
+                id: id.to_string(),
+                store: "us".into(),
+                title: if id == 5000 {
+                    "ZX".to_owned()
+                } else {
+                    format!("Song {id:04}")
+                },
+                artist: "Artist".into(),
+                album: "Album".into(),
+                duration: 120000,
+                ..Default::default()
+            })
+            .collect();
+        let mut p = Player::from_settings(Settings::default(), Default::default(), None);
+        p.settings.discord_enabled = false;
+        p.settings.queue.current = Some(tracks[31].clone());
+        p.connection = Connection::Ready {
+            store: Some("us".into()),
+            aac: true,
+            embedded_auth: true,
+            catalog_error: None,
+        };
+        p.open_collection(item.clone());
+        p.receive(Event::Page(
+            p.request,
+            Ok(Arc::new(Page {
+                collection: Some(item),
+                groups: vec![Group {
+                    tracks,
+                    ..Default::default()
+                }],
+            })),
+        ));
+        plugins::tests::set_fixture(p);
+        let start = Instant::now();
+        let mut doc = Headless::new(App, 1180, 800);
+        std::hint::black_box(doc.paint());
+        let first = start.elapsed();
+        let nodes = doc.node_count();
+        let mounted = doc.rects(".track-row").len();
+        let row_height = doc.rects(".track-row")[1].y - doc.rects(".track-row")[0].y;
+        let ui = doc
+            .update(|| consume_context_from_scope::<Ui>(ScopeId::APP))
+            .unwrap();
+        let scroll = |doc: &mut Headless, dy| {
+            doc.scroll("#juniper-content", 0., dy);
+            doc.wheel_at(670., 520.);
+            doc.settle();
+            std::hint::black_box(doc.paint());
+        };
+        let start = Instant::now();
+        for _ in 0..24 {
+            scroll(&mut doc, 64.);
+        }
+        let frame = start.elapsed().as_secs_f64() * 1000. / 24.;
+        eprintln!(
+            "LIST rows={mounted} nodes={nodes} first_ms={:.3} scroll_ms={frame:.3} height={row_height}",
+            first.as_secs_f64() * 1000.
+        );
+        let active = doc
+            .rect(".track-row[data-active='true']")
+            .expect("current song missing after scroll");
+        assert!(
+            (70.0..740.0).contains(&active.y),
+            "current song y={}",
+            active.y
+        );
+        scroll(&mut doc, -1e6);
+        let centers = doc.rects(".track-name");
+        let point = |i: usize| (centers[i].x + 40., centers[i].y + centers[i].height * 0.5);
+        doc.click_with(point(0).0, point(0).1, Modifiers::CONTROL);
+        doc.click_with(point(2).0, point(2).1, Modifiers::SHIFT);
+        assert_eq!(doc.rects(".track-row[data-selected='true']").len(), 3);
+        scroll(&mut doc, 2100.);
+        scroll(&mut doc, -1e6);
+        assert_eq!(doc.rects(".track-row[data-selected='true']").len(), 3);
+        doc.key(Key::Escape, Modifiers::empty());
+        let field = doc.rect(".track-filter input").unwrap();
+        doc.click(field.x + 12., field.y + 10.);
+        doc.key(Key::Character("z".into()), Modifiers::empty());
+        assert_eq!(doc.texts(".track-title"), ["ZX"]);
+        assert!(doc.rect(".track-row[data-reorder]").is_none());
+        doc.key(Key::ArrowLeft, Modifiers::empty());
+        doc.key(Key::ArrowRight, Modifiers::empty());
+        doc.key(Key::Backspace, Modifiers::empty());
+        assert!(doc.rect(".track-row[data-reorder]").is_some());
+        let before = doc.focus_node();
+        doc.key(Key::Tab, Modifiers::empty());
+        assert!(
+            doc.focus_node().is_some() && doc.focus_node() != before,
+            "Tab was lost"
+        );
+        doc.key(Key::Tab, Modifiers::SHIFT);
+        assert_eq!(doc.focus_node(), before);
+        doc.drag(point(0), point(1));
+        assert!(doc.rect("[data-drop='after']").is_some());
+        doc.release(point(1));
+        assert!(ui.player.peek().playlists.moving());
+        assert_eq!(doc.texts(".track-title")[0], "Song 0002");
+        doc.assert_tree_consistent();
+    }
+}

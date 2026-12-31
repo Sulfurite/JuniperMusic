@@ -8,6 +8,7 @@ use dioxus::html::{Code, Location};
 use vello::{kurbo, peniko};
 
 thread_local! {
+    static REQUESTED: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
     static SENT: RefCell<Vec<Action>> = const { RefCell::new(Vec::new()) };
 }
 
@@ -138,6 +139,8 @@ impl NativeWindow {
     pub(super) fn request_redraw(&self) {
         if let Some(window) = &self.window {
             window.request_redraw();
+        } else {
+            REQUESTED.set(true);
         }
     }
 
@@ -825,6 +828,33 @@ impl Headless {
         let top = layout.padding.top + layout.border.top + input.line_offset(content_height, scale);
         let height = input.editor.try_layout()?.height() / scale;
         Some((rect.y + f64::from(top), f64::from(height)))
+    }
+
+    #[cfg(windows)]
+    pub(in crate::desktop) fn motion_visibility(&mut self, shown: bool, occluded: bool) {
+        if shown {
+            self.window.show();
+        } else {
+            self.window.hide();
+        }
+        self.window.notifications.occluded.set(occluded);
+        self.settle();
+    }
+
+    /// Drive the same visibility and frame notifications as the shell.
+    /// The headless painter never presents a swapchain.
+    #[cfg(windows)]
+    pub(in crate::desktop) fn motion_frame(&mut self) -> Option<PaintCount> {
+        self.settle();
+        let visible = super::render::animated_covers_visible(false, self.window.is_visible());
+        if crate::desktop::artwork::refresh_visibility(&self.doc, visible) {
+            self.settle();
+        }
+        REQUESTED.replace(false).then(|| self.paint())
+    }
+
+    pub(in crate::desktop) fn focus_node(&self) -> Option<usize> {
+        self.doc.get_focussed_node_id()
     }
 
     /// The id of the focused element.

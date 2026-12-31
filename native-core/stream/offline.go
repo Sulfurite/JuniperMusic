@@ -413,6 +413,7 @@ func (t *OfflineTrack) Decode(
 
 	var lenBuf [4]byte
 	var chunkIndex uint32
+	var ciphertext []byte
 	var seenBytes int64
 	chunkSize := int64(max(t.header.ChunkSize, 1))
 
@@ -446,7 +447,12 @@ func (t *OfflineTrack) Decode(
 			continue
 		}
 
-		ct := make([]byte, ctLen)
+		// Only ciphertext is reused. Each authenticated PCM slice still
+		// belongs to the decoder callback.
+		if cap(ciphertext) < int(ctLen) {
+			ciphertext = make([]byte, ctLen)
+		}
+		ct := ciphertext[:ctLen]
 		if _, err := io.ReadFull(f, ct); err != nil {
 			return err
 		}

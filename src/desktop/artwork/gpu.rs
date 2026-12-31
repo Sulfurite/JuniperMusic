@@ -15,6 +15,8 @@ fn bounded_canvas(width: u32, height: u32, large: bool) -> (u32, u32) {
 }
 
 pub(super) fn use_frame_source(latest: LatestFrame, large: bool) -> u64 {
+    #[cfg(test)]
+    TEST_FRAME.with_borrow_mut(|slot| *slot = Some(latest.clone()));
     use_wgpu(move || VideoPainter { latest, large, gpu: None })
 }
 
@@ -51,8 +53,6 @@ impl CustomPaintSource for VideoPainter {
         let frame = self.latest.take();
         if let Some(frame) = frame.as_ref() {
             gpu.upload(frame);
-            #[cfg(test)]
-            super::UPLOADS.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
         }
         let input = gpu.input.as_ref()?;
         let resizing = gpu
@@ -183,6 +183,8 @@ impl VideoGpu {
             },
             size,
         );
+        #[cfg(test)]
+        super::UPLOADS.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
     }
 
     fn create_input(
@@ -290,5 +292,26 @@ mod tests {
         assert_eq!(bounded_canvas(2560, 1440, true), (1440, 810));
         assert_eq!(bounded_canvas(1440, 2560, true), (810, 1440));
         assert_eq!(bounded_canvas(1, u32::MAX, true), (1, 1440));
+    }
+}
+
+// A single cover in the headless fixture. Take from the actual decoder
+// mailbox and exercise the texture write without creating a desktop window.
+#[cfg(test)]
+thread_local! {
+    static TEST_FRAME: std::cell::RefCell<Option<LatestFrame>> = const { std::cell::RefCell::new(None) };
+}
+
+#[cfg(test)]
+pub(super) fn upload_probe() -> impl FnMut() {
+    let instance = wgpu::Instance::default();
+    let adapter = pollster::block_on(instance.request_adapter(&Default::default())).unwrap();
+    let (device, queue) = pollster::block_on(adapter.request_device(&Default::default())).unwrap();
+    let mut gpu = VideoGpu::new(&DeviceHandle { instance, adapter, device, queue });
+    move || {
+        if let Some(frame) = TEST_FRAME.with_borrow(|slot| slot.as_ref().and_then(LatestFrame::take)) {
+            gpu.upload(&frame);
+            gpu.queue.submit([]);
+        }
     }
 }

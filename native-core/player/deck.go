@@ -32,6 +32,10 @@ type deck struct {
 const blockFrames = 4096
 
 type pcmBuffer struct {
+	// One consumer returns a block only on the next read, after the
+	// synchronous DSP and sink write (including bypass) have finished.
+	free    chan []byte
+	last    []byte
 	packets chan []byte
 	partial []byte
 	size    int
@@ -40,7 +44,11 @@ type pcmBuffer struct {
 func (d *deck) push(pcm []byte) error {
 	for len(pcm) > 0 {
 		if d.partial == nil {
-			d.partial = make([]byte, 0, d.size)
+			select {
+			case d.partial = <-d.free:
+			default:
+				d.partial = make([]byte, 0, d.size)
+			}
 		}
 		n := min(len(pcm), d.size-len(d.partial))
 		d.partial = append(d.partial, pcm[:n]...)
@@ -169,6 +177,7 @@ func (p *Player) decodeDeck(d *deck, resolver Resolver, ahead *preparedTrack, se
 		}
 		d.format = f
 		d.size = blockFrames * frameSize(f)
+		d.free = make(chan []byte, 16)
 		d.packets = make(chan []byte, min((40<<20)/d.size, 1+seconds*int(f.SampleRate)/blockFrames))
 		close(d.ready)
 		return nil
@@ -199,6 +208,13 @@ func (d *deck) read(p *Player, ctx context.Context, output codec.Format) ([]byte
 	case <-d.ctx.Done():
 		return nil, d.ctx.Err()
 	case pcm, ok := <-d.packets:
+		if d.last != nil {
+			select {
+			case d.free <- d.last[:0]:
+			default:
+			}
+		}
+		d.last = pcm
 		if !ok {
 			d.done = true
 			if d.err != nil {

@@ -152,7 +152,7 @@ try {
                 $url
             }
             $env:JUNIPER_TEST_MIXES = $urls -join "`n"
-            foreach ($filter in 'live_motion_mix','motion_window_fixture') {
+            foreach ($filter in 'live_motion_mix','motion_visibility_frames','motion_window_fixture') {
                 Invoke-JuniperCheck $filter $bin (@($filter) + $testArgs) 60 $one
             }
         }

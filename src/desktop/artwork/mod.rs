@@ -433,6 +433,69 @@ mod tests {
 
     static CHECKED: AtomicBool = AtomicBool::new(false);
 
+    /// Same generated H.264 fixtures and cache-only environment as scripts/qa.ps1.
+    #[test]
+    #[ignore = "requires a synthetic cached H.264 clip, Media Foundation and a WGPU adapter"]
+    fn motion_visibility_frames() {
+        use crate::desktop::shell::Headless;
+        fn fixture() -> Element {
+            use_video_frames();
+            let url = std::env::var("JUNIPER_TEST_MIXES").unwrap().lines().next().unwrap().to_owned();
+            rsx! {
+                div { id: "art-scroll", style: "width:400px;height:340px;overflow-y:scroll;",
+                    div { style: "width:240px;height:240px;position:relative;overflow:hidden;",
+                        MotionArtwork { url }
+                    }
+                    div { style: "height:1400px;" }
+                }
+            }
+        }
+        assert!(std::env::var_os("JUNIPER_QA_CACHE_ONLY").is_some());
+        let rt = tokio::runtime::Runtime::new().unwrap();
+        let _entered = rt.enter();
+        let mut upload = gpu::upload_probe();
+        let mut doc = Headless::new(fixture, 640, 480);
+        let mut valid = true;
+        for (phase, shown, occluded, dy, active) in [
+            ("visible", true, false, 0., true),
+            ("tray", false, false, 0., false),
+            ("restored", true, false, 0., true),
+            ("occluded", true, true, 0., false),
+            ("revealed", true, false, 0., true),
+            ("offscreen", true, false, 400., false),
+            ("returned", true, false, -400., true),
+        ] {
+            doc.motion_visibility(shown, occluded);
+            doc.scroll("#art-scroll", 0., dy);
+            let mut pump = |duration| {
+                let until = std::time::Instant::now() + duration;
+                let mut paints = 0;
+                let mut commands = 0;
+                while std::time::Instant::now() < until {
+                    if let Some(count) = doc.motion_frame() {
+                        upload();
+                        paints += 1;
+                        commands += count.commands();
+                    }
+                    std::thread::sleep(Duration::from_millis(6));
+                }
+                (paints, commands)
+            };
+            pump(Duration::from_millis(950));
+            let start = UPLOADS.load(Ordering::SeqCst);
+            let (paints, commands) = pump(Duration::from_millis(650));
+            let streams = STREAMS.load(Ordering::SeqCst);
+            let uploads = UPLOADS.load(Ordering::SeqCst) - start;
+            eprintln!("MOTION {phase} streams={streams} uploads={uploads} paints={paints} commands={commands}");
+            valid &= if active {
+                streams == 1 && uploads >= 5 && paints >= 5 && commands > 0
+            } else {
+                streams == 0 && uploads == 0 && paints == 0 && commands == 0
+            };
+        }
+        assert!(valid, "decoder, upload or redraw failed to stop or resume");
+    }
+
     fn motion_fixture() -> Element {
         use_video_frames();
         let window = crate::desktop::shell::use_window();
