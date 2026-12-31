@@ -486,7 +486,7 @@ fn direct_drag_saves_or_rolls_back_without_playing_and_removal_can_be_cancelled(
     assert!(doc.rect(".playlist-title").is_some());
     click(&mut doc, ".modal-actions button");
     click(&mut doc, ".collection-links .context-anchor button");
-    assert!(doc.rect(".pin-toggle-item").is_some());
+    assert!(doc.rect(".pin-toggle-item").is_none());
     doc.screenshot("playlist-menu");
     click(&mut doc, ".playlist-edit");
     assert!(doc.rect(".playlist-title").is_some());
@@ -520,7 +520,7 @@ fn direct_drag_saves_or_rolls_back_without_playing_and_removal_can_be_cancelled(
     assert_eq!(doc.texts(".track-title"), ["Blue", "Night", "Blue"]);
     click(&mut doc, ".track-menu button");
     assert!(doc.rects(".context-menu .track-divider").len() >= 4);
-    assert!(doc.texts(".context-menu button").iter().any(|label| label == "Закрепить"));
+    assert!(!doc.texts(".context-menu button").iter().any(|label| matches!(label.as_str(), "Закрепить" | "Открепить")));
     let remove = doc.rect(".context-menu .playlist-remove").unwrap();
     assert!(remove.y > doc.rect(".context-menu .menu-row button").unwrap().y);
     assert!(remove.y + remove.height <= 750.0);
@@ -878,7 +878,7 @@ fn songs_search_belongs_to_the_header_and_resets_on_navigation() {
     p.settings.palette = Palette::SharkBlue;
     p.settings.extensions.cosmic_sky = true;
     p.settings.extensions.cosmic_motion = false;
-    p.show_music_pins = false;
+    assert!(!p.show_music_pins);
     p.settings.music_pins.push(crate::catalog::pin_from_track(&songs()[0]));
     desktop::plugins::tests::set_fixture(p);
     let mut doc = Headless::new(desktop::App, 1010, 680);
@@ -964,7 +964,7 @@ fn music_pins_and_folders_stay_in_the_library() {
     let _guard = runtime.enter();
     let mut p = player();
     p.settings.collapsed = false;
-    p.show_music_pins = false;
+    assert!(!p.show_music_pins);
     let target_playlist = Collection {
         id: "p.drop-target".into(),
         name: "Drop Target".into(),
@@ -1095,6 +1095,7 @@ fn sidebar_folders_organize_pins_without_changing_click_behavior() {
     let _guard = runtime.enter();
     let mut p = player();
     p.settings.collapsed = false;
+    p.show_music_pins = true;
     desktop::plugins::tests::set_fixture(p);
     let mut doc = Headless::new(desktop::App, 1180, 900);
     let ui = doc.update(|| consume_context_from_scope::<Ui>(ScopeId::APP)).unwrap();

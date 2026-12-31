@@ -475,7 +475,7 @@ impl Player {
             connection,
             recovery: Recovery::default(),
             settings,
-            show_music_pins: true,
+            show_music_pins: false,
             pin_folder_draft: None,
             file,
             dirty: None,

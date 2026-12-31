@@ -136,7 +136,7 @@ impl Category {
             ],
             Self::Appearance => &[
                 "Масштаб интерфейса", "Цвет акцента", "Тема оформления", "Оформление",
-                "Свёрнутое боковое меню", "Компактные списки", "Клик по закреплённому",
+                "Свёрнутое боковое меню", "Компактные списки",
             ],
             Self::Lyrics => &[
                 "Стиль текста", "Размер текста", "Количество строк", "Вторая строка",
@@ -153,7 +153,7 @@ impl Category {
         }
     }
 
-    fn matches(self, filter: &str) -> bool {
+    fn matches(self, filter: &str, show_music_pins: bool) -> bool {
         filter.is_empty()
             || [
                 self.label_key(),
@@ -164,7 +164,9 @@ impl Category {
                 t(self.extra_keywords()),
             ]
                 .into_iter()
-                .chain(self.search_labels().iter().flat_map(|&key| [key, t(key)]))
+                .chain(self.search_labels().iter().copied()
+                    .chain((show_music_pins && self == Self::Appearance).then_some("Клик по закреплённому"))
+                    .flat_map(|key| [key, t(key)]))
                 .any(|text| text.to_lowercase().contains(filter))
     }
 }
@@ -197,9 +199,10 @@ pub(super) fn Preferences(connections: bool) -> Element {
     let mut expanded = use_signal(|| false);
     let indicator = if expanded() { "up" } else { "down" };
     let filter = search().trim().to_lowercase();
+    let show_music_pins = ui.player.peek().show_music_pins;
     let items = Category::ALL
         .into_iter()
-        .filter(|item| item.matches(&filter))
+        .filter(|item| item.matches(&filter, show_music_pins))
         .collect::<Vec<_>>();
     let selected = if items.contains(&category()) {
         Some(category())
@@ -637,18 +640,20 @@ fn AppearanceSettings(open_themes: EventHandler<()>) -> Element {
                 checked: player.settings.collapsed, change: move |checked| ui.settings(|s| s.collapsed = checked) }
             Switch { label: t("Компактные списки"), hint: t("Меньше отступов в списках треков."),
                 checked: player.settings.compact, change: move |checked| ui.settings(|s| s.compact = checked) }
-            SettingRow { label: t("Клик по закреплённому"), hint: t("Действие при нажатии на закреплённый трек, альбом, плейлист или артиста."), dropdown: true,
-                Dropdown { label: t("Клик по закреплённому"),
-                    value: player.settings.pin_click_action.key(),
-                    change: move |value: String| {
-                        if let Some(action) = crate::model::PinClickAction::from_key(&value) {
-                            ui.settings(|s| s.pin_click_action = action);
-                        }
-                    },
-                    options: crate::model::PinClickAction::ALL
-                        .into_iter()
-                        .map(|mode| DropdownOption::new(mode.key(), mode.label()))
-                        .collect(),
+            if player.show_music_pins {
+                SettingRow { label: t("Клик по закреплённому"), hint: t("Действие при нажатии на закреплённый трек, альбом, плейлист или артиста."), dropdown: true,
+                    Dropdown { label: t("Клик по закреплённому"),
+                        value: player.settings.pin_click_action.key(),
+                        change: move |value: String| {
+                            if let Some(action) = crate::model::PinClickAction::from_key(&value) {
+                                ui.settings(|s| s.pin_click_action = action);
+                            }
+                        },
+                        options: crate::model::PinClickAction::ALL
+                            .into_iter()
+                            .map(|mode| DropdownOption::new(mode.key(), mode.label()))
+                            .collect(),
+                    }
                 }
             }
             Switch { label: t("Анимации"), hint: t("Плавные переходы и движение интерфейса."),
@@ -2158,8 +2163,10 @@ mod tests {
 
     #[test]
     fn the_section_search_finds_pages_by_their_settings() {
-        let found = |filter: &str| Category::ALL.into_iter().filter(|item| item.matches(filter)).collect::<Vec<_>>();
+        let found = |filter: &str| Category::ALL.into_iter().filter(|item| item.matches(filter, false)).collect::<Vec<_>>();
         assert_eq!(found(""), Category::ALL);
+        assert!(found("закреплённому").is_empty());
+        assert!(Category::Appearance.matches("закреплённому", true));
         assert_eq!(found("discord"), [Category::Discord]);
         assert_eq!(found("клавиши"), [Category::General]);
         assert_eq!(found("громкость"), [Category::Playback]);

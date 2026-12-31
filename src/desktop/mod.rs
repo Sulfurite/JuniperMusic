@@ -546,7 +546,7 @@ fn App() -> Element {
             marketplace::Detail {}
             if player.login.visible { preferences::SignIn {} }
             if player.playlists.open() && player.confirmation.is_none() { playlists::Dialog {} }
-            if player.pin_folder_draft.is_some() { pins::FolderDialog {} }
+            if player.show_music_pins && player.pin_folder_draft.is_some() { pins::FolderDialog {} }
             if player.song_info_draft.is_some() { song_info::SongInfoDialog {} }
             controls::Overlay {}
         }
