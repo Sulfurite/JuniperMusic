@@ -903,3 +903,25 @@ fn broken_vello_surface_retries_every_500ms_and_escalates_to_reset() {
     assert_eq!(tracker.note_present(), 1);
     assert_eq!(tracker.failures(), 0);
 }
+
+#[test]
+fn resize_margin_uses_logical_pixels_at_every_dpi_and_zoom() {
+    use ResizeDirection::*;
+    for dpi in [1.0_f64, 1.25, 1.5, 2.0] {
+        let size = winit::dpi::PhysicalSize::new((800.0*dpi) as u32, (600.0*dpi) as u32)
+            .to_logical::<f32>(dpi);
+        for zoom in [0.75_f32, 0.9, 1.0, 1.1, 1.25, 1.5] {
+            for (x, y, expected) in [
+                (4., 4., Some(NorthWest)), (400., 4., Some(North)), (796., 4., Some(NorthEast)),
+                (796., 300., Some(East)), (796., 596., Some(SouthEast)), (400., 596., Some(South)),
+                (4., 596., Some(SouthWest)), (4., 300., Some(West)),
+                (6., 6., None), (794., 594., None), (-1., 300., None), (801., 601., None),
+            ] {
+                let physical = winit::dpi::PhysicalPosition::new(x*dpi, y*dpi);
+                let pointer = physical.to_logical::<f32>(dpi * f64::from(zoom));
+                assert_eq!(resize_in_view((pointer.x, pointer.y), [size.width, size.height], zoom),
+                    expected, "dpi={dpi} zoom={zoom} x={x} y={y}");
+            }
+        }
+    }
+}

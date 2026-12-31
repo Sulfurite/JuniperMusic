@@ -12,6 +12,7 @@ pub(super) struct Launcher {
     pub(super) wheel: Option<WheelScroll>,
     /// When content last moved under a resting pointer, whose `:hover` is then out of date.
     pub(super) hover_stale: Option<Instant>,
+    resize_cursor: Option<ResizeDirection>,
     /// The element focused before `Action::TakeFocus`.
     pub(super) returned_focus: Option<(usize, u64)>,
     pub(super) probe: Option<FrameProbe>,
@@ -500,21 +501,19 @@ impl ApplicationHandler<BlitzShellEvent> for Launcher {
             }
             _ => None,
         };
-        if let NativeEvent::MouseInput {
-            state,
-            button: MouseButton::Left,
-            ..
-        } = &event
-            && state.is_pressed()
-            && !view.window.is_maximized()
-            && view.window.fullscreen().is_none()
-            && let Some(direction) = resize_edge(
-                view.mouse_pos,
-                logical_size(&view.window).map(|size| size / zoom),
-            )
-            && view.window.drag_resize_window(direction).is_ok()
+        let resize_enabled = !view.window.is_maximized() && view.window.fullscreen().is_none();
+        if let NativeEvent::MouseInput { state, button: MouseButton::Left, .. } = &event
+            && state.is_pressed() && resize_enabled
+            && let Some(direction) = resize_in_view(view.mouse_pos, logical_size(&view.window), zoom)
+            && start_resize(&view.window, direction)
         {
             return;
+        }
+        let moved = matches!(event, NativeEvent::CursorMoved { .. });
+        if (!resize_enabled || matches!(event, NativeEvent::CursorLeft { .. } | NativeEvent::Focused(false)))
+            && self.resize_cursor.take().is_some()
+        {
+            view.window.set_cursor(winit::window::CursorIcon::Default);
         }
         if matches!(notice, Some(WindowEvent::Shortcut { .. })) {
             self.notify(id, notice.unwrap());
@@ -553,6 +552,17 @@ impl ApplicationHandler<BlitzShellEvent> for Launcher {
             other => other,
         };
         self.app.window_event(event_loop, id, event);
+        // Blitz updates mouse_pos and the document cursor in window_event.
+        if moved && resize_enabled && let Some(view) = self.app.windows.get(&id) {
+            use winit::window::CursorIcon;
+            let edge = resize_in_view(view.mouse_pos, logical_size(&view.window), zoom);
+            if let Some(direction) = edge {
+                view.window.set_cursor(CursorIcon::from(direction));
+            } else if self.resize_cursor.is_some() {
+                view.window.set_cursor(CursorIcon::Default);
+            }
+            self.resize_cursor = edge;
+        }
         if let (Some(probe), Some(started)) = (&mut self.probe, started) {
             probe.record(started.elapsed());
         }
@@ -674,6 +684,52 @@ pub(super) fn add_stylesheets(doc: &mut DioxusDocument) {
     ] {
         doc.create_head_element("style", &[], &Some(css.into()));
     }
+}
+
+// The pointer is in CSS pixels. Window geometry and the native five-pixel
+// resize margin use Windows logical pixels after DPI conversion.
+pub(super) fn resize_in_view((x, y): (f32, f32), size: [f32; 2], zoom: f32) -> Option<ResizeDirection> {
+    resize_edge((x * zoom, y * zoom), size)
+}
+
+#[cfg(windows)]
+fn start_resize(window: &winit::window::Window, direction: ResizeDirection) -> bool {
+    use winit::raw_window_handle::{HasWindowHandle, RawWindowHandle};
+    use windows::Win32::{
+        Foundation::{HWND, LPARAM, POINT, WPARAM},
+        UI::{Input::KeyboardAndMouse::ReleaseCapture, WindowsAndMessaging::{
+            GetCursorPos, HTBOTTOM, HTBOTTOMLEFT, HTBOTTOMRIGHT, HTLEFT, HTRIGHT,
+            HTTOP, HTTOPLEFT, HTTOPRIGHT, PostMessageW, WM_NCLBUTTONDOWN,
+        }},
+    };
+    let Some(RawWindowHandle::Win32(raw)) = window.window_handle().ok().map(|h| h.as_raw()) else {
+        return false;
+    };
+    let hit = match direction {
+        ResizeDirection::NorthWest => HTTOPLEFT,
+        ResizeDirection::North => HTTOP,
+        ResizeDirection::NorthEast => HTTOPRIGHT,
+        ResizeDirection::East => HTRIGHT,
+        ResizeDirection::SouthEast => HTBOTTOMRIGHT,
+        ResizeDirection::South => HTBOTTOM,
+        ResizeDirection::SouthWest => HTBOTTOMLEFT,
+        ResizeDirection::West => HTLEFT,
+    };
+    let mut pt = POINT::default();
+    // SAFETY: this is the live winit window on its owning thread. The posted
+    // message contains only integers. Preserve signed multi-monitor coordinates.
+    unsafe {
+        if GetCursorPos(&mut pt).is_err() { return false; }
+        let coords = u32::from(pt.x as u16) | (u32::from(pt.y as u16) << 16);
+        let _ = ReleaseCapture();
+        PostMessageW(Some(HWND(raw.hwnd.get() as _)), WM_NCLBUTTONDOWN,
+            WPARAM(hit as usize), LPARAM(coords as isize)).is_ok()
+    }
+}
+
+#[cfg(not(windows))]
+fn start_resize(window: &winit::window::Window, direction: ResizeDirection) -> bool {
+    window.drag_resize_window(direction).is_ok()
 }
 
 pub(super) fn logical_size(window: &winit::window::Window) -> [f32; 2] {
@@ -799,6 +855,7 @@ pub(super) fn run(app: fn() -> Element, settings: &Settings, event_loop: winit::
         scrolls: HashMap::new(),
         wheel: None,
         hover_stale: None,
+        resize_cursor: None,
         returned_focus: None,
         probe: FrameProbe::from_env(),
         pace: Pace::default(),
