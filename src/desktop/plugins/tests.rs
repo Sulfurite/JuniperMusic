@@ -79,7 +79,7 @@ impl Host {
     /// Runs `logic` for an enabled package, as if its `main` had started.
     fn attach(&mut self, plugin: &'static Plugin, logic: Box<dyn Logic>, settings: Map<String, Value>, storage: Map<String, Value>) {
         let worker = Worker::spawn(plugin, move || Ok(logic), storage.clone(), VecDeque::new(), None).unwrap();
-        self.running.insert(plugin.id(), Running { worker: Some(worker), settings, storage, ..Running::default() });
+        self.running.insert(plugin.id(), Running { worker: Some(worker), settings, storage, language: crate::i18n::current().code(), ..Running::default() });
     }
 }
 

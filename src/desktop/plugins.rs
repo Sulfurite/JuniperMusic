@@ -698,6 +698,7 @@ impl Worker {
 /// An enabled package while it runs.
 #[derive(Default)]
 struct Running {
+    language: &'static str,
     worker: Option<Worker>,
     view: Option<ViewNode>,
     storage: Map<String, Value>,
@@ -910,21 +911,24 @@ impl Host {
         let before = host.running.len();
         host.running.retain(|id, _| enabled.iter().any(|plugin| plugin.id() == *id));
         outcome.structural |= before != host.running.len();
+        let language = crate::i18n::current().code();
         for plugin in &enabled {
             let settings = plugin.settings(states.get(&plugin.manifest.id));
             match host.running.get_mut(plugin.id()) {
                 Some(running) => {
-                    if running.settings != settings {
+                    if running.settings != settings || running.language != language {
+                        running.language = language;
                         running.settings = settings.clone();
-                        events.push((plugin, json!({"type": "settings", "settings": settings})));
+                        events.push((plugin, json!({"type": "settings", "settings": settings, "language": language})));
                     }
                 }
                 None => {
-                    let running = host.start(plugin, settings.clone());
+                    let mut running = host.start(plugin, settings.clone());
+                    running.language = language;
                     host.running.insert(plugin.id(), running);
                     outcome.structural = true;
                     let state = scope(plugin, &snapshot, &settings);
-                    events.push((plugin, json!({"type": "start", "api": manifest::API_VERSION, "state": state})));
+                    events.push((plugin, json!({"type": "start", "api": manifest::API_VERSION, "state": state, "language": language})));
                 }
             }
         }

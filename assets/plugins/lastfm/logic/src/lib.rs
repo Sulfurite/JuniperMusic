@@ -70,6 +70,7 @@ impl Play {
 
 #[derive(Default)]
 struct App {
+    english: bool,
     api_key: String,
     api_secret: String,
     scrobble: bool,
@@ -124,7 +125,20 @@ fn row(children: Vec<Value>) -> Value {
 }
 
 impl App {
+    fn tr(&self, ru: &'static str, en: &'static str) -> &'static str {
+        if self.english { en } else { ru }
+    }
+
     fn handle(&mut self, event: &Value) {
+        if matches!(event.get("type").as_str(), Some("start" | "settings")) {
+            if let Some(language) = event.get("language").as_str() {
+                let english = language == "en";
+                if self.english != english {
+                    self.error = None;
+                    self.english = english;
+                }
+            }
+        }
         let now = host::now();
         match event.get("type").as_str().unwrap_or_default() {
             "start" => {
@@ -216,7 +230,7 @@ impl App {
             _ => {}
         }
         if !host::set_view(&self.view().to_json()) {
-            host::log("вид не принят");
+            host::log(self.tr("вид не принят", "View rejected"));
         }
     }
 
@@ -271,7 +285,7 @@ impl App {
 
     fn set(&self, key: &str, value: &Value) {
         if !host::storage_set(key, &value.to_json()) {
-            host::log(&format!("не удалось сохранить {key}"));
+            host::log(&format!("{} {key}", self.tr("Не удалось сохранить", "Could not save")));
         }
     }
 
@@ -303,16 +317,16 @@ impl App {
     /// An error Last.fm gave, in words for the page; a lost session signs the user out.
     fn failed(&mut self, what: &str, outcome: &Outcome) {
         let reason = match outcome {
-            Outcome::Api(code, message) => format!("{message} (код {code})"),
-            Outcome::Failed(reason) => reason.clone(),
+            Outcome::Api(code, _) => format!("Last.fm ({} {code})", self.tr("код", "code")),
+            Outcome::Failed(_) => self.tr("Не удалось выполнить запрос", "Request failed").to_owned(),
             Outcome::Ok(_) => return,
         };
         host::log(&format!("{what}: {reason}"));
         if outcome.session_lost() {
             self.session = None;
             self.save_session();
-            self.error = Some("Last.fm больше не принимает вход Juniper — войдите снова".into());
-            host::notify("Last.fm: войдите снова");
+            self.error = Some(self.tr("Last.fm больше не принимает вход Juniper — войдите снова", "Your Last.fm session has expired. Sign in again.").into());
+            host::notify(self.tr("Last.fm: войдите снова", "Last.fm: sign in again"));
         } else {
             self.error = Some(format!("{what}: {reason}"));
         }
@@ -320,23 +334,23 @@ impl App {
 
     fn sign_in(&mut self) {
         if !self.configured() {
-            self.error = Some("Сначала введите API key и shared secret в настройках расширения".into());
+            self.error = Some(self.tr("Сначала введите API key и shared secret в настройках расширения", "Enter your API key and shared secret in the extension settings first.").into());
             return;
         }
         match self.call("auth.getToken", Vec::new(), false) {
             Outcome::Ok(answer) => {
                 let Some(token) = answer.get("token").as_str().filter(|token| !token.is_empty()) else {
-                    self.error = Some("Last.fm не выдал токен".into());
+                    self.error = Some(self.tr("Last.fm не выдал токен", "Last.fm did not return a token.").into());
                     return;
                 };
                 self.token = Some(token.to_owned());
                 self.error = None;
                 self.save_token();
                 if !host::open_url(&protocol::auth_url(&self.api_key, token)) {
-                    self.error = Some("Не удалось открыть браузер: откройте адрес ниже сами".into());
+                    self.error = Some(self.tr("Не удалось открыть браузер: откройте адрес ниже сами", "Could not open your browser. Open the link below.").into());
                 }
             }
-            outcome => self.failed("Вход", &outcome),
+            outcome => self.failed(self.tr("Вход", "Sign in"), &outcome),
         }
     }
 
@@ -347,7 +361,7 @@ impl App {
             Outcome::Ok(answer) => {
                 let session = answer.get("session");
                 let (Some(name), Some(key)) = (session.get("name").as_str(), session.get("key").as_str()) else {
-                    self.error = Some("Last.fm не выдал сессию".into());
+                    self.error = Some(self.tr("Last.fm не выдал сессию", "Last.fm did not return a session.").into());
                     return;
                 };
                 self.session = Some((name.to_owned(), key.to_owned()));
@@ -355,19 +369,19 @@ impl App {
                 self.error = None;
                 self.save_session();
                 self.save_token();
-                host::notify(&format!("Last.fm: подключено как {name}"));
+                host::notify(&format!("Last.fm: {} {name}", self.tr("подключено как", "connected as")));
                 self.send_now_playing(host::now());
             }
             Outcome::Api(14, _) => {
-                self.error = Some("Last.fm ещё не получил разрешение: подтвердите доступ в браузере и нажмите «Я вошёл» снова".into());
+                self.error = Some(self.tr("Last.fm ещё не получил разрешение: подтвердите доступ в браузере и нажмите «Я вошёл» снова", "Grant access in your browser and click “I signed in” again.").into());
             }
             Outcome::Api(code @ (4 | 15), _) => {
-                host::log(&format!("токен не подошёл (код {code})"));
+                host::log(&format!("{} ({code})", self.tr("Токен отклонён", "Token rejected")));
                 self.token = None;
                 self.save_token();
-                self.error = Some("Ссылка для входа устарела — нажмите «Войти через Last.fm» снова".into());
+                self.error = Some(self.tr("Ссылка для входа устарела — нажмите «Войти через Last.fm» снова", "The sign-in link has expired. Click “Sign in with Last.fm” again.").into());
             }
-            outcome => self.failed("Вход", &outcome),
+            outcome => self.failed(self.tr("Вход", "Sign in"), &outcome),
         }
     }
 
@@ -399,7 +413,7 @@ impl App {
         self.shown = Some(track);
         match self.call("track.updateNowPlaying", params, true) {
             Outcome::Ok(_) => {}
-            outcome => self.failed("«Сейчас слушаю»", &outcome),
+            outcome => self.failed(self.tr("«Сейчас слушаю»", "Now Playing"), &outcome),
         }
     }
 
@@ -412,12 +426,12 @@ impl App {
         let params = vec![("artist".into(), track.artist), ("track".into(), track.title)];
         match self.call("track.removeNowPlaying", params, true) {
             Outcome::Ok(_) => {}
-            outcome if outcome.session_lost() => self.failed("«Сейчас слушаю»", &outcome),
+            outcome if outcome.session_lost() => self.failed(self.tr("«Сейчас слушаю»", "Now Playing"), &outcome),
             Outcome::Api(3, _) => {
                 self.remove_unsupported = true;
-                host::log("Last.fm не поддерживает track.removeNowPlaying; снятие «сейчас слушаю» отключено");
+                host::log(self.tr("Last.fm не поддерживает track.removeNowPlaying; снятие «сейчас слушаю» отключено", "Last.fm does not support track.removeNowPlaying. Clearing Now Playing has been disabled."));
             }
-            outcome => host::log(&format!("«сейчас слушаю» не снято: {outcome:?}")),
+            _ => host::log(self.tr("Не удалось убрать «Сейчас слушаю»", "Could not clear Now Playing")),
         }
     }
 
@@ -494,7 +508,7 @@ impl App {
                 let accepted = answer.get("scrobbles").get("@attr").get("accepted").as_f64().unwrap_or(0.0);
                 let ignored = answer.get("scrobbles").get("@attr").get("ignored").as_f64().unwrap_or(0.0);
                 if ignored > 0.0 {
-                    host::log(&format!("Last.fm принял {accepted}, отклонил {ignored}"));
+                    host::log(&format!("Last.fm {} {accepted}, {} {ignored}", self.tr("принял","accepted"), self.tr("отклонил","ignored")));
                 }
                 self.queue.drain(..batch.len());
                 self.last = batch.last().map(|scrobble| scrobble.track.text());
@@ -506,14 +520,14 @@ impl App {
             }
             outcome if outcome.retry_later() => {
                 self.retry_at = now + RETRY_AFTER;
-                self.failed("Скробблы ждут отправки", outcome);
+                self.failed(self.tr("Скробблы ждут отправки", "Scrobbles pending"), outcome);
             }
             outcome => {
                 // Last.fm will never take these (bad parameters, a suspended key...).
                 if !outcome.session_lost() {
                     self.queue.drain(..batch.len());
                 }
-                self.failed("Скробблы не приняты", outcome);
+                self.failed(self.tr("Скробблы не приняты", "Scrobbles rejected"), outcome);
             }
         }
         self.save_queue();
@@ -525,39 +539,43 @@ impl App {
         let mut children = vec![heading("Last.fm")];
         match (&self.session, &self.token) {
             (Some((name, _)), _) => {
-                children.push(line(&format!("Подключено как {name}"), "accent"));
-                let last = self.last.as_ref().map_or_else(|| "Скробблов пока нет".to_owned(), |last| format!("Последний скроббл: {last}"));
+                children.push(line(&format!("{} {name}", self.tr("Подключено как", "Connected as")), "accent"));
+                let last = self.last.as_ref().map_or_else(|| self.tr("Скробблов пока нет", "No scrobbles yet").to_owned(), |last| format!("{}: {last}", self.tr("Последний скроббл", "Last scrobble")));
                 children.push(line(&last, "normal"));
                 if !self.scrobble {
-                    children.push(line("Скробблинг выключен в настройках расширения", "muted"));
-                }
-                if !self.queue.is_empty() {
-                    children.push(line(&format!("Ждут отправки: {}", self.queue.len()), "muted"));
+                    children.push(line(self.tr("Скробблинг выключен в настройках расширения", "Scrobbling is disabled in extension settings."), "muted"));
                 }
             }
             (None, Some(token)) => {
-                children.push(line("Не подключено", "normal"));
-                children.push(line("Разрешите доступ Juniper на открывшейся странице Last.fm, затем нажмите «Я вошёл».", "muted"));
+                children.push(line(self.tr("Не подключено", "Not connected"), "normal"));
+                children.push(line(self.tr("Разрешите доступ Juniper на открывшейся странице Last.fm, затем нажмите «Я вошёл».", "Allow Juniper to access Last.fm in your browser, then click “I signed in”."), "muted"));
                 children.push(line(&protocol::auth_url(&self.api_key, token), "muted"));
             }
             (None, None) => {
-                children.push(line("Не подключено", "normal"));
+                children.push(line(self.tr("Не подключено", "Not connected"), "normal"));
                 if !self.configured() {
                     children.push(line(
-                        "Введите свои API key и shared secret Last.fm в Настройки → Расширения → Last.fm. Создать их можно на last.fm/api/account/create.",
+                        self.tr("Введите свои API key и shared secret Last.fm в Настройки → Расширения → Last.fm. Создать их можно на last.fm/api/account/create.", "Enter your API key and shared secret in Settings → Extensions → Last.fm. Create them at last.fm/api/account/create."),
                         "muted",
                     ));
                 }
             }
         }
+        if !self.queue.is_empty() {
+            children.push(line(&format!("{}: {}", self.tr("Ждут отправки", "Pending scrobbles"), self.queue.len()), "muted"));
+            for entry in self.queue.iter().rev().take(30) {
+                let name = format!("{} — {}", entry.track.artist, entry.track.title);
+                children.push(line(&name.chars().take(160).collect::<String>(), "normal"));
+            }
+        }
         if let Some(error) = &self.error {
-            children.push(line(&format!("Ошибка: {error}"), "normal"));
+            children.push(line(&format!("{}: {error}", self.tr("Ошибка", "Error")), "normal"));
         }
         let buttons = match (&self.session, &self.token) {
-            (Some(_), _) if !self.queue.is_empty() => vec![button("Отправить сейчас", "retry", true), button("Выйти", "sign-out", false)],
-            (Some(_), _) => vec![button("Выйти", "sign-out", false)],
-            (None, Some(_)) => vec![button("Я вошёл", "signed-in", true), button("Отмена", "cancel", false)],
-            (None, None) if self.configured() => vec![button("Войти через Last.fm", "sign-in", true)],
+            (Some(_), _) if !self.queue.is_empty() => vec![button(self.tr("Отправить сейчас", "Send now"), "retry", true), button(self.tr("Выйти", "Sign out"), "sign-out", false)],
+            (Some(_), _) => vec![button(self.tr("Выйти", "Sign out"), "sign-out", false)],
+            (None, Some(_)) => vec![button(self.tr("Я вошёл", "I signed in"), "signed-in", true), button(self.tr("Отмена", "Cancel"), "cancel", false)],
+            (None, None) if self.configured() => vec![button(self.tr("Войти через Last.fm", "Sign in with Last.fm"), "sign-in", true)],
             (None, None) => Vec::new(),
         };
         if !buttons.is_empty() {

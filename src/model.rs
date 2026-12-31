@@ -999,6 +999,15 @@ pub enum PinKind {
     Artist,
 }
 
+/// Local layout. Folders never replace Apple Music pin IDs or their order.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct PinFolder {
+    pub name: String,
+    pub members: Vec<String>,
+    pub collapsed: bool,
+}
+
 /// One pinned track, album, playlist, or artist shown at the top of the library.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
@@ -1565,6 +1574,8 @@ pub struct Settings {
     pub offline_cache_limit_mb: u64,
     /// Pinned tracks, albums, playlists, and artists shown at the top of Library and sidebar.
     pub music_pins: Vec<MusicPin>,
+    #[serde(default)]
+    pub pin_folders: Vec<PinFolder>,
     #[serde(default, skip_serializing_if = "HashMap::is_empty")]
     pub album_covers: HashMap<String, crate::covers::AlbumCover>,
     /// Default action when clicking a pinned item.
@@ -1639,6 +1650,7 @@ impl Default for Settings {
             apple_play_activity: true,
             offline_cache_limit_mb: 4096,
             music_pins: Vec::new(),
+            pin_folders: Vec::new(),
             album_covers: HashMap::new(),
             pin_click_action: PinClickAction::default(),
             recent_searches: vec![],
@@ -1784,6 +1796,21 @@ fn corrupt_backup(path: &Path) -> PathBuf {
 }
 
 impl Settings {
+    pub fn clean_pin_folders(&mut self) {
+        let mut used = std::collections::HashSet::new();
+        let mut names = std::collections::HashSet::new();
+        self.pin_folders.retain_mut(|folder| {
+            folder.name = folder.name.trim().chars().take(48).collect();
+            if folder.name.is_empty() || !names.insert(folder.name.to_lowercase()) {
+                return false;
+            }
+            folder.members.retain(|id| {
+                self.music_pins.iter().any(|pin| pin.id == *id) && used.insert(id.clone())
+            });
+            !folder.members.is_empty()
+        });
+    }
+
     /// The settings without what went wrong, for tests and probes; the app uses `load_checked`.
     #[cfg(test)]
     pub fn load(path: &Path) -> Self {
@@ -1847,6 +1874,7 @@ impl Settings {
             LoadIssue::Newer { version: migration.from }
         });
         settings.music_pins.truncate(MAX_MUSIC_PINS);
+        settings.clean_pin_folders();
         settings.sidebar_width = settings.sidebar_width.clamp(128.0, 330.0);
         settings.ui_scale = clamp_ui_scale(settings.ui_scale);
         settings.window[0] = settings.window[0].clamp(650.0, 3000.0);

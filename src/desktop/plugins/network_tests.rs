@@ -186,6 +186,24 @@ mod scrobbler {
     }
 
     #[test]
+    fn lastfm_switches_languages_and_shows_only_the_latest_thirty_pending_tracks() {
+        let mut session = Session::start();
+        let queue = (0..35).map(|i| json!({"artist":"Band","track":format!("Song {i}"),"timestamp":i})).collect();
+        session.context.storage.insert("queue".into(), Value::Array(queue));
+        session.context.storage.insert("session".into(), json!({"name":"rj","key":"SK"}));
+        session.send(json!({"type":"start","language":"en","state":{"settings":{}}}));
+        let view = session.view();
+        assert!(view.iter().any(|s| s == "Connected as rj"));
+        assert!(view.iter().any(|s| s == "Pending scrobbles: 35"));
+        let titles: Vec<_> = view.iter().filter(|s| s.starts_with("Band")).collect();
+        assert_eq!(titles.len(), 30);
+        assert_eq!(titles[0], "Band — Song 34");
+        assert_eq!(titles[29], "Band — Song 5");
+        session.send(json!({"type":"settings","language":"ru","settings":{}}));
+        assert!(session.view().iter().any(|s| s == "Ждут отправки: 35"));
+    }
+
+    #[test]
     fn signs_in_sends_now_playing_and_scrobbles() {
         let mut session = Session::start();
         let settings = json!({"api_key": "KEY", "api_secret": "SECRET", "scrobble": true, "now_playing": true});

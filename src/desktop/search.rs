@@ -144,6 +144,7 @@ pub(super) fn is_open(ui: Ui) -> bool {
 
 fn modal_open(player: &Player) -> bool {
     player.confirmation.is_some() || player.login.visible || player.playlists.open()
+        || player.pin_folder_draft.is_some() || player.song_info_draft.is_some()
 }
 
 pub(super) fn open(ui: Ui, query: &str) {
@@ -518,7 +519,7 @@ fn activate(ui: Ui, entry: &Entry, next: bool) {
             ui.update(|player| player.collection_action((**item).clone(), CollectionAction::Next));
             return;
         }
-        Entry::Track(track) => ui.transport(|player| player.track_action(track, TrackAction::Play)),
+        Entry::Track(track) => ui.transport(|player| player.play_search_result(track.as_ref().clone())),
         Entry::Collection(item) => ui.update(|player| player.open_collection((**item).clone())),
         Entry::More(kind, _) => {
             search.write().expanded.push(*kind);

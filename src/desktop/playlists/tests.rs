@@ -486,7 +486,7 @@ fn direct_drag_saves_or_rolls_back_without_playing_and_removal_can_be_cancelled(
     assert!(doc.rect(".playlist-title").is_some());
     click(&mut doc, ".modal-actions button");
     click(&mut doc, ".collection-links .context-anchor button");
-    assert!(doc.rect(".pin-toggle-item").is_none());
+    assert!(doc.rect(".pin-toggle-item").is_some());
     doc.screenshot("playlist-menu");
     click(&mut doc, ".playlist-edit");
     assert!(doc.rect(".playlist-title").is_some());
@@ -520,7 +520,7 @@ fn direct_drag_saves_or_rolls_back_without_playing_and_removal_can_be_cancelled(
     assert_eq!(doc.texts(".track-title"), ["Blue", "Night", "Blue"]);
     click(&mut doc, ".track-menu button");
     assert!(doc.rects(".context-menu .track-divider").len() >= 4);
-    assert!(!doc.texts(".context-menu button").iter().any(|label| matches!(label.as_str(), "Закрепить" | "Открепить")));
+    assert!(doc.texts(".context-menu button").iter().any(|label| label == "Закрепить"));
     let remove = doc.rect(".context-menu .playlist-remove").unwrap();
     assert!(remove.y > doc.rect(".context-menu .menu-row button").unwrap().y);
     assert!(remove.y + remove.height <= 750.0);
@@ -878,6 +878,7 @@ fn songs_search_belongs_to_the_header_and_resets_on_navigation() {
     p.settings.palette = Palette::SharkBlue;
     p.settings.extensions.cosmic_sky = true;
     p.settings.extensions.cosmic_motion = false;
+    p.show_music_pins = false;
     p.settings.music_pins.push(crate::catalog::pin_from_track(&songs()[0]));
     desktop::plugins::tests::set_fixture(p);
     let mut doc = Headless::new(desktop::App, 1010, 680);
@@ -963,6 +964,7 @@ fn music_pins_and_folders_stay_in_the_library() {
     let _guard = runtime.enter();
     let mut p = player();
     p.settings.collapsed = false;
+    p.show_music_pins = false;
     let target_playlist = Collection {
         id: "p.drop-target".into(),
         name: "Drop Target".into(),
@@ -995,10 +997,11 @@ fn music_pins_and_folders_stay_in_the_library() {
     }
     // Restoring the UI must reveal the same pins without pinning them again.
     doc.update(|| ui.update(|p| p.show_music_pins = true));
+    assert!(doc.rect(".sidebar-pins .sidebar-pin").is_some());
     assert!(doc.rect(".pins-strip .pin-card").is_some());
     assert_eq!(ui.player.peek().settings.music_pins, pins);
     assert_eq!(ui.player.peek().settings.music_pins.len(), 1);
-    click(&mut doc, ".pin-menu button");
+    click(&mut doc, ".pins-strip .pin-menu button");
     assert_eq!(doc.texts(".context-menu button"), ["Открепить"]);
     click(&mut doc, ".pin-remove-item");
     assert!(doc.rect(".pins-strip").is_none());
@@ -1084,4 +1087,43 @@ fn offline_downloads_view_and_edit_song_info_dialog_work_end_to_end() {
     assert_eq!(doc.texts(".track-title")[0], "Blue (Remastered)");
     click(&mut doc, ".downloads-clear-btn");
     assert_eq!(doc.rects(".track-row").len(), 0);
+}
+
+#[test]
+fn sidebar_folders_organize_pins_without_changing_click_behavior() {
+    let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
+    let _guard = runtime.enter();
+    let mut p = player();
+    p.settings.collapsed = false;
+    desktop::plugins::tests::set_fixture(p);
+    let mut doc = Headless::new(desktop::App, 1180, 900);
+    let ui = doc.update(|| consume_context_from_scope::<Ui>(ScopeId::APP)).unwrap();
+    assert!(doc.rect(".sidebar-pins").is_none());
+    doc.update(|| ui.update(|p| p.toggle_pin_collection(&item())));
+    let pins = ui.player.peek().settings.music_pins.clone();
+    click(&mut doc, ".sidebar-pins .pin-menu button");
+    click(&mut doc, ".new-pin-folder");
+    click(&mut doc, ".playlist-field input");
+    doc.key(Key::Character("A".into()), Modifiers::empty());
+    click(&mut doc, ".save-pin-folder");
+    assert_eq!(doc.texts(".pin-folder span"), ["A"]);
+    click(&mut doc, ".pin-folder");
+    assert!(doc.rect(".sidebar-pin").is_none());
+    click(&mut doc, ".pin-folder");
+    assert!(doc.rect(".nested-pin").is_some());
+    click(&mut doc, ".sidebar-pins .pin-menu button");
+    click(&mut doc, ".rename-pin-folder");
+    click(&mut doc, ".playlist-field input");
+    doc.key(Key::Character("B".into()), Modifiers::empty());
+    click(&mut doc, ".save-pin-folder");
+    let saved = serde_json::to_vec(&ui.player.peek().settings).unwrap();
+    let roundtrip: Settings = serde_json::from_slice(&saved).unwrap();
+    assert_eq!(roundtrip.pin_folders[0].members, [item().id]);
+    assert!(roundtrip.pin_folders[0].name.contains('B'));
+    click(&mut doc, ".sidebar-pins .pin-menu button");
+    click(&mut doc, ".delete-pin-folder");
+    assert!(doc.rect(".pin-folder").is_none());
+    assert!(doc.rect(".sidebar-pin").is_some());
+    assert_eq!(ui.player.peek().settings.music_pins, pins);
+    doc.assert_tree_consistent();
 }

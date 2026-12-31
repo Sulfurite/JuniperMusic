@@ -11,6 +11,7 @@ mod main_artist;
 mod marketplace;
 mod media;
 mod pages;
+mod pins;
 mod player;
 mod playlists;
 mod plugins;
@@ -545,6 +546,7 @@ fn App() -> Element {
             marketplace::Detail {}
             if player.login.visible { preferences::SignIn {} }
             if player.playlists.open() && player.confirmation.is_none() { playlists::Dialog {} }
+            if player.pin_folder_draft.is_some() { pins::FolderDialog {} }
             if player.song_info_draft.is_some() { song_info::SongInfoDialog {} }
             controls::Overlay {}
         }
@@ -657,6 +659,7 @@ fn Sidebar() -> Element {
                     NavButton { view: View::Queue, icon: "queue", selected: player.view == View::Queue }
                     NavButton { view: View::Stats, icon: "stats", selected: player.view == View::Stats }
                 }
+                pins::SidebarPins {}
                 plugins::ui::NavItems {}
             }
             div { class: "sidebar-foot",

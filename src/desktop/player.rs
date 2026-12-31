@@ -324,6 +324,7 @@ pub(super) struct Player {
     pub(super) settings: Settings,
     // Presentation only. Pin persistence and cloud sync stay active while hidden.
     pub(super) show_music_pins: bool,
+    pub(super) pin_folder_draft: Option<super::pins::Edit>,
     pub(super) file: PathBuf,
     pub(super) dirty: Option<Instant>,
     settings_write: Option<std::sync::mpsc::Receiver<bool>>,
@@ -423,6 +424,7 @@ pub(super) struct Player {
     pub(super) stage_motion: VecDeque<(String, Option<String>)>,
     pub(super) mini_expanded: bool,
     pub(super) wave_pending: bool,
+    search_wave: Option<WaveMode>,
     pub(super) artist_data: HashMap<Provider, Arc<ArtistInfo>>,
     artist_data_active: HashMap<Provider, (String, u64)>,
     artist_data_request: u64,
@@ -473,7 +475,8 @@ impl Player {
             connection,
             recovery: Recovery::default(),
             settings,
-            show_music_pins: false,
+            show_music_pins: true,
+            pin_folder_draft: None,
             file,
             dirty: None,
             settings_write: None,
@@ -565,6 +568,7 @@ impl Player {
             stage_motion: VecDeque::new(),
             mini_expanded: false,
             wave_pending: false,
+            search_wave: None,
             artist_data: HashMap::new(),
             artist_data_active: HashMap::new(),
             artist_data_request: 0,
@@ -963,6 +967,11 @@ impl Player {
                     // Merge remote pins first, preserving any local-only pins up to the cap.
                     let mut merged = remote_pins;
                     merged.truncate(crate::model::MAX_MUSIC_PINS);
+                    for pin in &mut merged {
+                        if let Some(local) = self.settings.music_pins.iter().find(|p| p.id == pin.id) {
+                            pin.action = local.action;
+                        }
+                    }
                     for local in &self.settings.music_pins {
                         if merged.len() >= crate::model::MAX_MUSIC_PINS {
                             break;
@@ -973,6 +982,7 @@ impl Player {
                     }
                     if self.settings.music_pins != merged {
                         self.settings.music_pins = merged;
+                        self.settings.clean_pin_folders();
                         self.changed();
                     }
                 }
@@ -1285,19 +1295,24 @@ impl Player {
                 // Loopy can stop the core while waiting for the next track, leaving it idle.
                 // A user stop explicitly cancels the request instead.
                 self.wave_pending = false;
-                if self.settings.extensions.wave_mode != mode
+                let from_search = self.search_wave.take() == Some(mode);
+                if (!from_search && self.settings.extensions.wave_mode != mode)
                     || !self.settings.queue.upcoming.is_empty()
                 {
                     return;
                 }
                 match result.map(|mut tracks| {
-                    tracks.retain(|t| !t.blocked(&self.settings.blocked_artists));
+                    tracks.retain(|t| t.playable() && !t.blocked(&self.settings.blocked_artists)
+                        && !self.settings.queue.current.as_ref().is_some_and(|current| t.same_song(current)));
                     tracks
                 }) {
                     Ok(tracks) if !tracks.is_empty() => {
                         self.settings.queue.end_list();
                         self.settings.queue.upcoming = tracks;
-                        self.next(false);
+                        self.changed();
+                        if !from_search || self.state.status == Playback::Ended {
+                            self.next(false);
+                        }
                     }
                     Ok(_) => self.notice(t("Волна не нашла подходящих треков.")),
                     Err(error) => self.notice(error.message()),
@@ -1770,6 +1785,7 @@ impl Player {
             self.confirmation = None;
         }
         self.wave_pending = false;
+        self.search_wave = None;
         self.request += 1;
         self.pages.clear();
         self.page_query = None;
@@ -1861,6 +1877,23 @@ impl Player {
         }
     }
 
+    /// A one-song search has no album order. Keep explicit queue additions
+    /// and fetch a finite continuation without changing global autoplay.
+    pub(super) fn play_search_result(&mut self, track: Track) {
+        if !self.playable() || !track.playable() { return; }
+        self.settings.queue.upcoming.retain(|t| t.queued_by_user || t.room_hint);
+        self.play(track.clone());
+        if !self.has_catalog() || !track.in_catalog() || !self.settings.queue.upcoming.is_empty() { return; }
+        let mode = match self.settings.extensions.wave_mode {
+            WaveMode::Off => WaveMode::Flow,
+            mode => mode,
+        };
+        let recent = self.settings.queue.recent().take(16).map(|t| t.id.clone()).collect();
+        self.wave_pending = true;
+        self.search_wave = Some(mode);
+        self.send(Command::Wave(self.generation, mode, track, recent, self.settings.blocked_artists.clone()));
+    }
+
     pub(super) fn play(&mut self, track: Track) {
         if !self.playable() {
             self.notice(t("Подключите Apple Music в настройках."));
@@ -1920,6 +1953,7 @@ impl Player {
         let position = self.markers_for(&track.id, track.duration)
             .map_or(position, |marks| marks.playable_position(position));
         self.wave_pending = false;
+        self.search_wave = None;
         self.generation += 1;
         self.state = State {
             status: Playback::Buffering,
@@ -1977,6 +2011,7 @@ impl Player {
             }
         }
         self.wave_pending = false;
+        self.search_wave = None;
         self.station_flow = None;
         self.pending_collection = None;
         self.pending_seek = None;
@@ -2353,6 +2388,7 @@ impl Player {
         let before = self.settings.music_pins.len();
         self.settings.music_pins.retain(|pin| pin.id != id);
         if self.settings.music_pins.len() != before {
+            self.settings.clean_pin_folders();
             self.changed();
             if self.has_catalog() {
                 self.send(Command::PinRemove(id.to_owned()));
@@ -3396,6 +3432,25 @@ mod tests {
         assert!(p.scheduled_next.is_none());
         p.check_crossfade();
         assert!(p.fade_out.is_none());
+    }
+
+    #[test]
+    fn search_wave_fills_only_the_requested_queue_without_skipping_the_seed() {
+        let mut p = signed_in();
+        p.play_search_result(song("101"));
+        let id = p.generation;
+        assert!(p.wave_pending);
+        let mut blocked = song("102");
+        blocked.artist = "Blocked".into();
+        p.settings.blocked_artists.push(crate::model::BlockedArtist { name: blocked.artist.clone(), id: String::new() });
+        p.receive(Event::Wave(id, WaveMode::Flow, Ok(vec![song("101"), blocked, song("103")])));
+        assert_eq!(p.settings.extensions.wave_mode, WaveMode::Off);
+        assert_eq!(p.settings.queue.current.as_ref().unwrap().id, "101");
+        assert_eq!(p.settings.queue.upcoming, [song("103")]);
+        p.play_search_result(song("104"));
+        p.stop();
+        p.receive(Event::Wave(p.generation, WaveMode::Flow, Ok(vec![song("106")])));
+        assert!(p.settings.queue.upcoming.is_empty());
     }
 
     fn song_key(id: &str) -> FavoriteKey {
