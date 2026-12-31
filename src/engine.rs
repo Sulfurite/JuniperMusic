@@ -53,6 +53,7 @@ pub enum Event {
     MainArtist(String, Option<String>),
     Storefronts(Result<Vec<Storefront>, ApiError>),
     Playback(u64, State),
+    Advanced(u64, State),
     PlayFailed(u64, &'static str),
     /// A finished favorite change: the requested key, whether it was added, and the
     /// catalog item Apple Music changed.
@@ -144,6 +145,7 @@ pub enum Command {
     Volume(f32),
     Normalization(crate::model::Normalization),
     Crossfade(crate::model::CrossfadeMode, u8),
+    SetNext(u64, Option<String>),
     Equalizer(Box<crate::audio_eq::EqSettings>),
     RefreshDevices,
     OutputConfig(crate::signal_path::OutputConfig),
@@ -480,6 +482,7 @@ impl Actor {
             | Command::Seek { .. }
             | Command::Volume(_)
             | Command::Normalization(_)
+            | Command::SetNext(..)
             | Command::Crossfade(..)
             | Command::Equalizer(_)
             | Command::RefreshDevices
@@ -584,7 +587,7 @@ impl Actor {
                     let catalog = self.catalog.clone();
                     let next_id = next
                         .filter(|next| {
-                            next.in_catalog()
+                            next.playable()
                                 && !next.same_song(&track)
                                 && catalog.as_ref().is_some_and(|cat| {
                                     next.store.is_empty() || next.store == cat.store
@@ -727,6 +730,15 @@ impl Actor {
                     && let Err(error) = core.rpc.call::<bool>("normalization", Some(json!({"mode": mode.wire()}))).await
                 {
                     self.handle_control_error(error).await;
+                }
+            }
+            Command::SetNext(generation, next) => {
+                if self.hello.as_ref().is_some_and(|h| h.two_deck)
+                    && let Some(active) = &self.active
+                    && active.generation == generation && !active.radio
+                {
+                    let params = json!({"trackId":active.id, "nextTrackId":next.unwrap_or_default()});
+                    self.notify_control("setNext", Some(params)).await;
                 }
             }
             Command::Crossfade(mode, seconds) => {
@@ -1788,8 +1800,9 @@ impl Actor {
             return;
         }
         match core.rpc.call::<State>("state", None).await {
-            Ok(state) if active.radio || state.track_id == active.id => {
-                if !active.radio && state.format.as_ref().is_some_and(|f| !expected_codec(&active.id, active.quality, &f.codec)) {
+            Ok(state) if active.radio || state.track_id == active.id
+                || (state.two_deck && state.previous_track_id == active.id && !state.track_id.is_empty()) => {
+                if !active.radio && !state.offline && state.format.as_ref().is_some_and(|f| !expected_codec(&state.track_id, active.quality, &f.codec)) {
                     let generation = active.generation;
                     self.active = None;
                     let _ = self.control::<Value>("stop", None).await;
@@ -1892,9 +1905,19 @@ impl Actor {
     }
 
     fn publish(&mut self, state: State) {
-        if let Some(active) = &self.active {
+        if let Some(active) = &mut self.active {
             self.state = state.clone();
-            self.events.send(Event::Playback(active.generation, state));
+            if state.two_deck && !active.radio && state.previous_track_id == active.id
+                && state.track_id != active.id && !state.track_id.is_empty()
+            {
+                let previous = active.generation;
+                active.id.clone_from(&state.track_id);
+                active.generation += 1;
+                self.requested = Some(active.generation);
+                self.events.send(Event::Advanced(previous, state));
+            } else {
+                self.events.send(Event::Playback(active.generation, state));
+            }
         }
     }
 
@@ -2079,6 +2102,21 @@ mod tests {
 
     use super::*;
     use crate::radio::Station;
+
+    #[test]
+    fn deck_promotion_is_consumed_once_and_keeps_the_next_generation() {
+        let (tx, rx) = std_mpsc::channel();
+        let mut actor = Actor::new(Events { tx, wake: Arc::new(|| {}) });
+        actor.active = Some(Active { id:"7".into(), quality:Quality::Lossless, generation:4, radio:false });
+        let state: State = serde_json::from_value(json!({
+            "trackId":"i.file", "previousTrackId":"7", "twoDeck":true, "offline":true, "position":6000
+        })).unwrap();
+        actor.publish(state.clone());
+        actor.publish(state);
+        assert!(matches!(rx.try_recv(), Ok(Event::Advanced(4, _))));
+        assert!(matches!(rx.try_recv(), Ok(Event::Playback(5, s)) if s.offline && s.position == 6000));
+        assert_eq!(actor.requested, Some(5));
+    }
 
     fn hello(live_radio: bool) -> Hello {
         serde_json::from_value(json!({

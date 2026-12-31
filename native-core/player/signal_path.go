@@ -124,7 +124,7 @@ func BuildSignalPath(format *codec.Format, info *audio.OutputInfo, outputRate fl
 	isExclusive := out.Mode == "exclusive"
 	rateMatches := out.SampleRate > 0 && out.SampleRate == src.SampleRate
 	bitsPreserved := out.Bits == 0 || out.Bits >= src.Bits
-	noAlteringDSP := len(dsp) == 0
+	noAlteringDSP := len(dsp) == 0 || len(dsp) == 1 && dsp[0].Kind == "gapless"
 
 	return &SignalPath{
 		Source:     src,

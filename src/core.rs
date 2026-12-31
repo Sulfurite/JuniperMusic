@@ -170,6 +170,8 @@ pub struct Hello {
     pub offline_cache: bool,
     #[serde(default, rename = "autoCrossfade")]
     pub auto_crossfade: bool,
+    #[serde(default, rename = "twoDeck")]
+    pub two_deck: bool,
     #[serde(default, rename = "deviceManagement")]
     pub device_management: bool,
 }

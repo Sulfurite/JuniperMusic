@@ -252,18 +252,19 @@ func (s *Server) Call(ctx context.Context, r Request) (any, error) {
 			deviceIDs = append(deviceIDs, d.ID)
 		}
 		return map[string]any{
-			"protocol":        ProtocolVersion,
-			"version":         Version,
-			"formats":         formats,
-			"liveRadio":       codec.HasAAC,
-			"embeddedAuth":    true,
-			"prepareTrack":    true,
-			"normalization":   true,
-			"deviceSelection": true,
-			"exclusiveMode":   true,
+			"protocol":         ProtocolVersion,
+			"version":          Version,
+			"formats":          formats,
+			"liveRadio":        codec.HasAAC,
+			"embeddedAuth":     true,
+			"prepareTrack":     true,
+			"normalization":    true,
+			"deviceSelection":  true,
+			"exclusiveMode":    true,
 			"equalizer":        true,
 			"offlineCache":     true,
 			"autoCrossfade":    true,
+			"twoDeck":          true,
 			"deviceManagement": true,
 			"devices":          deviceIDs,
 		}, nil
@@ -311,6 +312,8 @@ func (s *Server) Call(ctx context.Context, r Request) (any, error) {
 			e = s.player.Seek(ctx, p.Position, q)
 		}
 		return s.player.State(), e
+	case "setNext":
+		return true, s.player.SetNext(p.TrackID, p.NextTrackID)
 	case "pause":
 		return true, s.player.Pause(true)
 	case "resume":

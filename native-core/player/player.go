@@ -31,6 +31,9 @@ type State struct {
 	Error       string        `json:"error,omitempty"`
 	OutputStats *audio.Stats  `json:"outputStats,omitempty"`
 	SignalPath  *SignalPath   `json:"signalPath,omitempty"`
+	Offline     bool          `json:"offline,omitempty"`
+	TwoDeck     bool          `json:"twoDeck,omitempty"`
+	PreviousID  string        `json:"previousTrackId,omitempty"`
 	AutoFadeMs  int64         `json:"autoFadeMs,omitempty"`
 }
 type Output interface {
@@ -57,16 +60,21 @@ type Config struct {
 	OpenOutputWithConfig func(codec.Format, float32, audio.OutputConfig) (Output, error)
 }
 type job struct {
-	ctx        context.Context
-	cancel     context.CancelFunc
-	done       chan struct{}
-	sink       Output
-	outputInfo *audio.OutputInfo
-	offset     int64
-	frames     int64
-	nextID     string
-	quality    string
-	reopenable bool
+	ctx            context.Context
+	cancel         context.CancelFunc
+	done           chan struct{}
+	sink           Output
+	outputInfo     *audio.OutputInfo
+	offset         int64
+	frames         int64
+	nextID         string
+	next, prepared *deck
+	mixing         bool
+	stage          DSPStage
+	pending        *handoff
+	rate           uint32
+	quality        string
+	reopenable     bool
 	// keysSuspect is set when decoding failed on its own (not the output, the catalog or
 	// the download): only then is the native helper restarted after the error.
 	keysSuspect bool
@@ -89,6 +97,7 @@ type keyStartup struct {
 
 type Player struct {
 	decoder        stream.DecoderQueue
+	decks          sync.WaitGroup
 	op             sync.Mutex
 	playRequest    uint64 // protected by op
 	mu             sync.Mutex
@@ -248,6 +257,9 @@ func (p *Player) SetOutputConfig(ctx context.Context, cfg audio.OutputConfig) er
 		return nil
 	}
 	p.outputCfg = cfg
+	if p.job != nil {
+		p.promote(p.job)
+	}
 	reopen := false
 	live := p.state.Live
 	trackID := p.state.TrackID
@@ -259,7 +271,7 @@ func (p *Player) SetOutputConfig(ctx context.Context, cfg audio.OutputConfig) er
 		reopen = true
 		quality = p.job.quality
 		if p.job.sink != nil {
-			pos = p.job.offset + int64(math.Max(0, p.job.sink.Position())*1000)
+			pos = max(0, p.job.offset+int64(math.Max(0, p.job.sink.Position())*1000))
 			if p.state.Duration > 0 && pos >= p.state.Duration {
 				pos = max(int64(0), p.state.Duration-1000)
 			}
@@ -316,6 +328,9 @@ func (p *Player) SetCrossfade(cfg CrossfadeConfig) error {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	if p.Crossfade() != clean {
+		if p.job != nil {
+			p.job.cancelNext()
+		}
 		p.state.AutoFadeMs = 0
 		p.crossfade.Store(&clean)
 	}
@@ -332,6 +347,9 @@ func (p *Player) Crossfade() CrossfadeConfig {
 func (p *Player) State() State {
 	p.mu.Lock()
 	defer p.mu.Unlock()
+	if p.job != nil {
+		p.promote(p.job)
+	}
 	s := p.state
 	outInfo := p.lastOutputInfo
 	if p.job != nil {
@@ -343,7 +361,7 @@ func (p *Player) State() State {
 				stats := output.Stats()
 				s.OutputStats = &stats
 			}
-			s.Position = p.job.offset + int64(math.Max(0, p.job.sink.Position())*1000)
+			s.Position = max(0, p.job.offset+int64(math.Max(0, p.job.sink.Position())*1000))
 			if s.Duration > 0 && s.Position > s.Duration {
 				s.Position = s.Duration
 			}
@@ -351,6 +369,14 @@ func (p *Player) State() State {
 	}
 	if s.Format != nil {
 		var extra []DSPStage
+		if j := p.job; j != nil && !s.Live {
+			if j.stage.Kind != "" {
+				extra = append(extra, j.stage)
+			}
+			if j.pending == nil && j.outputInfo != nil && j.rate != 0 && j.rate != s.Format.SampleRate {
+				extra = append(extra, DSPStage{Kind: "resample", Name: "Resampler", Detail: fmt.Sprintf("%d → %d Hz", s.Format.SampleRate, j.rate)})
+			}
+		}
 		if stage, ok := p.eqConfig.Load().DSPStage(); ok {
 			extra = append(extra, stage)
 		}
@@ -365,6 +391,7 @@ func (p *Player) stopLocked() {
 	p.mu.Lock()
 	j := p.job
 	if j != nil {
+		j.cancelNext()
 		j.cancel()
 		if j.sink != nil {
 			j.sink.Abort()
@@ -411,7 +438,7 @@ func (p *Player) playLocked(ctx context.Context, id string, position int64, qual
 	if !SupportsQuality(quality) {
 		return errors.New("unsupported quality")
 	}
-	if nextID == id || !catalogID.MatchString(nextID) {
+	if !validNext(id, nextID) {
 		nextID = ""
 	}
 	p.mu.Lock()
@@ -421,15 +448,24 @@ func (p *Player) playLocked(ctx context.Context, id string, position int64, qual
 		return errors.New("closed")
 	}
 	resolver := p.config.Resolver
-	if resolver == nil {
+	if resolver == nil && !p.cached(id) {
 		if _, e := catalog.LoadTokens(p.config.Native.Profile); e != nil {
 			return e
 		}
 	}
 	p.playRequest++
+	// Detach a prepared deck before cancelling the old job. Its independent
+	// context keeps downloaded and decoded packets alive on a manual skip.
+	var prepared *deck
+	p.mu.Lock()
+	if old := p.job; old != nil && !old.mixing && old.next != nil && old.next.id == id && old.quality == quality && position == 0 && old.next.usable() {
+		prepared, old.next = old.next, nil
+		old.nextID = ""
+	}
+	p.mu.Unlock()
 	p.stopLocked()
 	child, cancel := context.WithCancel(ctx)
-	j := &job{ctx: child, cancel: cancel, done: make(chan struct{}), offset: position, nextID: nextID, quality: quality, reopenable: true}
+	j := &job{ctx: child, cancel: cancel, done: make(chan struct{}), prepared: prepared, offset: position, nextID: nextID, quality: quality, reopenable: true}
 	p.mu.Lock()
 	var ahead *preparedTrack
 	if a := p.ahead; a != nil {
@@ -446,7 +482,7 @@ func (p *Player) playLocked(ctx context.Context, id string, position int64, qual
 	if p.upload != nil && p.upload.id != id {
 		p.upload = nil // another song: the file's memory goes back
 	}
-	p.state = State{Status: "buffering", TrackID: id, Position: position, Volume: p.state.Volume}
+	p.state = State{Status: "buffering", TwoDeck: true, TrackID: id, Position: position, Volume: p.state.Volume}
 	if paused {
 		p.state.Status = "paused"
 	}
@@ -460,31 +496,6 @@ func (p *Player) clearAheadLocked() {
 		p.ahead.cancel()
 		p.ahead = nil
 	}
-}
-
-func (p *Player) prepareNext(j *job, resolver Resolver, quality string, nearEnd bool, remaining time.Duration) {
-	// A cache hit needs no catalog client. Leave the next track to the
-	// normal Play path instead of starting a resolver-less prefetch.
-	if resolver == nil {
-		return
-	}
-	p.mu.Lock()
-	defer p.mu.Unlock()
-	if j.nextID == "" || p.job != j || j.ctx.Err() != nil {
-		return
-	}
-	account := accountOf(resolver)
-	if a := p.ahead; a != nil && a.account == account && time.Until(a.until) > 15*time.Second {
-		select {
-		case <-a.ready:
-			if a.input != nil || !nearEnd {
-				return
-			}
-		default:
-			return
-		}
-	}
-	p.prepareLocked(context.WithoutCancel(j.ctx), resolver, j.nextID, quality, aheadFor(remaining))
 }
 
 // Prepare buffers one idle track in memory without opening an output device.
@@ -715,146 +726,10 @@ func (p *Player) OfflineStats() stream.OfflineStats {
 
 func (p *Player) run(j *job, resolver Resolver, id, quality string, ahead *preparedTrack) {
 	defer close(j.done)
-	var keys Keys
-	var err error
-	var input decoding
-	var duration int64
-	offline := false
-	// Play directly from the encrypted offline cache when available (works with no network).
-	if store := p.offlineStore(); store != nil && store.Has(id) {
-		if cached, dur, openErr := store.Open(id, float64(j.offset)/1000); openErr == nil {
-			input, duration, offline = cached, dur, true
-			if ahead != nil {
-				ahead.cancel()
-			}
-		}
-	}
-	uploaded := catalog.IsLibraryID(id)
-	// Resuming the native SDK refreshes cached API tokens before catalog access.
-	if !offline && p.config.Resolver == nil {
-		keys, err = p.openKeys(j.ctx)
-		if err == nil {
-			var tokens catalog.Tokens
-			tokens, err = catalog.LoadTokens(p.config.Native.Profile)
-			if err == nil {
-				resolver = catalog.New(tokens)
-			}
-		}
-	}
-	if !offline && err == nil && ahead != nil && ahead.account == accountOf(resolver) {
-		// A preparation still under way is the same work a fresh start would do again;
-		// it ends within its own timeout, so wait for it rather than download twice.
-		select {
-		case <-ahead.ready:
-			if time.Now().Before(ahead.until) {
-				if ahead.input != nil {
-					input, duration = ahead.input, ahead.duration
-				}
-			}
-		case <-j.ctx.Done():
-		}
-	}
-	if !offline && ahead != nil {
-		ahead.cancel()
-	}
-	if !offline && err == nil && uploaded && j.ctx.Err() == nil {
-		var ready *stream.Upload
-		if ready, duration, err = p.uploadedSong(j.ctx, resolver, id, float64(j.offset)/1000); err == nil {
-			input = ready
-		}
-	}
-	if !offline && err == nil && input == nil && j.ctx.Err() == nil {
-		var plan catalog.Plan
-		plan, err = p.resolve(j.ctx, resolver, id, quality)
-		if err == nil {
-			duration = plan.DurationMs
-			var ready *stream.Prepared
-			if ready, err = stream.Prepare(j.ctx, plan, float64(j.offset)/1000, 0); err == nil {
-				input = ready
-			}
-			if err != nil && j.ctx.Err() == nil {
-				p.forgetPlan(resolver, id, quality)
-			}
-		}
-	}
-	if !offline && err == nil && !uploaded && keys == nil && j.ctx.Err() == nil {
-		keys, err = p.openKeys(j.ctx)
-	}
-	if prepared, ok := input.(*stream.Prepared); ok && prepared != nil {
-		p.decoder.Schedule(prepared, false)
-	}
-	var format codec.Format
-	if err == nil && j.ctx.Err() == nil {
-		p.mu.Lock()
-		p.state.Duration = duration
-		p.mu.Unlock()
-		startedAhead, checkedEnd := false, false
-		var callbackErr error
-		var pipeline *audioPipeline
-		var fadeAnalyzer *AutoCrossfadeAnalyzer
-		var analyzed *CrossfadeConfig
-		err = input.Decode(j.ctx, keys, func(f codec.Format) error {
-			if !offline && !uploaded && (quality == "aac") != (f.Codec == "aac") {
-				callbackErr = errors.New("selected quality does not match the audio codec")
-				return callbackErr
-			}
-			format = f
-			pipeline = newAudioPipeline(f, p.config.Native.Profile, id, quality, j.offset == 0, true)
-			scale := math.Pow(2, float64(max(f.Bits, 16)-1))
-			fadeAnalyzer = newAutoCrossfadeAnalyzer(int(f.SampleRate), int(max(f.Bits/8, 2)), int(max(f.Channels, 1)), scale)
-			callbackErr = p.openOutput(j, f)
-			return callbackErr
-		}, func(pcm []byte) error {
-			cfg := p.crossfade.Load()
-			if fadeAnalyzer != nil && cfg != nil && cfg.Mode == CrossfadeModeAuto {
-				if cfg != analyzed {
-					fadeAnalyzer.Reset()
-					analyzed = cfg
-				}
-				fadeAnalyzer.Measure(pcm)
-				rec := fadeAnalyzer.RecommendedFadeMs(duration, 0)
-				p.mu.Lock()
-				if p.job == j && p.crossfade.Load() == cfg && p.state.Status != "paused" {
-					p.state.AutoFadeMs = rec
-				}
-				p.mu.Unlock()
-			}
-			if pipeline != nil {
-				pcm = pipeline.process(&p.loudness, pcm, p.targetLUFS.Load(), p.eqConfig.Load(), false)
-				if len(pcm) == 0 {
-					return nil
-				}
-			}
-			if callbackErr = p.writeOutput(j, format, pcm); callbackErr != nil {
-				return callbackErr
-			}
-			if j.nextID != "" && j.frames >= int64(format.SampleRate)/2 {
-				played := j.offset + j.frames*1000/int64(format.SampleRate)
-				nearEnd := duration > 0 && played >= duration-10000
-				if !startedAhead || nearEnd && !checkedEnd {
-					p.prepareNext(j, resolver, quality, nearEnd, time.Duration(max(duration-played, 0))*time.Millisecond)
-					startedAhead = true
-					checkedEnd = nearEnd
-				}
-			}
-			return nil
-		})
-		if pipeline != nil && err == nil && j.ctx.Err() == nil {
-			if tail := pipeline.process(&p.loudness, nil, p.targetLUFS.Load(), p.eqConfig.Load(), true); len(tail) != 0 {
-				callbackErr = p.writeOutput(j, format, tail)
-				err = callbackErr
-			}
-			if err == nil && j.ctx.Err() == nil && pipeline.level != nil {
-				p.loudness.remember(p.config.Native.Profile, pipeline.level)
-			}
-		}
-		if err != nil && j.ctx.Err() == nil && (callbackErr == nil || !errors.Is(err, callbackErr)) {
-			// The download or the decryption failed: the plan may be stale, and the helper
-			// may be what failed.
-			p.forgetPlan(resolver, id, quality)
-			j.keysSuspect = true
-		}
-	}
+	format, err := p.render(j, resolver, id, quality, ahead)
+	p.mu.Lock()
+	j.cancelNext()
+	p.mu.Unlock()
 	if err == nil && j.sink != nil {
 		if starter, ok := j.sink.(interface{ Start() error }); ok {
 			err = starter.Start()
@@ -975,6 +850,7 @@ func (p *Player) writeOutput(j *job, format codec.Format, pcm []byte) error {
 
 func (p *Player) finishJob(j *job, err error) {
 	p.mu.Lock()
+	p.promote(j)
 	sink := j.sink
 	if sink != nil {
 		if output, ok := sink.(interface{ Stats() audio.Stats }); ok {
@@ -1116,6 +992,7 @@ func (p *Player) Pause(paused bool) error {
 		}
 	}
 	if paused {
+		p.job.cancelNext()
 		if cfg := p.crossfade.Load(); cfg != nil && cfg.Mode == CrossfadeModeAuto {
 			// Invalidate measurements already in flight on the decoder goroutine.
 			next := *cfg
@@ -1202,6 +1079,7 @@ func (p *Player) release(closed bool) {
 	p.keys = nil
 	p.keyStartup = nil
 	p.mu.Unlock()
+	p.decks.Wait()
 	if startup != nil {
 		startup.cancel()
 		<-startup.done

@@ -236,7 +236,7 @@ impl SignalPath {
             && self.output.sample_rate > 0
             && self.output.sample_rate == self.source.sample_rate
             && (self.output.bits == 0 || self.output.bits >= self.source.bits)
-            && self.dsp.is_empty()
+            && self.dsp.iter().all(|s| s.kind == "gapless")
     }
 
     pub fn badge(&self) -> Option<QualityBadge> {
@@ -462,6 +462,11 @@ mod tests {
     fn bit_perfect_requires_lossless_exclusive_matching_rate_and_no_dsp() {
         let perfect = sample_path(("alac", 96_000, 24), ("exclusive", 96_000, 32), vec![], true);
         assert!(perfect.evaluate_bit_perfect());
+        let mut transition = perfect.clone();
+        transition.dsp.push(serde_json::from_str(r#"{"kind":"gapless","name":"Gapless"}"#).unwrap());
+        assert!(transition.evaluate_bit_perfect());
+        transition.dsp[0].kind = "transition".into();
+        assert!(!transition.evaluate_bit_perfect());
         assert_eq!(perfect.grade(), SignalGrade::BitPerfect);
         assert_eq!(perfect.badge(), Some(QualityBadge::HiRes));
 

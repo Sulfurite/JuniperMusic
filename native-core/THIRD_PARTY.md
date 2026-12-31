@@ -4,6 +4,8 @@ The root MIT license covers new orchestration code, not every file in this tree.
 
 | Component | Source / pin | Notice |
 | --- | --- | --- |
+| Signalsmith Stretch | https://github.com/Signalsmith-Audio/signalsmith-stretch at 88061fd4eda56a2353c5d65c74aa3f4ccf76f9da | MIT, `third_party/signalsmith-stretch/LICENSE.txt` |
+| Signalsmith Linear (STFT and FFT) | https://github.com/Signalsmith-Audio/linear at 7bb1c8f36794d6980080ce817c91f8da8fe56a66 | MIT, `third_party/signalsmith-linear/LICENSE.txt` |
 | Apple ALAC decoder, decode-only subset | `codec/` | `codec/LICENSE.Apple-ALAC`, Apache 2.0 |
 | mp4ff | `github.com/Eyevinn/mp4ff` v0.50.0, Go checksum in `go.sum` | `third_party/LICENSE.mp4ff`, MIT |
 | go-mp3 | `github.com/hajimehoshi/go-mp3` v0.3.4, decoder only, in `third_party/go-mp3` | `third_party/go-mp3/LICENSE`, Apache-2.0 |

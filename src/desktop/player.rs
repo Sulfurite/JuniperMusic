@@ -384,6 +384,7 @@ pub(super) struct Player {
     pub(super) end_gate: EndGate,
     /// The generation whose ending is fading out for a crossfade.
     fade_out: Option<u64>,
+    scheduled_next: Option<String>,
     /// When playback stops by itself; set from the player's menu, for this run only.
     pub(super) sleep: Option<SleepTimer>,
     /// The action whose new hotkey the settings wait for.
@@ -533,6 +534,7 @@ impl Player {
             generation: 0,
             end_gate: EndGate::default(),
             fade_out: None,
+            scheduled_next: None,
             sleep: None,
             hotkey_capture: None,
             logged_playback: None,
@@ -1057,6 +1059,34 @@ impl Player {
             Event::Update(Err(error)) | Event::UpdatePrepared(Err(error)) => {
                 self.update_state = UpdateState::Failed(error.message());
             }
+            Event::Advanced(generation, state) if generation == self.generation => {
+                if !self.end_gate.consume(generation, Playback::Ended) {
+                    self.send(Command::Stop(generation + 1));
+                    return;
+                }
+                let records = self.play_activity.on_ended(Self::now_ms());
+                self.emit_play_activity(records);
+                if self.sleep == Some(SleepTimer::AfterSong) {
+                    self.sleep = None;
+                    self.stop();
+                    return;
+                }
+                if let Some(track) = self.settings.queue.next_allowed(
+                    true, self.settings.repeat, self.settings.shuffle, &self.settings.blocked_artists,
+                ) {
+                    if track.id == state.track_id {
+                        self.begin_song(&track, state.position);
+                        self.scheduled_next = None;
+                        self.receive(Event::Playback(self.generation, state));
+                        self.sync_next();
+                    } else {
+                        self.launch(track);
+                    }
+                    self.continue_station();
+                } else {
+                    self.stop();
+                }
+            }
             Event::Playback(generation, state) if generation == self.generation => {
                 if state.status == Playback::Playing && self.logged_playback != Some(generation) && self.radio.is_none() {
                     self.settings.queue.log_playback();
@@ -1505,6 +1535,7 @@ impl Player {
     }
 
     pub(super) fn changed(&mut self) {
+        self.sync_next();
         self.dirty = Some(Instant::now());
     }
 
@@ -1842,12 +1873,33 @@ impl Player {
         self.launch_at(track, 0);
     }
 
-    pub(super) fn launch_at(&mut self, track: Track, position: u64) {
+    fn deck_candidate(&self) -> Option<&Track> {
+        if self.radio.is_some() || self.settings.repeat == Repeat::One
+            || self.sleep == Some(SleepTimer::AfterSong) || self.current_markers().is_some()
+        {
+            return None;
+        }
+        let next = self.settings.queue.upcoming.iter().find(|t|
+            t.queued_by_user || t.room_hint || !t.blocked(&self.settings.blocked_artists))?;
+        (next.playable() && (next.store.is_empty() || next.store == self.active_storefront())
+            && !self.settings.queue.current.as_ref().is_some_and(|t| t.same_song(next))
+            && self.markers_for(&next.id, next.duration).is_none()).then_some(next)
+    }
+
+    fn sync_next(&mut self) {
+        if !self.state.two_deck || !matches!(self.state.status, Playback::Playing | Playback::Paused | Playback::Buffering) {
+            return;
+        }
+        let next = self.deck_candidate().map(|t| t.id.as_str());
+        if next != self.scheduled_next.as_deref() {
+            self.scheduled_next = next.map(str::to_owned);
+            self.send(Command::SetNext(self.generation, self.scheduled_next.clone()));
+        }
+    }
+
+    fn begin_song(&mut self, track: &Track, position: u64) -> u64 {
         self.cancel_interruption();
         self.resume_on_ready = false;
-        // A song started while the last one fades out, by its end, a skip or the Listen
-        // Together host, fades in.
-        let fade_in = self.fade_out.take().is_some();
         self.radio = None;
         // Any song but the station's own ends a song station.
         if self.station_flow.as_ref().is_some_and(|flow| !flow.plays(&track.id)) {
@@ -1879,17 +1931,19 @@ impl Player {
             self.lyrics = None;
         }
         self.changed();
+        position
+    }
+
+    pub(super) fn launch_at(&mut self, track: Track, position: u64) {
+        let fade_in = self.fade_out.take().is_some();
+        let position = self.begin_song(&track, position);
+        let next = self.deck_candidate().cloned().map(Box::new);
+        self.scheduled_next = next.as_ref().map(|t| t.id.clone());
         self.send(Command::Play {
             generation: self.generation,
             track,
             position,
-            next: self
-                .settings
-                .queue
-                .upcoming
-                .first()
-                .filter(|_| self.settings.prewarm && self.settings.repeat != Repeat::One)
-                .map(|next| Box::new(next.clone())),
+            next,
             quality: self.settings.quality,
         });
         if fade_in {
@@ -3054,9 +3108,12 @@ impl Player {
         }
     }
 
-    /// Starts fading out the end of the song when it is within the crossfade, so the next one
-    /// can fade in. The core plays one song at a time, so the two do not overlap.
+    /// Keep the volume-ramp fallback only for older single-deck cores.
     pub(super) fn check_crossfade(&mut self) {
+        if self.state.two_deck {
+            self.sync_next();
+            return;
+        }
         let window = self.effective_crossfade_ms();
         if self.state.status != Playback::Playing {
             return;
@@ -3086,6 +3143,7 @@ impl Player {
 
     pub(super) fn set_sleep(&mut self, sleep: Option<SleepTimer>) {
         self.sleep = sleep;
+        self.sync_next();
     }
 
     /// Pauses playback once the sleep timer's time has come; returns whether it did.
@@ -3310,6 +3368,26 @@ mod tests {
 
     fn song(id: &str) -> Track {
         Track { id: id.to_owned(), store: "us".to_owned(), ..Track::default() }
+    }
+
+    #[test]
+    fn two_deck_switch_advances_queue_without_another_fade_or_restart() {
+        let mut p = signed_in();
+        p.play(song("12"));
+        p.queue_tracks_next(vec![song("i.file"), song("14")]);
+        p.set_crossfade(crate::model::CrossfadeMode::Manual, 6);
+        let generation = p.generation;
+        p.receive(Event::Advanced(generation, State {
+            status: Playback::Playing, two_deck: true, track_id: "i.file".into(),
+            position: 6000, duration: 120000, ..State::default()
+        }));
+        assert_eq!(p.settings.queue.current.as_ref().unwrap().id, "i.file");
+        assert_eq!(p.state.position, 6000);
+        assert_eq!(p.scheduled_next.as_deref(), Some("14"));
+        p.set_sleep(Some(SleepTimer::AfterSong));
+        assert!(p.scheduled_next.is_none());
+        p.check_crossfade();
+        assert!(p.fade_out.is_none());
     }
 
     fn song_key(id: &str) -> FavoriteKey {

@@ -670,6 +670,9 @@ pub struct State {
     pub signal_path: Option<crate::signal_path::SignalPath>,
     #[serde(default)]
     pub auto_fade_ms: u64,
+    pub two_deck: bool,
+    pub previous_track_id: String,
+    pub offline: bool,
 }
 
 #[derive(Default)]
@@ -690,18 +693,19 @@ pub struct Hotkey {
 pub const CROSSFADE_MAX: u8 = 12;
 pub const CROSSFADE_MIN: u8 = 2;
 
-/// Crossfade mode: off, automatic PCM loudness/silence transition, or manual 2–12 s duration.
+/// Crossfade mode: gapless, beat-aligned AutoMix, or overlapping 2–12 s duration.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum CrossfadeMode {
     #[default]
     Off,
+    #[serde(alias = "automix")]
     Auto,
     Manual,
 }
 
 impl CrossfadeMode {
-    pub const ALL: [Self; 3] = [Self::Off, Self::Auto, Self::Manual];
+    pub const ALL: [Self; 3] = [Self::Off, Self::Manual, Self::Auto];
 
     pub fn wire(self) -> &'static str {
         match self {
@@ -723,9 +727,9 @@ impl CrossfadeMode {
     pub fn label(self) -> &'static str {
         use crate::i18n::t;
         match self {
-            Self::Off => t("Выкл"),
-            Self::Auto => t("Авто"),
-            Self::Manual => t("Вручную"),
+            Self::Off => t("Выкл (Gapless)"),
+            Self::Auto => t("AutoMix (бета)"),
+            Self::Manual => t("Кроссфейд"),
         }
     }
 }
@@ -1736,6 +1740,12 @@ fn migrate(value: &mut serde_json::Value) -> Migration {
     if from > SCHEMA_VERSION {
         return migration;
     }
+    if !object.contains_key("crossfade_mode")
+        && object.get("crossfade").and_then(serde_json::Value::as_u64).is_some_and(|s| s > 0)
+    {
+        object.insert("crossfade_mode".into(), serde_json::json!("manual"));
+        migration.rewrite = true;
+    }
     if from < 1 {
         object.insert("layout_version".into(), 1.into());
         object.insert("collapsed".into(), true.into());
@@ -1839,12 +1849,10 @@ impl Settings {
         settings.window[0] = settings.window[0].clamp(650.0, 3000.0);
         settings.window[1] = settings.window[1].clamp(500.0, 2000.0);
         settings.volume = settings.volume.clamp(0.0, 100.0);
-        if settings.crossfade_mode == CrossfadeMode::Off && settings.crossfade > 0 {
-            settings.crossfade_mode = CrossfadeMode::Manual;
-            settings.crossfade = settings.crossfade.clamp(CROSSFADE_MIN, CROSSFADE_MAX);
-        } else if settings.crossfade_mode == CrossfadeMode::Manual {
-            settings.crossfade = settings.crossfade.clamp(CROSSFADE_MIN, CROSSFADE_MAX);
-        }
+        settings.crossfade = match settings.crossfade_mode {
+            CrossfadeMode::Manual => settings.crossfade.clamp(CROSSFADE_MIN, CROSSFADE_MAX),
+            CrossfadeMode::Off | CrossfadeMode::Auto => 0,
+        };
         settings.lyrics_size = settings.lyrics_size.clamp(16.0, 36.0);
         settings.lyrics_offset_ms = settings.lyrics_offset_ms.clamp(-5000, 5000);
         settings.eq.ensure_valid();
@@ -2592,5 +2600,9 @@ mod position_tests {
         std::fs::write(&auto, br#"{"schema_version": 2, "crossfade_mode": "auto", "crossfade": 0}"#).unwrap();
         let loaded = Settings::load_checked(&auto).settings;
         assert_eq!(loaded.crossfade_mode, CrossfadeMode::Auto);
+        std::fs::write(&auto, br#"{"crossfade_mode":"off","crossfade":8}"#).unwrap();
+        let off = Settings::load(&auto);
+        assert_eq!(off.crossfade_mode, CrossfadeMode::Off);
+        assert_eq!(off.crossfade, 0);
     }
 }
