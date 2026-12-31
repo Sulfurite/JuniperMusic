@@ -331,6 +331,8 @@ button.now-title:hover { text-decoration: underline; }
 .now-progress .slider::-webkit-slider-thumb { margin-top: -3.5px; opacity: 0; }
 .now-progress .slider:is(:hover, :active, :focus-visible)::-webkit-slider-thumb { opacity: 1; }
 .now-progress .slider:focus-visible { outline-offset: -2px; }
+.app:not(.mini) .now > .now-progress .now-times,
+.app:not(.mini) .now > .now-times { opacity: 1; }
 .now-times {
     position: absolute; inset: auto 4px 8px calc(var(--player-height) + 4px); display: flex; justify-content: space-between;
     pointer-events: none;
@@ -828,6 +830,7 @@ time, .now-end { font-variant-numeric: tabular-nums; }
 .lyrics-track :is(span, button) { font-size: var(--type-secondary); line-height: var(--line-secondary); color: var(--muted); justify-self: start; max-width: 100%; }
 .kept-lyrics { max-height: 48vh; overflow-y: auto; margin: 12px 0; }
 .kept-lyrics-row { display: flex; align-items: center; gap: 12px; padding: 8px 0; border-bottom: 1px solid var(--border); }
+.kept-lyrics-row .icon-button { flex: none; width: 30px; height: 30px; }
 .kept-lyrics-row > span { flex: 1; min-width: 0; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
 .lyrics-actions { display: flex; gap: 2px; }
 /* The full-screen lyrics: the artwork on the left half, the lines on the right, the song's

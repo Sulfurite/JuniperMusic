@@ -76,7 +76,7 @@ pub(in crate::desktop) fn MotionArtwork(url: String, #[props(default)] large: bo
         WATCHES.with_borrow_mut(|watches| watches.remove(&id));
     });
     rsx! {
-        span { id: element, "aria-hidden": "true", style: "position:absolute;inset:0;pointer-events:none;",
+        span { id: element, "data-motion-size": if large { "large" } else { "card" }, "aria-hidden": "true", style: "position:absolute;inset:0;pointer-events:none;",
             if visibility() == Visibility::Visible || (!large && visibility() == Visibility::Near) {
                 MotionClip { url, large, visible: visibility() == Visibility::Visible }
             }

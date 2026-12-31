@@ -552,6 +552,23 @@ impl Catalog {
 
     /// An album or playlist with its animated cover. Only the media host answers with one, and
     /// the page matters more than the animation, so any refusal falls back to the plain request.
+    /// Ask for editorial video only. Do not fetch an album's entire track list.
+    pub async fn stage_motion(&self, id: &str) -> Result<Option<String>, ApiError> {
+        if id.is_empty() || !id.bytes().all(|c| c.is_ascii_digit()) {
+            return Ok(None);
+        }
+        let albums = self.with_motion(&["catalog", &self.store, "songs", id, "albums"], &[]).await?;
+        let Some(album) = albums.data.into_iter().find(|a| a.kind == "albums") else {
+            return Ok(None);
+        };
+        let album_id = album.id.clone();
+        if let Some(url) = album.collection(&self.store).and_then(|a| a.motion_square) {
+            return Ok(Some(url));
+        }
+        let detail = self.with_motion(&["catalog", &self.store, "albums", &album_id], &[]).await?;
+        Ok(detail.data.into_iter().find_map(|r| r.collection(&self.store)?.motion_square))
+    }
+
     async fn with_motion(&self, path: &[&str], query: &[(&str, &str)]) -> Result<Envelope, ApiError> {
         let mut url = endpoint(path)?;
         url.set_host(Some(MEDIA_CATALOG_HOST))

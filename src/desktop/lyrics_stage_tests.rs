@@ -743,3 +743,52 @@ fn the_saved_ttml_window_opens_over_the_full_screen_lyrics() {
     doc.settle();
     assert!(ui.player.peek().ttml_manager.is_none(), "the window takes the click, above the lyrics");
 }
+
+#[test]
+fn duet_pause_follows_the_next_vocal_and_motion_respects_settings() {
+    let runtime = runtime();
+    let _runtime = runtime.enter();
+    let (mut doc, ui) = stage([1100, 720]);
+    doc.update(|| ui.update(|p| {
+        p.lyrics_id += 1;
+        let mut next = line(18_000, "Second");
+        next.opposite_aligned = true;
+        p.lyrics = Some(Ok(Arc::new(Lyrics::new(
+            LyricsContent::Timed(vec![line(0, "First"), next]), Provider::Lrclib))));
+        let t = p.settings.queue.current.as_ref().unwrap();
+        let key = format!("{}\0{}\0{}\0", t.store, t.artist, t.album);
+        p.receive(Event::StageMotion(key, Some("https://mvod.itunes.apple.com/a/master.m3u8".into())));
+    }));
+    at(&mut doc, ui, 9_000);
+    runtime.block_on(tokio::time::sleep(std::time::Duration::from_millis(80)));
+    doc.settle();
+    let gap = doc.rect(".lyric-break[data-opposite=true]").expect("duet pause");
+    let dots = doc.rect(".lyric-break .lyric-instrumental").expect("waiting dots");
+    assert!(dots.x > gap.x + gap.width / 2.0);
+    let clip = ".lyrics-stage-cover [data-motion-size=large]";
+    if cfg!(windows) && crate::desktop::motion_allowed(&ui.player.peek().settings) {
+        assert!(doc.rect(clip).is_some());
+    }
+    doc.update(|| ui.settings(|s| s.motion_artwork = false));
+    doc.settle();
+    assert!(doc.rect(clip).is_none());
+    assert!(doc.rect(".lyrics-stage-cover .cover").is_some());
+}
+
+#[test]
+fn saved_lyrics_play_the_selected_track_and_keep_card_times_visible() {
+    let runtime = runtime();
+    let _runtime = runtime.enter();
+    let (mut doc, ui) = open(1100, 720);
+    doc.update(|| ui.update(|p| {
+        p.ttml_manager = Some(vec![crate::lyrics::custom::Entry::song(&p.settings.queue.upcoming[1])]);
+    }));
+    doc.settle();
+    let play = doc.rect(".kept-play").unwrap();
+    doc.click(play.x + play.width / 2.0, play.y + play.height / 2.0);
+    doc.settle();
+    assert!(ui.player.peek().ttml_manager.is_none());
+    assert_eq!(ui.player.peek().settings.queue.current.as_ref().unwrap().id, "3");
+    let times = doc.rect(".now > .now-times").unwrap();
+    assert!(times.width > 0.0 && times.height > 0.0);
+}

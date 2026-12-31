@@ -11,6 +11,23 @@ pub(in crate::desktop) fn LyricsStage() -> Element {
     let track = player.settings.queue.current.as_ref();
     let options = &player.settings.extensions.lyric_stage_options;
     let artwork = options.artwork == crate::model::LyricStageArtwork::Left;
+    let candidate = track.filter(|t| artwork && player.settings.motion_artwork
+        && super::super::motion_allowed(&player.settings) && player.has_catalog() && t.in_catalog());
+    let key = candidate.map(|t| {
+        let album = if t.album.is_empty() { &t.id } else { &t.album };
+        format!("{}\0{}\0{}\0{}", t.store, t.artist, album, t.art.as_deref().unwrap_or_default())
+    });
+    let cached = key.as_ref().and_then(|key| player.stage_motion.iter().find(|(k, _)| k == key));
+    let motion = cached.and_then(|(_, url)| url.clone());
+    let request = key.zip(candidate).filter(|_| cached.is_none()).map(|(key, t)| (key, t.id.clone()));
+    use_effect(use_reactive((&request,), move |(request,)| {
+        ui.player.peek().send(crate::engine::Command::StageMotion(request));
+    }));
+    use_drop(move || {
+        if let Ok(player) = ui.player.try_peek() {
+            player.send(crate::engine::Command::StageMotion(None));
+        }
+    });
     let poster = options.artwork == crate::model::LyricStageArtwork::Poster;
     let controls = options.controls;
     use crate::model::LyricStageControls;
@@ -51,7 +68,7 @@ pub(in crate::desktop) fn LyricsStage() -> Element {
             if artwork {
                 div { class: "lyrics-stage-cover",
                     div { class: "lyrics-stage-stack",
-                        Cover { art: track.and_then(|track| track.art.clone()), pixels: 720, eager: true }
+                        Cover { art: track.and_then(|track| track.art.clone()), pixels: 720, eager: true, motion, large_motion: true }
                         if buttons { super::super::controls::PlayerControls {} }
                     }
                 }
@@ -419,8 +436,29 @@ pub(in crate::desktop) fn KeptLyrics() -> Element {
                     for entry in entries.iter().cloned() {
                         div { key: "{entry.store}-{entry.id}", class: "kept-lyrics-row",
                             span { title: "{entry.name}", "{entry.name}" }
-                            button { class: "button", disabled: busy || confirm(),
-                                onclick: move |_| manage_ttml(ui, Some(vec![entry.clone()])), {t("Удалить")} }
+                            button { class: "icon-button kept-play", disabled: busy || confirm(),
+                                title: t("Воспроизвести"), "aria-label": t("Воспроизвести"),
+                                onclick: {
+                                    let song = entry.clone();
+                                    move |_| ui.update(|p| {
+                                        let q = &p.settings.queue;
+                                        let track = q.current.iter().chain(&q.upcoming).chain(q.recent())
+                                            .chain(p.offline.entries.iter().map(|e| &e.track))
+                                            .find(|t| t.id == song.id && t.store == song.store)
+                                            .cloned().unwrap_or_else(|| {
+                                                let (artist, title) = song.name.split_once(" — ").unwrap_or(("", &song.name));
+                                                Track { id: song.id.clone(), store: song.store.clone(),
+                                                    artist: artist.into(), title: title.into(), ..Track::default() }
+                                            });
+                                        if p.playable() && track.playable() { p.ttml_manager = None; }
+                                        p.play(track);
+                                    })
+                                },
+                                Glyph { name: "play" }
+                            }
+                            button { class: "icon-button kept-remove", disabled: busy || confirm(),
+                                title: t("Удалить"), "aria-label": t("Удалить"),
+                                onclick: move |_| manage_ttml(ui, Some(vec![entry.clone()])), Glyph { name: "close" } }
                         }
                     }
                 }

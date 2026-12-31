@@ -298,19 +298,19 @@
     display: none;
 }
 /* theme.js fades the list where it hides items: data-fade comes from themes::use_sidebar_fade.
-   Each fade is 10% of the list, which spans the sidebar less its 10 px paddings and the 58 px
+   Each fade is 10% of the list, which spans the sidebar less its 10 px paddings and the 59 px
    settings row. */
 #juniper:is([data-palette="nord-dark"], [data-palette="catppuccin-mocha"]):not(.mini) .sidebar::before,
 #juniper:is([data-palette="nord-dark"], [data-palette="catppuccin-mocha"]):not(.mini) .sidebar::after {
     content: ""; position: absolute; z-index: 1; left: 0; right: 0; display: none; pointer-events: none;
-    height: calc((100% - 78px) / 10);
+    height: calc((100% - 79px) / 10);
 }
 #juniper:is([data-palette="nord-dark"], [data-palette="catppuccin-mocha"]):not(.mini) .sidebar::before {
     top: 10px;
     background: linear-gradient(var(--rail), transparent);
 }
 #juniper:is([data-palette="nord-dark"], [data-palette="catppuccin-mocha"]):not(.mini) .sidebar::after {
-    bottom: 68px;
+    bottom: 69px;
     background: linear-gradient(transparent, var(--rail));
 }
 #juniper:is([data-palette="nord-dark"], [data-palette="catppuccin-mocha"]):not(.mini) .sidebar:is([data-fade="top"], [data-fade="full"])::before,
@@ -326,6 +326,7 @@
 #juniper:is([data-palette="nord-dark"], [data-palette="catppuccin-mocha"]):not(.mini) .player-controls .icon-button:not(.play-button) .glyph { width: 14px; height: 14px; }
 #juniper:is([data-palette="nord-dark"], [data-palette="catppuccin-mocha"]):not(.mini) .player-controls .play-button { background: transparent; color: var(--dribbblish-play, var(--spice-button)); }
 #juniper:is([data-palette="nord-dark"], [data-palette="catppuccin-mocha"]):not(.mini) .player-controls .play-button .glyph { width: 32px; height: 32px; }
+#juniper:not(.mini) .now > .now-times { opacity: 1; }
 /* The song card keeps its shape (style.css .now); Dribbblish only recolours it. */
 #juniper:is([data-palette="nord-dark"], [data-palette="catppuccin-mocha"]):not(.mini) .now {
     background: color-mix(in srgb, var(--spice-main-secondary, var(--raised)) 70%, var(--bar));

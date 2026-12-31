@@ -409,13 +409,14 @@ mod layout {
             let doc = Headless::new(app, WIDTH as u32, HEIGHT as u32);
             let [top, bottom] = doc.pseudo_rects("#sidebar");
             assert_eq!([top.is_some(), bottom.is_some()], shown, "{fade:?}");
-            // 10% of the list, which runs from the 10 px padding to the 58 px settings row.
-            let list = HEIGHT - 10.0 - 10.0 - 58.0;
+            // Include the footer border in the measured list boundary.
+            let footer = doc.rect(".sidebar-foot").unwrap();
+            let list = footer.y - 10.0;
             if let Some(top) = top {
                 assert!(close(top.y, 10.0) && close(top.height, list / 10.0) && close(top.width, RAIL), "{top:?}");
             }
             if let Some(bottom) = bottom {
-                assert!(close(bottom.y + bottom.height, HEIGHT - 68.0) && close(bottom.height, list / 10.0), "{bottom:?}");
+                assert!(close(bottom.y + bottom.height, footer.y) && close(bottom.height, list / 10.0), "{bottom:?}");
             }
         }
         // The other themes do not fade.

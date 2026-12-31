@@ -467,6 +467,8 @@ fn LyricLine(
     let ui = use_context::<Ui>();
     let id = line_id(index);
     let row = clock.row;
+    let opposite = entry.line.is_none() && options.spicy && entries[index + 1..].iter().find_map(|e| e.line)
+        .is_some_and(|next| lyrics.lines()[next].opposite_aligned);
     let state = use_memo(use_reactive!(|(entries, index)| {
         let (position, cursor) = row();
         cursor.line(&entries, index, position)
@@ -481,6 +483,7 @@ fn LyricLine(
     let Some(line_index) = entry.line else {
         return rsx! {
             div { id, class: if active { "lyric-break active" } else { "lyric-break" },
+                "data-opposite": opposite.to_string(),
                 if active { Interlude { entry, clock, options } }
             }
         };

@@ -80,7 +80,8 @@
 .lyric-row[data-active="false"][data-past="true"]:hover .lyric-bg-line .lyric-gpu-row[data-gpu-painted="true"] { color: #ffffff99; }
 .lyric-row[data-active="false"]:hover .lyric-gpu-row canvas { visibility: hidden; }
 .lyric-text .lyric-break { min-height: 0; }
-.lyric-text .lyric-break.active { min-height: 1.1em; }
+.lyric-text .lyric-break.active { min-height: 1.1em; display: flex; justify-content: flex-start; }
+.lyric-text .lyric-break.active[data-opposite="true"] { justify-content: flex-end; }
 .lyric-text .lyric-instrumental { display: inline-flex; gap: .11em; padding: 0 .45em; height: 1.1em; align-items: center; }
 .lyric-instrumental > span { width: .22em; height: .22em; background: #fff; border-radius: 50%; }
 /* Spicy Lyrics' "•" dots are set at 1.3x the lyric size; the group pops in and out. */

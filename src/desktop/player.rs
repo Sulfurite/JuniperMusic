@@ -420,6 +420,7 @@ pub(super) struct Player {
     pub(super) ttml_busy: bool,
     pub(super) ttml_once: Option<Arc<Lyrics>>,
     pub(super) lyrics_stage: bool,
+    pub(super) stage_motion: VecDeque<(String, Option<String>)>,
     pub(super) mini_expanded: bool,
     pub(super) wave_pending: bool,
     pub(super) artist_data: HashMap<Provider, Arc<ArtistInfo>>,
@@ -561,6 +562,7 @@ impl Player {
             ttml_busy: false,
             ttml_once: None,
             lyrics_stage: false,
+            stage_motion: VecDeque::new(),
             mini_expanded: false,
             wave_pending: false,
             artist_data: HashMap::new(),
@@ -1159,6 +1161,11 @@ impl Player {
                 self.state.status = Playback::Error;
                 self.notice(message);
             }
+            Event::StageMotion(key, url) => {
+                self.stage_motion.retain(|(album, _)| album != &key);
+                self.stage_motion.push_front((key, url.filter(|url| crate::motion::manifest_url(url).is_some())));
+                self.stage_motion.truncate(32);
+            }
             Event::CoverTone(template, tone) if self.tone_requested.as_ref() == Some(&template) => {
                 self.cover_tone = tone.map(|tone| (template, tone));
             }
@@ -1753,6 +1760,7 @@ impl Player {
     }
 
     pub(super) fn clear_catalog(&mut self) {
+        self.stage_motion.clear();
         self.playlists.disconnect();
         self.artwork_uploading = None;
         self.authorized_devices = None;

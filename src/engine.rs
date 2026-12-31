@@ -67,6 +67,7 @@ pub enum Event {
     LibraryIds(std::collections::HashSet<catalog::FavoriteKey>),
     Lyrics(u64, Result<Arc<Lyrics>, LyricsError>),
     CoverTone(String, Option<[u8; 3]>),
+    StageMotion(String, Option<String>),
     Notice(&'static str),
     AuthStage(AuthStage),
     AuthFinished(Result<(), &'static str>),
@@ -187,6 +188,7 @@ pub enum Command {
     Lyrics(u64, Option<Track>, lyrics::SpicyMode),
     /// Dominant colour of an artwork template, answered with `Event::CoverTone`.
     CoverTone(String),
+    StageMotion(Option<(String, String)>),
     /// Asks GitHub for a newer release, answered with `Event::Update`.
     CheckUpdate,
     InstallUpdate(crate::update::Release),
@@ -328,6 +330,7 @@ struct Actor {
     library_adds: Vec<JoinHandle<()>>,
     library_index: Option<JoinHandle<()>>,
     lyrics: Option<JoinHandle<()>>,
+    stage_motion: Option<JoinHandle<()>>,
     cover_tone: Option<JoinHandle<()>>,
     auth: Option<JoinHandle<()>>,
     auth_stage: AuthStage,
@@ -394,6 +397,7 @@ impl Actor {
             library_adds: Vec::new(),
             library_index: None,
             lyrics: None,
+            stage_motion: None,
             cover_tone: None,
             auth: None,
             auth_stage: AuthStage::Idle,
@@ -493,6 +497,7 @@ impl Actor {
             | Command::OfflineStats
             | Command::Fade { .. } => self.playback_command(command, resolved).await,
             Command::Lyrics(..)
+            | Command::StageMotion(_)
             | Command::CoverTone(_) => self.lyrics_command(command),
             Command::Page(..)
             | Command::Search(..)
@@ -893,6 +898,19 @@ impl Actor {
                             .await
                             .map(Arc::new);
                         events.send(Event::Lyrics(id, result));
+                    }));
+                }
+            }
+            Command::StageMotion(request) => {
+                abort(&mut self.stage_motion);
+                if let (Some((key, id)), Some(catalog)) = (request, self.catalog.clone()) {
+                    let events = self.events.clone();
+                    self.stage_motion = Some(tokio::spawn(async move {
+                        if let Ok(Ok(url)) = tokio::time::timeout(
+                            Duration::from_secs(8), catalog.stage_motion(&id),
+                        ).await {
+                            events.send(Event::StageMotion(key, url));
+                        }
                     }));
                 }
             }
@@ -1968,6 +1986,7 @@ impl Actor {
         for task in self.library_adds.drain(..) {
             task.abort();
         }
+        abort(&mut self.stage_motion);
         abort(&mut self.lyrics);
         abort(&mut self.auth);
         if let Some(catalog) = self.catalog.take() {
