@@ -664,6 +664,50 @@ mod whole_app {
         (doc, ui)
     }
 
+    #[cfg(windows)]
+    #[test]
+    #[ignore = "interactive GPU window with a synthetic queue and no engine"]
+    fn desktop_window_fixture() {
+        let runtime = tokio::runtime::Builder::new_multi_thread().enable_all().build().unwrap();
+        let _entered = runtime.enter();
+        let mut player = app_player();
+        player.settings.apple_play_activity = false;
+        player.settings.window = [1040., 750.];
+        let settings = player.settings.clone();
+        FIXTURE.set(Some(player));
+        crate::desktop::shell::launch_fixture(crate::desktop::App, &settings);
+    }
+
+    #[test]
+    #[ignore = "writes full-size desktop layout samples in the selected language"]
+    fn scaled_desktop_snapshots() {
+        let runtime = runtime();
+        let _entered = runtime.enter();
+        let lang = std::env::var("QA_LANG").unwrap_or_else(|_| "ru".into());
+        let mut p = app_player();
+        p.settings.language = if lang == "en" {
+            crate::i18n::LanguageChoice::English
+        } else {
+            crate::i18n::LanguageChoice::Russian
+        };
+        crate::i18n::apply(p.settings.language);
+        let (mut doc, ui) = open_with(p, 1040, 750);
+        for (width, height) in [(650, 500), (650, 540), (900, 700), (1040, 750),
+                                (1366, 768), (1920, 1080), (2560, 1080)] {
+            for percent in [75, 100, 125, 150] {
+                doc.update(|| ui.settings(|s| s.ui_scale = percent as f32 / 100.));
+                doc.resize(width, height);
+                for (name, view) in [("home", View::ForYou), ("settings", View::Settings)] {
+                    go(&mut doc, ui, Route::View(view));
+                    doc.advance(1.);
+                    doc.assert_tree_consistent();
+                    assert!(doc.rect("main.content").is_some());
+                    doc.screenshot(&format!("{lang}-{name}-{width}x{height}-{percent}"));
+                }
+            }
+        }
+    }
+
     #[test]
     fn signed_out_login_follows_core_stages_and_recovers_without_reusing_credentials() {
         use crate::core::{AuthStage, CoreError};

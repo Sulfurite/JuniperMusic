@@ -21,6 +21,31 @@ pub struct OfflineIndex {
     pub entries: Vec<OfflineTrackRecord>,
 }
 
+/// One writer per player. Disk operations run on the blocking pool, which
+/// can start jobs out of order. An older job must never undo a later clear.
+#[derive(Default)]
+pub struct IndexWriter {
+    next: u64,
+    written: std::sync::Arc<std::sync::Mutex<u64>>,
+}
+
+impl IndexWriter {
+    pub fn job(&mut self, snapshot: OfflineIndex, path: PathBuf) -> impl FnOnce() + Send + 'static {
+        self.next += 1;
+        let revision = self.next;
+        let written = self.written.clone();
+        move || {
+            let mut last = written.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+            if revision > *last {
+                *last = revision;
+                if snapshot.save(&path).is_err() {
+                    crate::journal::warn("offline", "could not save download index");
+                }
+            }
+        }
+    }
+}
+
 impl OfflineIndex {
     pub fn default_path() -> PathBuf {
         app_data().join("offline-index.json")
@@ -144,6 +169,20 @@ mod tests {
             bytes,
             downloaded_at: at,
         }
+    }
+
+    #[test]
+    fn a_late_index_write_cannot_undo_a_clear_or_a_redownload() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("offline-index.json");
+        let mut writer = IndexWriter::default();
+        let old = writer.job(OfflineIndex { entries: vec![sample("1", 42, 1)] }, path.clone());
+        let clear = writer.job(OfflineIndex::default(), path.clone());
+        let latest = writer.job(OfflineIndex { entries: vec![sample("1", 64, 2)] }, path.clone());
+        latest();
+        clear();
+        old();
+        assert_eq!(OfflineIndex::load(&path).entries, [sample("1", 64, 2)]);
     }
 
     #[test]

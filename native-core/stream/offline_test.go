@@ -3,6 +3,7 @@ package stream
 import (
 	"bytes"
 	"context"
+	"errors"
 	"github.com/InkCitrus/apple-music-native-core/codec"
 	"os"
 	"path/filepath"
@@ -144,6 +145,32 @@ func TestOfflineLossless24BitWholeFrames(t *testing.T) {
 		if err != nil || !bytes.Equal(got.Bytes(), pcm[int(start*96000)*6:]) {
 			t.Fatalf("offline audio mismatch at %v: %v", start, err)
 		}
+	}
+}
+
+func TestOfflineLimitIncludesOverheadAndProtectsTheNewTrack(t *testing.T) {
+	store := NewOfflineStore(t.TempDir())
+	decode := func(format func(codec.Format) error, pcm func([]byte) error) error {
+		if err := format(codec.Format{Codec: "alac", SampleRate: 44100, Bits: 16, Channels: 2}); err != nil {
+			return err
+		}
+		return pcm(make([]byte, 44100*4))
+	}
+	first, err := store.Save(t.Context(), "1", "lossless", 1000, decode)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, id := range []string{"1", "2"} {
+		if _, err := store.SaveWithLimit(t.Context(), id, "lossless", 1000, first.Bytes-1, decode); !errors.Is(err, ErrOfflineTooLarge) {
+			t.Fatalf("expected full on-disk size check, got %v", err)
+		}
+		if !store.Has("1") || store.Has("2") {
+			t.Fatal("a rejected write modified the cache")
+		}
+	}
+	second, err := store.SaveWithLimit(t.Context(), "2", "lossless", 1000, first.Bytes, decode)
+	if err != nil || len(second.Evicted) != 1 || second.Evicted[0] != "1" || !store.Has("2") || store.Has("1") {
+		t.Fatalf("unexpected replacement: %+v, %v", second, err)
 	}
 }
 

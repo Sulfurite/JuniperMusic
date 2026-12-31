@@ -133,6 +133,7 @@ impl Category {
                 "Нормализация громкости", "Плавный переход", "AutoMix", "Качество потока",
                 "Вывод звука", "Устройство воспроизведения", "Эксклюзивный режим WASAPI",
                 "Пауза при отключении аудиоустройства", "Включить эквалайзер", "Пресет эквалайзера",
+                "Оффлайн-кэш", "Размер кэша", "Лимит оффлайн-кэша", "Очистить кэш", "Подготовка в фоне",
             ],
             Self::Appearance => &[
                 "Масштаб интерфейса", "Цвет акцента", "Тема оформления", "Оформление",
@@ -155,18 +156,12 @@ impl Category {
 
     fn matches(self, filter: &str, show_music_pins: bool) -> bool {
         filter.is_empty()
-            || [
-                self.label_key(),
-                self.label(),
-                self.keywords(),
-                t(self.keywords()),
-                self.extra_keywords(),
-                t(self.extra_keywords()),
-            ]
+            || [self.label_key(), self.keywords(), self.extra_keywords()]
                 .into_iter()
-                .chain(self.search_labels().iter().copied()
-                    .chain((show_music_pins && self == Self::Appearance).then_some("Клик по закреплённому"))
-                    .flat_map(|key| [key, t(key)]))
+                .chain(self.search_labels().iter().copied())
+                .chain((show_music_pins && self == Self::Appearance).then_some("Клик по закреплённому"))
+                .flat_map(|key| [Some(key), crate::i18n::lookup(crate::i18n::Language::English, key)])
+                .flatten()
                 .any(|text| text.to_lowercase().contains(filter))
     }
 }
@@ -1712,7 +1707,7 @@ fn Connections() -> Element {
                 label: t("Отправлять историю прослушиваний в Apple Music"),
                 hint: t("Треки будут попадать в Apple Music Replay, «Недавно слушали» и рекомендации на всех устройствах."),
                 checked: player.settings.apple_play_activity,
-                change: move |checked| ui.settings(|s| s.apple_play_activity = checked),
+                change: move |checked| ui.update(|p| p.set_apple_play_activity(checked)),
             }
         }
         AuthorizedDevicesGroup {}
@@ -2176,6 +2171,9 @@ mod tests {
         assert_eq!(found("подпись обложки"), [Category::Discord]);
         assert_eq!(found("last.fm"), [Category::Extensions]);
         assert_eq!(found("устройство воспроизведения"), [Category::Playback]);
+        for query in ["кэш", "очистить кэш", "offline cache", "loudness normalization"] {
+            assert_eq!(found(query), [Category::Playback], "{query}");
+        }
         assert!(found("нет такого").is_empty());
     }
 

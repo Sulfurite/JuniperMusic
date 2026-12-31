@@ -208,7 +208,7 @@ fn windows_language() -> Option<Language> {
     .map(|tag| Language::from_tag(&tag).unwrap_or_default())
 }
 
-fn lookup(language: Language, key: &str) -> Option<&'static str> {
+pub(crate) fn lookup(language: Language, key: &str) -> Option<&'static str> {
     let table = language.table();
     table
         .binary_search_by(|(source, _)| (*source).cmp(key))

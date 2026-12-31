@@ -371,6 +371,7 @@ pub(super) struct Player {
     pub(super) offline_pending: HashSet<String>,
     offline_queue: VecDeque<Track>,
     offline_request: u64,
+    offline_writer: crate::offline::IndexWriter,
     offline_failed: bool,
     pub(super) song_info_overrides: crate::catalog::SongInfoOverrides,
     pub(super) song_info_draft: Option<super::song_info::SongInfoDraft>,
@@ -521,6 +522,7 @@ impl Player {
             offline_pending: HashSet::new(),
             offline_queue: VecDeque::new(),
             offline_request: 0,
+            offline_writer: crate::offline::IndexWriter::default(),
             offline_failed: false,
             song_info_overrides: if has_engine {
                 crate::catalog::SongInfoOverrides::load(
@@ -847,6 +849,21 @@ impl Player {
                 if request != self.offline_request || !self.offline_pending.remove(&track.id) {
                     return;
                 }
+                let result = result.and_then(|entry| {
+                    // The core knows which files were removed even when several tracks
+                    // were saved in the same second. Never evict them a second time.
+                    if !entry.evicted.is_empty() {
+                        let removed: HashSet<_> = entry.evicted.into_iter().collect();
+                        self.offline.entries.retain(|e| !removed.contains(&e.track.id));
+                    }
+                    let limit = self.settings.offline_cache_limit_mb.saturating_mul(1024 * 1024);
+                    if limit != 0 && entry.bytes > limit {
+                        self.send(Command::DeleteOfflineTrack(track.id.clone()));
+                        self.save_offline_index();
+                        return Err(CoreError::OfflineTooLarge);
+                    }
+                    Ok(entry.bytes)
+                });
                 match result {
                     Ok(bytes) => {
                         let now = time::OffsetDateTime::now_utc().unix_timestamp();
@@ -867,7 +884,7 @@ impl Player {
                             self.notice(t("Трек сохранён для оффлайн-прослушивания."));
                         }
                     }
-                    Err(err @ (CoreError::Unavailable | CoreError::OfflineSource | CoreError::Decode | CoreError::Unsupported)) => {
+                    Err(err @ (CoreError::Unavailable | CoreError::OfflineSource | CoreError::OfflineTooLarge | CoreError::Decode | CoreError::Unsupported)) => {
                         self.offline_failed = true;
                         self.notice(if err == CoreError::Unavailable {
                             t("Не удалось скачать трек для оффлайн-прослушивания.")
@@ -1132,7 +1149,7 @@ impl Player {
                 self.state = state;
                 self.synced = Instant::now();
                 self.check_catalog_id();
-                if self.radio.is_none() {
+                if self.radio.is_none() && self.settings.apple_play_activity && self.has_catalog() {
                     let now_ms = Self::now_ms();
                     match self.state.status {
                         Playback::Playing => {
@@ -2551,15 +2568,13 @@ impl Player {
             || self.offline_queue.iter().any(|t| t.id == track_id)
     }
 
-    fn save_offline_index(&self) {
+    fn save_offline_index(&mut self) {
         if self.engine.is_none() {
             return;
         }
         let snapshot = self.offline.clone();
         let path = crate::offline::OfflineIndex::default_path();
-        tokio::spawn(async move {
-            let _ = tokio::task::spawn_blocking(move || snapshot.save(&path)).await;
-        });
+        tokio::task::spawn_blocking(self.offline_writer.job(snapshot, path));
     }
 
     pub(super) fn download_track(&mut self, track: Track) {
@@ -2581,10 +2596,15 @@ impl Player {
         }
         // Decide membership while the IDs can still be borrowed, then move the tracks
         // in input order without cloning their metadata or rescanning the growing queue.
-        let mut known: HashSet<&str> = self.offline.entries.iter().map(|e| e.track.id.as_str())
-            .chain(self.offline_pending.iter().map(String::as_str))
-            .chain(self.offline_queue.iter().map(|track| track.id.as_str()))
-            .collect();
+        let mut known: HashSet<&str> = self.offline.entries.iter().map(|e| e.track.id.as_str()).collect();
+        let mut playable = false;
+        let mut all_saved = true;
+        for track in tracks.iter().filter(|track| track.playable()) {
+            playable = true;
+            all_saved &= known.contains(track.id.as_str());
+        }
+        known.extend(self.offline_pending.iter().map(String::as_str));
+        known.extend(self.offline_queue.iter().map(|track| track.id.as_str()));
         let add: Vec<_> = tracks.iter()
             .map(|track| track.playable() && known.insert(&track.id))
             .collect();
@@ -2593,6 +2613,10 @@ impl Player {
         if self.offline_queue.len() > before {
             self.notice(t("Загрузка треков в оффлайн-кэш начата…"));
             self.pump_offline_queue();
+        } else if !playable {
+            self.notice(t("Нет доступных треков для загрузки."));
+        } else if !all_saved {
+            self.notice(t("Эти треки уже загружаются."));
         } else {
             self.notice(t("Все треки уже загружены для оффлайна."));
         }
@@ -2795,6 +2819,15 @@ impl Player {
             shuffle: self.settings.shuffle,
             autoplay: self.settings.extensions.wave_mode != WaveMode::Off,
         }
+    }
+
+    pub(super) fn set_apple_play_activity(&mut self, enabled: bool) {
+        self.settings.apple_play_activity = enabled;
+        self.play_activity.clear();
+        if !enabled {
+            self.send(Command::DiscardPlayActivity);
+        }
+        self.changed();
     }
 
     fn emit_play_activity(&self, records: Vec<crate::catalog::PlayActivityRecord>) {
@@ -3625,6 +3658,90 @@ mod tests {
     }
 
     #[test]
+    fn privacy_playback_while_disabled_cannot_be_reported_on_reenable() {
+        let mut p = signed_in();
+        p.settings.apple_play_activity = false;
+        p.play(song("123"));
+        p.receive(Event::Playback(p.generation, State {
+            status: Playback::Playing,
+            duration: 60_000,
+            ..State::default()
+        }));
+        p.settings.apple_play_activity = true;
+        let records = p.play_activity.on_paused(5_000, Player::now_ms() + 5_000);
+        assert!(records.is_empty());
+    }
+
+    #[test]
+    fn privacy_opt_out_ends_the_old_segment_and_opt_in_starts_a_new_one() {
+        let mut p = signed_in();
+        p.play(song("123"));
+        let playing = |position| State {
+            status: Playback::Playing,
+            position,
+            duration: 60_000,
+            ..State::default()
+        };
+        p.receive(Event::Playback(p.generation, playing(0)));
+        p.set_apple_play_activity(false);
+        assert!(p.play_activity.on_paused(5_000, Player::now_ms() + 5_000).is_empty());
+        p.receive(Event::Playback(p.generation, playing(10_000)));
+        p.set_apple_play_activity(true);
+        p.receive(Event::Playback(p.generation, playing(20_000)));
+        let records = p.play_activity.on_paused(25_000, Player::now_ms() + 5_000);
+        assert_eq!(records.len(), 2);
+        assert_eq!(records[0].start_position_ms, 20_000);
+    }
+
+    fn downloaded(bytes: u64) -> crate::engine::DownloadedTrack {
+        crate::engine::DownloadedTrack { bytes, evicted: Vec::new() }
+    }
+
+    #[test]
+    fn offline_eviction_uses_actual_core_ids_even_when_timestamps_tie() {
+        let mut p = signed_in();
+        let quality = p.settings.quality;
+        p.set_offline_cache_limit(1024);
+        for id in ["1", "2"] {
+            p.offline.upsert(crate::offline::OfflineTrackRecord {
+                track: song(id), quality, bytes: 512 * 1024 * 1024, downloaded_at: 7,
+            });
+        }
+        p.download_track(song("3"));
+        let mut saved = downloaded(512 * 1024 * 1024);
+        saved.evicted.push("2".into());
+        p.receive(Event::OfflineDownloadFinished(p.offline_request, song("3"), quality, Ok(saved)));
+        assert!(p.is_downloaded("1") && !p.is_downloaded("2") && p.is_downloaded("3"));
+    }
+
+    #[test]
+    fn offline_oversize_keeps_old_tracks_and_continues_the_batch() {
+        let mut p = signed_in();
+        let quality = p.settings.quality;
+        p.download_tracks(vec![song("1"), song("2"), song("3")]);
+        p.receive(Event::OfflineDownloadFinished(p.offline_request, song("1"), quality, Ok(downloaded(256))));
+        // The user can also lower the limit while the second request is in flight.
+        p.set_offline_cache_limit(1024);
+        p.receive(Event::OfflineDownloadFinished(p.offline_request, song("2"), quality, Ok(downloaded(1024 * 1024 * 1024 + 1))));
+        assert!(p.is_downloaded("1") && !p.is_downloaded("2"));
+        assert!(p.offline_failed && p.offline_pending.contains("3"));
+        p.receive(Event::OfflineDownloadFinished(p.offline_request, song("3"), quality, Ok(downloaded(512))));
+        assert!(p.is_downloaded("3"));
+        assert_ne!(p.notice.map(|n| n.0), Some(t("Трек сохранён для оффлайн-прослушивания.")));
+    }
+
+    #[test]
+    fn offline_repeated_batch_does_not_report_pending_songs_as_saved() {
+        let mut p = signed_in();
+        for _ in 0..2 {
+            p.download_tracks(vec![song("1"), song("2"), song("2")]);
+        }
+        assert!(p.offline.entries.is_empty());
+        assert_eq!(p.offline_queue.len(), 1);
+        assert_ne!(p.notice.map(|n| n.0), Some(t("Все треки уже загружены для оффлайна.")));
+    }
+
+    #[test]
     fn late_download_after_clear_cannot_replace_the_new_job_or_stop_music() {
         let mut p = signed_in();
         p.play(song("1"));
@@ -3634,14 +3751,14 @@ mod tests {
         p.clear_offline_cache();
         p.download_tracks(vec![song("2"), song("3")]);
         let quality = p.settings.quality;
-        for result in [Ok(10), Err(CoreError::Pipe)] {
+        for result in [Ok(downloaded(10)), Err(CoreError::Pipe)] {
             p.receive(Event::OfflineDownloadFinished(old, song("2"), quality, result));
             assert!(!p.is_downloaded("2"));
             assert!(p.is_downloading("2") && p.is_downloading("3"));
         }
         p.receive(Event::OfflineDownloadFinished(p.offline_request, song("2"), quality, Err(CoreError::Decode)));
         assert!(p.offline_pending.contains("3"));
-        p.receive(Event::OfflineDownloadFinished(p.offline_request, song("3"), quality, Ok(256)));
+        p.receive(Event::OfflineDownloadFinished(p.offline_request, song("3"), quality, Ok(downloaded(256))));
         assert!(p.is_downloaded("3") && !p.is_downloaded("2"));
         assert_eq!(p.settings.queue.current, Some(song("1")));
         assert_eq!(p.state.status, Playback::Playing);

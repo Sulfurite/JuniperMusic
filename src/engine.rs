@@ -38,6 +38,13 @@ pub enum Connection {
     ProtectionFailed,
 }
 
+#[derive(serde::Deserialize)]
+pub struct DownloadedTrack {
+    pub bytes: u64,
+    #[serde(default)]
+    pub evicted: Vec<String>,
+}
+
 pub enum Event {
     Connection(Connection),
     Page(u64, Result<Arc<Page>, ApiError>),
@@ -83,7 +90,7 @@ pub enum Event {
     },
     AudioDevices(Vec<crate::signal_path::AudioDevice>),
     OfflineCapability(bool),
-    OfflineDownloadFinished(u64, Track, Quality, Result<u64, CoreError>),
+    OfflineDownloadFinished(u64, Track, Quality, Result<DownloadedTrack, CoreError>),
     OfflineStats {
         ids: Vec<String>,
     },
@@ -168,6 +175,8 @@ pub enum Command {
     SuggestLessIds,
     /// Reports playback activity to Apple Music (Replay, Recently Played, recommendations).
     PlayActivity(Vec<catalog::PlayActivityRecord>),
+    /// Cancel pending reports and forget retries when listening history is disabled.
+    DiscardPlayActivity,
     /// Adds (`true`) or removes a song, album or playlist from the Apple Music library.
     Library(catalog::FavoriteTarget, bool),
     /// Every song, album and playlist in the Apple Music library.
@@ -534,6 +543,7 @@ impl Actor {
             | Command::SuggestLessIds
             | Command::SuggestLess(..)
             | Command::PlayActivity(_)
+            | Command::DiscardPlayActivity
             | Command::LibraryIds
             | Command::Library(..) => self.catalog_command(command),
         }
@@ -558,7 +568,11 @@ impl Actor {
                     self.report(fault);
                 }
             }
-            Command::Authenticate => self.authenticate(auth_result),
+            Command::Authenticate => {
+                // A failed batch must never be retried with another account's credentials.
+                self.discard_play_activity();
+                self.authenticate(auth_result);
+            }
             Command::AuthCredentials { username, password } => {
                 self.submit_auth(AuthFields::Credentials {
                     username: &username,
@@ -842,15 +856,10 @@ impl Actor {
                 let track_id = track.id.clone();
                 let q = quality.wire().to_owned();
                 tokio::spawn(async move {
-                    #[derive(serde::Deserialize)]
-                    struct Entry {
-                        #[serde(default)]
-                        bytes: u64,
-                    }
                     // This reply follows the full file write. Allow the core's
                     // five-minute job limit plus cleanup without delaying playback.
                     let res = rpc
-                        .call_within::<Entry>(
+                        .call_within::<DownloadedTrack>(
                             "downloadTrack",
                             Some(json!({
                                 "trackId": track_id,
@@ -863,7 +872,7 @@ impl Actor {
                     if let Err(err) = &res {
                         crate::journal::warn("offline", format!("download failed: {err:?}"));
                     }
-                    events.send(Event::OfflineDownloadFinished(request, track, quality, res.map(|entry| entry.bytes)));
+                    events.send(Event::OfflineDownloadFinished(request, track, quality, res));
                 });
             }
             Command::DeleteOfflineTrack(track_id) => {
@@ -1353,9 +1362,12 @@ impl Actor {
                 }));
             }
             Command::PlayActivity(records) => {
-                self.play_activity_queue.push(records);
-                self.flush_play_activity();
+                if self.auth.is_none() && self.catalog.is_some() {
+                    self.play_activity_queue.push(records);
+                    self.flush_play_activity();
+                }
             }
+            Command::DiscardPlayActivity => self.discard_play_activity(),
             Command::LibraryIds => {
                 abort(&mut self.library_index);
                 if let Some(catalog) = self.catalog.clone() {
@@ -1920,6 +1932,11 @@ impl Actor {
         }
     }
 
+    fn discard_play_activity(&mut self) {
+        abort(&mut self.play_activity_flush);
+        self.play_activity_queue.clear();
+    }
+
     fn flush_play_activity(&mut self) {
         if self.play_activity_flush.is_some() || self.play_activity_queue.is_empty() {
             return;
@@ -1976,8 +1993,7 @@ impl Actor {
     async fn disconnect(&mut self) {
         abort(&mut self.favorite_index);
         abort(&mut self.suggest_less_index);
-        abort(&mut self.play_activity_flush);
-        self.play_activity_queue.clear();
+        self.discard_play_activity();
         abort(&mut self.library_index);
         {
             abort(&mut self.wave);
@@ -2078,6 +2094,70 @@ fn expected_codec(id: &str, quality: Quality, codec: &str) -> bool {
 
 #[cfg(test)]
 mod tests {
+    fn synthetic_activity() -> Vec<catalog::PlayActivityRecord> {
+        let mut tracker = catalog::PlayActivityTracker::new();
+        let song = Track {
+            id: "123".into(),
+            store: "us".into(),
+            ..Track::default()
+        };
+        tracker.on_playing(&song, 0, 60_000, &Default::default(), 0);
+        let records = tracker.on_paused(5_000, 5_000);
+        assert!(!records.is_empty());
+        records
+    }
+
+    #[tokio::test]
+    async fn privacy_account_switch_discards_activity_retries_and_pending_flush() {
+        let (tx, _rx) = std_mpsc::channel();
+        let mut actor = Actor::new(Events { tx, wake: Arc::new(|| {}) });
+        actor.play_activity_queue.requeue_front(synthetic_activity());
+        actor.play_activity_flush = Some(tokio::spawn(std::future::pending()));
+        let pending = actor.play_activity_flush.as_ref().unwrap().abort_handle();
+        let (auth, _reply) = mpsc::unbounded_channel();
+        // The switch request is the privacy boundary, even if the core is unavailable.
+        actor.auth_command(Command::Authenticate, &auth).await;
+        assert!(actor.play_activity_queue.is_empty());
+        assert!(actor.play_activity_flush.is_none());
+        tokio::time::timeout(Duration::from_secs(1), async {
+            while !pending.is_finished() {
+                tokio::task::yield_now().await;
+            }
+        })
+        .await
+        .unwrap();
+    }
+
+    #[tokio::test]
+    async fn privacy_activity_during_sign_in_is_not_queued_for_the_next_account() {
+        let (tx, _rx) = std_mpsc::channel();
+        let mut actor = Actor::new(Events { tx, wake: Arc::new(|| {}) });
+        actor.auth = Some(tokio::spawn(std::future::pending()));
+        actor.catalog_command(Command::PlayActivity(synthetic_activity()));
+        abort(&mut actor.auth);
+        assert!(actor.play_activity_queue.is_empty());
+    }
+
+    #[tokio::test]
+    async fn privacy_opt_out_drops_completed_but_unprocessed_activity_retry() {
+        let (tx, _rx) = std_mpsc::channel();
+        let mut actor = Actor::new(Events { tx, wake: Arc::new(|| {}) });
+        actor.play_activity_queue.push(synthetic_activity());
+        actor.play_activity_flush = Some(tokio::spawn(async {
+            (synthetic_activity(), Err(ApiError::RateLimited))
+        }));
+        tokio::time::timeout(Duration::from_secs(1), async {
+            while !actor.play_activity_flush.as_ref().unwrap().is_finished() {
+                tokio::task::yield_now().await;
+            }
+        })
+        .await
+        .unwrap();
+        actor.catalog_command(Command::DiscardPlayActivity);
+        assert!(actor.play_activity_queue.is_empty());
+        assert!(actor.play_activity_flush.is_none());
+    }
+
     #[tokio::test]
     async fn quick_search_cancels_only_its_own_request_and_reports_missing_session() {
         let (tx, _rx) = std_mpsc::channel();

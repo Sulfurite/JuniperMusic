@@ -281,6 +281,15 @@
 }
 
 /* Sidebar: sidebar-text on the sidebar, tab-active behind the current page, no dividers. */
+#juniper:is([data-palette="nord-dark"], [data-palette="catppuccin-mocha"]) .sidebar :is(.sidebar-user-btn, .sidebar-user-avatar) {
+    color: var(--rail-text);
+}
+#juniper:is([data-palette="nord-dark"], [data-palette="catppuccin-mocha"]) .workspace > .listen-panel .queue-tabs {
+    background: var(--surface);
+}
+#juniper:is([data-palette="nord-dark"], [data-palette="catppuccin-mocha"]) .workspace > .listen-panel .queue-tabs button {
+    color: var(--text);
+}
 #juniper:is([data-palette="nord-dark"], [data-palette="catppuccin-mocha"]) .sidebar .nav-group + .nav-group { border-top-color: transparent; }
 #juniper:is([data-palette="nord-dark"], [data-palette="catppuccin-mocha"]) .sidebar :is(.nav-item, .rail-library .context-anchor > .icon-button):not(.context-menu *) {
     height: 48px;
@@ -298,19 +307,19 @@
     display: none;
 }
 /* theme.js fades the list where it hides items: data-fade comes from themes::use_sidebar_fade.
-   Each fade is 10% of the list, which spans the sidebar less its 10 px paddings and the 59 px
-   settings row. */
+   The collapsed footer stacks the 36 px account button and a 4 px gap above settings. */
+#juniper[data-collapsed="true"] .sidebar { --sidebar-footer: 99px; }
 #juniper:is([data-palette="nord-dark"], [data-palette="catppuccin-mocha"]):not(.mini) .sidebar::before,
 #juniper:is([data-palette="nord-dark"], [data-palette="catppuccin-mocha"]):not(.mini) .sidebar::after {
     content: ""; position: absolute; z-index: 1; left: 0; right: 0; display: none; pointer-events: none;
-    height: calc((100% - 79px) / 10);
+    height: calc((100% - 20px - var(--sidebar-footer, 59px)) / 10);
 }
 #juniper:is([data-palette="nord-dark"], [data-palette="catppuccin-mocha"]):not(.mini) .sidebar::before {
     top: 10px;
     background: linear-gradient(var(--rail), transparent);
 }
 #juniper:is([data-palette="nord-dark"], [data-palette="catppuccin-mocha"]):not(.mini) .sidebar::after {
-    bottom: 69px;
+    bottom: calc(10px + var(--sidebar-footer, 59px));
     background: linear-gradient(transparent, var(--rail));
 }
 #juniper:is([data-palette="nord-dark"], [data-palette="catppuccin-mocha"]):not(.mini) .sidebar:is([data-fade="top"], [data-fade="full"])::before,

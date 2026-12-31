@@ -23,6 +23,8 @@ import (
 
 var offlineMagic = [4]byte{'J', 'N', 'C', '1'}
 
+var ErrOfflineTooLarge = errors.New("track exceeds offline cache limit")
+
 const (
 	offlineVersion   byte = 1
 	offlineChunkSize      = 256 * 1024 // 256 KiB raw PCM per authenticated chunk
@@ -38,6 +40,7 @@ type OfflineEntry struct {
 	Format     codec.Format `json:"format"`
 	Bytes      int64        `json:"bytes"`
 	SavedAt    int64        `json:"savedAt"`
+	Evicted    []string     `json:"evicted,omitempty"`
 }
 
 type OfflineStats struct {
@@ -135,7 +138,7 @@ func (s *OfflineStore) Has(trackID string) bool {
 		return false
 	}
 	info, err := os.Stat(path)
-	return err == nil && !info.IsDir() && info.Size() > 32
+	return err == nil && info.Mode().IsRegular()
 }
 
 // Save decodes PCM via decodeFn and writes an AES-256-GCM encrypted track file atomically.
@@ -143,6 +146,17 @@ func (s *OfflineStore) Save(
 	ctx context.Context,
 	trackID, quality string,
 	durationMs int64,
+	decodeFn func(onFormat func(codec.Format) error, onPCM func([]byte) error) error,
+) (OfflineEntry, error) {
+	return s.SaveWithLimit(ctx, trackID, quality, durationMs, 0, decodeFn)
+}
+
+// SaveWithLimit rejects an oversized track before replacing a previous copy
+// or evicting any of the user's other downloads.
+func (s *OfflineStore) SaveWithLimit(
+	ctx context.Context,
+	trackID, quality string,
+	durationMs, maxBytes int64,
 	decodeFn func(onFormat func(codec.Format) error, onPCM func([]byte) error) error,
 ) (OfflineEntry, error) {
 	path, err := s.trackPath(trackID)
@@ -207,6 +221,9 @@ func (s *OfflineStore) Save(
 		if len(pcm) == 0 {
 			return nil
 		}
+		if maxBytes > 0 && pcmBytes+int64(pcmBuf.Len())+int64(len(pcm)) > maxBytes {
+			return ErrOfflineTooLarge
+		}
 		_, _ = pcmBuf.Write(pcm)
 		return flushChunk(false)
 	})
@@ -235,6 +252,11 @@ func (s *OfflineStore) Save(
 		return OfflineEntry{}, err
 	}
 	hdrCipher := gcm.Seal(nil, baseNonce, hdrJSON, chunkAAD(trackID, 0))
+	var prefix [4 + 1 + offlineNonceSize + 4]byte
+	size := int64(len(prefix)+len(hdrCipher)) + pcmBytes + int64(chunkIndex)*(4+offlineGCMTag)
+	if maxBytes > 0 && size > maxBytes {
+		return OfflineEntry{}, ErrOfflineTooLarge
+	}
 
 	tmp := fmt.Sprintf("%s.%d.tmp", path, time.Now().UnixNano())
 	f, err := os.OpenFile(tmp, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0o600)
@@ -246,7 +268,6 @@ func (s *OfflineStore) Save(
 		_ = os.Remove(tmp)
 	}
 
-	var prefix [4 + 1 + offlineNonceSize + 4]byte
 	copy(prefix[0:4], offlineMagic[:])
 	prefix[4] = offlineVersion
 	copy(prefix[5:5+offlineNonceSize], baseNonce)
@@ -280,8 +301,15 @@ func (s *OfflineStore) Save(
 		cleanup()
 		return OfflineEntry{}, err
 	}
-	size := info.Size()
+	if info.Size() != size {
+		cleanup()
+		return OfflineEntry{}, io.ErrShortWrite
+	}
 	if err := f.Close(); err != nil {
+		_ = os.Remove(tmp)
+		return OfflineEntry{}, err
+	}
+	if err := ctx.Err(); err != nil {
 		_ = os.Remove(tmp)
 		return OfflineEntry{}, err
 	}
@@ -297,6 +325,7 @@ func (s *OfflineStore) Save(
 		Format:     format,
 		Bytes:      size,
 		SavedAt:    now,
+		Evicted:    s.enforceLimit(maxBytes, trackID),
 	}, nil
 }
 
@@ -516,12 +545,16 @@ func (s *OfflineStore) Clear() error {
 	if err != nil {
 		return err
 	}
+	var firstErr error
 	for _, entry := range entries {
 		if strings.HasSuffix(entry.Name(), ".jnc") || strings.HasSuffix(entry.Name(), ".tmp") {
-			_ = os.Remove(filepath.Join(s.dir, entry.Name()))
+			err := os.Remove(filepath.Join(s.dir, entry.Name()))
+			if err != nil && !errors.Is(err, os.ErrNotExist) && firstErr == nil {
+				firstErr = err
+			}
 		}
 	}
-	return nil
+	return firstErr
 }
 
 func (s *OfflineStore) Stats() OfflineStats {
@@ -569,6 +602,10 @@ func (s *OfflineStore) Stats() OfflineStats {
 // EnforceLimit evicts the oldest cached tracks until total bytes <= maxBytes.
 // A limit <= 0 means unlimited.
 func (s *OfflineStore) EnforceLimit(maxBytes int64) []string {
+	return s.enforceLimit(maxBytes, "")
+}
+
+func (s *OfflineStore) enforceLimit(maxBytes int64, keep string) []string {
 	if s == nil || maxBytes <= 0 {
 		return nil
 	}
@@ -581,6 +618,10 @@ func (s *OfflineStore) EnforceLimit(maxBytes int64) []string {
 	total := stats.TotalBytes
 	for i := len(stats.Entries) - 1; i >= 0 && total > maxBytes; i-- {
 		entry := stats.Entries[i]
+		// SavedAt has one-second resolution, so the last file can sort anywhere.
+		if entry.TrackID == keep {
+			continue
+		}
 		if err := s.Delete(entry.TrackID); err == nil {
 			total -= entry.Bytes
 			evicted = append(evicted, entry.TrackID)

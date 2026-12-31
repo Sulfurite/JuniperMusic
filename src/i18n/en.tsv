@@ -1215,6 +1215,9 @@ Apple Music не сохранил оценку. Состояние восста�
 Трек удалён из оффлайн-кэша.	Track removed from offline cache.
 Оффлайн-кэш очищен.	Offline cache cleared.
 Оффлайн-кэш	Offline cache
+Трек превышает лимит оффлайн-кэша. Увеличьте лимит в настройках воспроизведения.	This track exceeds the offline cache limit. Increase the limit in Playback settings.
+Эти треки уже загружаются.	These tracks are already downloading.
+Нет доступных треков для загрузки.	No tracks are available to download.
 Загруженные треки хранятся в зашифрованном локальном кэше и воспроизводятся без интернета.	Downloaded tracks are stored in an encrypted local cache and play without an internet connection.
 Размер кэша	Cache size
 Очистить кэш	Clear cache

@@ -796,6 +796,16 @@ fn screen_readers_get_aria_names_roles_and_values() {
 }
 
 #[test]
+fn queue_menu_key_reaches_the_window_but_not_while_typing() {
+    let press = |text_input| shortcut_in(
+        &[], false, &WinitKey::Character("q".into()), PhysicalKey::Code(KeyCode::KeyQ),
+        winit::keyboard::ModifiersState::empty(), text_input, false,
+    );
+    assert!(matches!(press(false), Some(WindowEvent::Shortcut { key: Key::Character(k), .. }) if k == "q"));
+    assert!(press(true).is_none());
+}
+
+#[test]
 fn only_bound_hotkeys_leave_the_page_and_text_fields_keep_their_own() {
     use crate::model::Hotkey;
     use winit::keyboard::ModifiersState;

@@ -113,6 +113,44 @@ fn offline_indicator_centers_on_the_track_title() {
 }
 
 #[test]
+fn offline_indicator_distinguishes_active_queued_and_ready_tracks() {
+    let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
+    let _guard = runtime.enter();
+    let mut tracks = songs();
+    tracks[0].title = "Кошка".into();
+    tracks[1].title = "Long title · Текст · 曲 🎧 ".repeat(12);
+    tracks[2].id = "3".into();
+    tracks[2].title = "Night".into();
+    let mut p = player_with_tracks(tracks.clone());
+    p.offline.upsert(crate::offline::OfflineTrackRecord {
+        track: tracks[2].clone(), quality: p.settings.quality, bytes: 123, downloaded_at: 1,
+    });
+    p.download_tracks(tracks);
+    desktop::plugins::tests::set_fixture(p);
+    let mut doc = Headless::new(desktop::App, 1040, 750);
+    for width in [1040, 650] {
+        doc.resize(width, 750);
+        let titles = doc.rects(".track-title");
+        let badges = doc.rects(".offline-badge");
+        assert_eq!(badges.len(), 3);
+        assert_eq!(doc.rects(".offline-badge.queued").len(), 1);
+        let spinner = doc.rect(".offline-badge .spinner").unwrap();
+        assert_eq!(doc.rects(".offline-badge .spinner").len(), 1);
+        assert_eq!((spinner.width, spinner.height), (12., 12.));
+        for (i, badge) in badges.iter().enumerate() {
+            let center = titles[i].y + titles[i].height / 2.;
+            assert!((badge.y + badge.height / 2. - center).abs() <= 1.);
+            if i == 0 {
+                assert!((spinner.y + spinner.height / 2. - center).abs() <= 1.);
+            }
+        }
+        doc.screenshot(&format!("download-states-{width}"));
+        doc.advance(0.25);
+        doc.screenshot(&format!("download-states-{width}-later"));
+    }
+}
+
+#[test]
 fn edits_are_scoped_to_the_active_account_and_only_sent_once() {
     let mut p = player();
     p.add_to_playlist(item(), songs());

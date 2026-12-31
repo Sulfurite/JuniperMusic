@@ -325,6 +325,8 @@ pub(super) fn shortcut_in(
         WinitKey::Named(NamedKey::MediaStop) => Some(Key::MediaStop),
         WinitKey::Named(NamedKey::Escape) if mods.is_empty() && (capture || !text_input) => Some(Key::Escape),
         WinitKey::Named(NamedKey::F9) if mods.is_empty() => Some(Key::F9),
+        WinitKey::Character(letter) if mods.is_empty() && !text_input && !capture
+            && letter.eq_ignore_ascii_case("q") => Some(Key::Character("q".into())),
         _ => None,
     };
     let key = match fixed {

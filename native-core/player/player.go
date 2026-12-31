@@ -607,6 +607,8 @@ func DownloadErrorCode(err error) string {
 	var pathErr *os.PathError
 	var linkErr *os.LinkError
 	switch {
+	case errors.Is(err, stream.ErrOfflineTooLarge):
+		return "offlineTooLarge"
 	case errors.As(err, &pathErr), errors.As(err, &linkErr):
 		return "offlineStorage"
 	case err != nil && err.Error() == "invalid":
@@ -688,7 +690,7 @@ func (p *Player) downloadTrack(ctx context.Context, owner *Player, id, quality s
 		}
 	}
 	stage = "cache"
-	entry, err := store.Save(ctx, id, quality, duration, func(onFmt func(codec.Format) error, onPCM func([]byte) error) error {
+	entry, err := store.SaveWithLimit(ctx, id, quality, duration, maxBytes, func(onFmt func(codec.Format) error, onPCM func([]byte) error) error {
 		stage = "decode"
 		if err := input.Decode(ctx, keys, onFmt, onPCM); err != nil {
 			return err
@@ -698,9 +700,6 @@ func (p *Player) downloadTrack(ctx context.Context, owner *Player, id, quality s
 	})
 	if err != nil {
 		return stream.OfflineEntry{}, err
-	}
-	if maxBytes > 0 {
-		store.EnforceLimit(maxBytes)
 	}
 	return entry, nil
 }
@@ -947,7 +946,8 @@ func classify(err error) string {
 	case "native FairPlay key unavailable",
 		"unsupported native key format":
 		return "drm"
-	case "invalid master playlist",
+	case "offline decode failed",
+		"invalid master playlist",
 		"empty media playlist",
 		"empty broadcast segment",
 		"changing audio format unsupported",

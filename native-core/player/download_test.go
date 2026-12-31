@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"path/filepath"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -201,5 +202,59 @@ func TestDownloadDuringSessionStartupReusesPlayer(t *testing.T) {
 	}
 	if starts.Load() != 1 || session.closed || session.aborted {
 		t.Fatal("extra SDK startup or interrupted player")
+	}
+}
+
+func TestDownloadRejectsOversizeWithoutEvictingExistingTracks(t *testing.T) {
+	frame := make([]byte, 417)
+	copy(frame, []byte{0xff, 0xfb, 0x90, 0})
+	data := bytes.Repeat(frame, 32)
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { _, _ = w.Write(data) }))
+	defer server.Close()
+	p := New(Config{Native: native.Config{Profile: t.TempDir()}, Resolver: &localUploadResolver{url: server.URL}})
+	defer p.Close()
+	ctx, cancel := context.WithTimeout(t.Context(), 4*time.Second)
+	defer cancel()
+	_, err := p.offlineStore().Save(ctx, "1", "lossless", 500, func(f func(codec.Format) error, on func([]byte) error) error {
+		if err := f(codec.Format{Codec: "alac", SampleRate: 44100, Bits: 16, Channels: 2}); err != nil {
+			return err
+		}
+		return on(make([]byte, 88200))
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	entry, err := p.DownloadTrack(ctx, "i.saved", "lossless", 100000)
+	if err == nil || DownloadErrorCode(err) != "offlineTooLarge" || !p.offlineStore().Has("1") || p.offlineStore().Has("i.saved") {
+		t.Fatalf("limit=100000 bytes, prior=88200 PCM, attempted=%d bytes, err=%v, prior_still_exists=%v, requested_exists=%v", entry.Bytes, err, p.offlineStore().Has("1"), p.offlineStore().Has("i.saved"))
+	}
+}
+
+func TestCachedTrackTruncationKeepsSession(t *testing.T) {
+	dir := t.TempDir()
+	keys := &fakeKeys{}
+	p := New(Config{Native: native.Config{Profile: dir}, OpenOutput: func(codec.Format, float32) (Output, error) { return &stubInfoSink{}, nil }})
+	defer p.Close()
+	p.keys = keys
+	ctx, cancel := context.WithTimeout(t.Context(), 4*time.Second)
+	defer cancel()
+	entry, err := p.offlineStore().Save(ctx, "i.local", "lossless", 1000, func(f func(codec.Format) error, on func([]byte) error) error {
+		if err := f(codec.Format{Codec: "mp3", SampleRate: 44100, Bits: 16, Channels: 2}); err != nil {
+			return err
+		}
+		return on(make([]byte, 176400))
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err = os.Truncate(filepath.Join(dir, "offline-cache", "i.local.jnc"), entry.Bytes-8); err != nil {
+		t.Fatal(err)
+	}
+	j := &job{ctx: ctx, cancel: cancel, done: make(chan struct{}), quality: "lossless"}
+	p.job = j
+	p.state = State{Status: "buffering", TrackID: "i.local"}
+	p.run(j, nil, "i.local", j.quality, nil)
+	if s := p.State(); s.Status != "error" || s.Error != "decode" || keys.closed || keys.aborted || p.keys != keys {
+		t.Fatalf("status=%s code=%s closed=%t aborted=%t retained=%t", s.Status, s.Error, keys.closed, keys.aborted, p.keys == keys)
 	}
 }
