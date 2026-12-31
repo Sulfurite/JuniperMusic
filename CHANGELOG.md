@@ -7,6 +7,29 @@ All notable changes to Juniper Music are listed here. The format follows
 
 ## [Unreleased]
 
+## [0.3.1] - 2026-12-31
+
+### Added
+- Dual-deck Native Core playback with true gapless transitions, overlapping equal-power crossfades (2–12 s) and beat-aligned AutoMix (beta) using Signalsmith Stretch, with standby status in Signal Path.
+- Animated 1080p album artwork on full-screen lyrics, duet-aligned instrumental break dots and one-click Play in Saved TTML Lyrics.
+- Automatic catalog song relinking on `404`/`410` across both the active and standby AutoMix decks, with persistent per-storefront ID replacements.
+- Privacy-safe multi-provider Discord cover lookup (iTunes, Deezer, MusicBrainz/Cover Art Archive) and custom per-song/album cover overrides by HTTPS image or page link (`og:image`).
+- Full Russian/English localization and a pending scrobble queue in the bundled Last.fm plugin.
+- Automatic similar-track continuation (`Wave`) after playing a single song from search.
+
+### Changed
+- Track time stays visible on the header song card while keeping click-to-toggle remaining duration.
+- Settings search matches both Russian and English labels, including offline cache options.
+- Pooled PCM buffer reuse in the Native Core hot path reduces allocations during playback and transitions.
+- Music Pins UI is temporarily hidden while preserving saved pins, folders and settings.
+
+### Fixed
+- Routed all eight borderless window resize drags through Win32 with DPI/zoom-independent resize cursors.
+- Rejected spurious beat grids on steady tones and verified AutoMix fallbacks before playback.
+- Hardened offline cache limits so an oversized track cannot evict existing downloads, serialized offline index writes and prevented corrupted cache files from resetting the playback session.
+- Discarded pending Apple Music play-activity retries immediately on opt-out or account switch.
+- Fixed the `Q` queue shortcut handling outside text inputs and polished Nord Dark / Catppuccin Mocha sidebar and queue-tab contrast.
+
 ## [0.3.0] - 2026-12-29
 
 ### Changed

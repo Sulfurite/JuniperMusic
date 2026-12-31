@@ -25,7 +25,7 @@ The full history is in [CHANGELOG.md](https://github.com/Sulfurite/JuniperMusic/
 
 ## Checks
 
-The Rust test suite and the AAC-enabled Native Core service, player, codec and stream tests passed during packaging.
+The Rust test suite and the AAC-enabled Native Core service, player, codec, stream, catalog and automix tests passed during packaging.
 
 ## Assets
 

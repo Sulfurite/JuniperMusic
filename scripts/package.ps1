@@ -97,7 +97,7 @@ try {
         $aac = (Get-Content -LiteralPath 'build/aac/build-id' -Raw).Trim()
         if ($aac -notmatch '^[a-f0-9]{64}$') { throw 'Invalid AAC decoder build ID.' }
         $env:CGO_CFLAGS = '-O2 -g -DAMCORE_AAC_BUILD_ID=0x' + $aac.Substring(0, 16)
-        & go test -tags amcore_aac ./service ./player ./codec ./stream
+        & go test -tags amcore_aac ./service ./player ./codec ./stream ./catalog ./automix
         if ($LASTEXITCODE) { throw 'Native Core tests failed.' }
         & go build -tags amcore_aac -trimpath '-ldflags=-s -w' -o (Join-Path $bundledCore 'amcore-juniper.exe') ./cmd/amcore
         if ($LASTEXITCODE) { throw 'Native Core build failed.' }

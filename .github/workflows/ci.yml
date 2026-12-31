@@ -80,4 +80,4 @@ jobs:
         run: go vet ./...
       - name: Tests
         # No Apple SDK or account: the player runs against fakes, codecs against synthesized audio.
-        run: go test ./catalog ./stream ./codec ./player ./service
+        run: go test ./catalog ./stream ./codec ./player ./service ./automix

@@ -2,7 +2,8 @@ package automix
 
 /*
 #cgo CXXFLAGS: -std=c++17 -O3 -I${SRCDIR}/../third_party
-#cgo windows linux LDFLAGS: -lstdc++
+#cgo windows LDFLAGS: -lstdc++
+#cgo linux LDFLAGS: -lstdc++ -lm
 #cgo darwin LDFLAGS: -lc++
 #include "stretch.h"
 */
