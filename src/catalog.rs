@@ -22,6 +22,7 @@ mod pins;
 mod playlists;
 mod ratings;
 mod recovery;
+mod relink;
 mod search;
 mod snapshot;
 mod stations;

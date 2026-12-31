@@ -195,6 +195,10 @@ struct ListCursor {
     previous_members: Vec<bool>,
 }
 
+fn valid_song_id(id: &str) -> bool {
+    !id.is_empty() && id.len() <= 24 && id.bytes().all(|b| b.is_ascii_digit())
+}
+
 #[derive(Clone, Default, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Queue {
@@ -205,11 +209,53 @@ pub struct Queue {
     history: Vec<Track>,
     played: Vec<Track>,
     play_counts: Option<HashMap<String, HashMap<String, u32>>>,
+    // Storefront -> retired catalog ID -> current ID. Library objects, personal
+    // uploads and historical play events retain their original identities.
+    #[serde(skip_serializing_if = "HashMap::is_empty")]
+    catalog_replacements: HashMap<String, HashMap<String, String>>,
     #[serde(default)]
     play_events: Vec<PlayEvent>,
 }
 
 impl Queue {
+    pub fn playback_id<'a>(&'a self, track: &'a Track) -> &'a str {
+        if track.in_catalog()
+            && let Some(id) = self.catalog_replacements.get(&track.store).and_then(|ids| ids.get(&track.id))
+            && valid_song_id(id)
+        {
+            return id;
+        }
+        &track.id
+    }
+
+    pub fn relink(&mut self, store: &str, old: &str, new: &str) -> bool {
+        if old == new || !valid_song_id(old) || !valid_song_id(new)
+            || store.len() != 2 || !store.bytes().all(|b| b.is_ascii_lowercase())
+        {
+            return false;
+        }
+        let replacements = self.catalog_replacements.entry(store.to_owned()).or_default();
+        if replacements.contains_key(new) {
+            return false;
+        }
+        for previous in replacements.values_mut().filter(|v| *v == old) {
+            new.clone_into(previous);
+        }
+        if replacements.len() >= 512 && let Some(first) = replacements.keys().min().cloned() {
+            replacements.remove(&first);
+        }
+        replacements.insert(old.to_owned(), new.to_owned());
+        for track in self.current.iter_mut().chain(&mut self.upcoming).chain(&mut self.history)
+            .chain(self.list.iter_mut().flat_map(|list| &mut list.prefix))
+        {
+            if track.store == store && track.id == old {
+                new.clone_into(&mut track.id);
+                track.url = None;
+            }
+        }
+        true
+    }
+
     pub fn begin_list(&mut self, prefix: Vec<Track>, mut tracks: Vec<Track>, keep: bool) {
         if keep && !tracks.is_empty() && self.has_manual_tracks() {
             let manual = self.upcoming.drain(..).filter(|t| t.queued_by_user);
@@ -672,6 +718,8 @@ pub struct State {
     pub auto_fade_ms: u64,
     pub two_deck: bool,
     pub previous_track_id: String,
+    pub next_track_id: String,
+    pub next_status: String,
     pub offline: bool,
 }
 
@@ -1933,6 +1981,27 @@ impl Settings {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn catalog_ids_are_persistent_store_scoped_and_do_not_replace_play_history() {
+        let old = Track { id: "11".into(), store: "tr".into(), ..Track::default() };
+        let mut q = Queue::default();
+        q.start(old.clone());
+        q.log_playback();
+        q.enqueue([old.clone(), old.clone()], false);
+        assert!(q.relink("tr", "11", "21"));
+        assert!(q.relink("tr", "21", "31"));
+        assert!(!q.relink("tr", "31", "11"));
+        assert!(!q.relink("tr", "i.upload", "88"));
+        assert!(!q.relink("tr", "31", "i.upload"));
+        let q: Queue = serde_json::from_slice(&serde_json::to_vec(&q).unwrap()).unwrap();
+        assert_eq!(q.playback_id(&old), "31");
+        assert_eq!(q.playback_id(&Track { store: "us".into(), ..old }), "11");
+        assert_eq!(q.played_history()[0].id, "11");
+        assert_eq!(q.upcoming.len(), 2);
+        assert!(q.upcoming.iter().all(|t| t.id == "31" && t.queued_by_user));
+        assert_eq!(q.current.unwrap().id, "31");
+    }
+
     #[test]
     fn a_queue_export_reads_back_and_importing_twice_changes_nothing_more() {
         let song = |id: &str| Track { id: id.to_owned(), store: "us".to_owned(), title: id.to_owned(), duration: 1, ..Track::default() };

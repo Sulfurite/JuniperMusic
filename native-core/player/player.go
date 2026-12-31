@@ -34,6 +34,8 @@ type State struct {
 	Offline     bool          `json:"offline,omitempty"`
 	TwoDeck     bool          `json:"twoDeck,omitempty"`
 	PreviousID  string        `json:"previousTrackId,omitempty"`
+	NextID      string        `json:"nextTrackId,omitempty"`
+	NextStatus  string        `json:"nextStatus,omitempty"`
 	AutoFadeMs  int64         `json:"autoFadeMs,omitempty"`
 }
 type Output interface {
@@ -372,6 +374,9 @@ func (p *Player) State() State {
 		if j := p.job; j != nil && !s.Live {
 			if j.stage.Kind != "" {
 				extra = append(extra, j.stage)
+			} else if j.next != nil {
+				s.NextID = j.next.id
+				s.NextStatus = j.standbyStatus(*s.Format)
 			}
 			if j.pending == nil && j.outputInfo != nil && j.rate != 0 && j.rate != s.Format.SampleRate {
 				extra = append(extra, DSPStage{Kind: "resample", Name: "Resampler", Detail: fmt.Sprintf("%d → %d Hz", s.Format.SampleRate, j.rate)})
@@ -898,17 +903,21 @@ func classify(err error) string {
 	if err == nil {
 		return ""
 	}
+	if errors.Is(err, catalog.ErrTrackUnavailable) {
+		return "trackUnavailable"
+	}
 	msg := err.Error()
 	switch msg {
 	case "signIn":
 		return "signIn"
 	case "sessionRefresh":
 		return "sessionRefresh"
-	case "media range status 429":
+	case "media range status 429", "catalog rate limited":
 		return "rateLimited"
 	case "catalog unavailable":
 		return "serverUnavailable"
 	case "network unavailable",
+		"catalog resource not found",
 		"media network unavailable",
 		"media read failed",
 		"media range length mismatch",

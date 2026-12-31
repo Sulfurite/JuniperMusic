@@ -54,6 +54,7 @@ pub enum Event {
     Storefronts(Result<Vec<Storefront>, ApiError>),
     Playback(u64, State),
     Advanced(u64, State),
+    Relinked(u64, String, String, Result<Option<String>, ApiError>),
     PlayFailed(u64, &'static str),
     /// A finished favorite change: the requested key, whether it was added, and the
     /// catalog item Apple Music changed.
@@ -147,6 +148,7 @@ pub enum Command {
     Normalization(crate::model::Normalization),
     Crossfade(crate::model::CrossfadeMode, u8),
     SetNext(u64, Option<String>),
+    Relink(u64, Track),
     Equalizer(Box<crate::audio_eq::EqSettings>),
     RefreshDevices,
     OutputConfig(crate::signal_path::OutputConfig),
@@ -487,6 +489,7 @@ impl Actor {
             | Command::Volume(_)
             | Command::Normalization(_)
             | Command::SetNext(..)
+            | Command::Relink(..)
             | Command::Crossfade(..)
             | Command::Equalizer(_)
             | Command::RefreshDevices
@@ -736,6 +739,19 @@ impl Actor {
                 {
                     self.handle_control_error(error).await;
                 }
+            }
+            Command::Relink(generation, track) => {
+                let catalog = self.catalog.clone();
+                let events = self.events.clone();
+                tokio::spawn(async move {
+                    let result = if let Some(catalog) = catalog {
+                        tokio::time::timeout(Duration::from_secs(10), catalog.relink(&track))
+                            .await.unwrap_or(Err(ApiError::Network))
+                    } else {
+                        Err(ApiError::NoSession)
+                    };
+                    events.send(Event::Relinked(generation, track.store, track.id, result));
+                });
             }
             Command::SetNext(generation, next) => {
                 if self.hello.as_ref().is_some_and(|h| h.two_deck)
@@ -1845,7 +1861,10 @@ impl Actor {
                         .map(CoreError::from_code)
                         .unwrap_or(CoreError::Unavailable)
                         .message();
-                    self.events.send(Event::Notice(message));
+                    // A missing song is retried once by the queue, which owns its metadata.
+                    if state.error.as_deref() != Some("trackUnavailable") {
+                        self.events.send(Event::Notice(message));
+                    }
                 }
                 if active.quality == Quality::HiRes
                     && self.state.format != state.format

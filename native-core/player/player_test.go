@@ -257,6 +257,8 @@ func TestClassifyCoversPlaybackFailureReasons(t *testing.T) {
 		{errors.New("media range status 429"), "rateLimited"},
 		{errors.New("media range status 503"), "serverUnavailable"},
 		{errors.New("catalog unavailable"), "serverUnavailable"},
+		{catalog.ErrTrackUnavailable, "trackUnavailable"},
+		{errors.New("catalog rate limited"), "rateLimited"},
 		{errors.New("requested ALAC quality unavailable"), "unsupported"},
 		{errors.New("256 kbps AAC unavailable for this track"), "unsupported"},
 		{errors.New("audio output unavailable"), "audioOutput"},

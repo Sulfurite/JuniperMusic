@@ -386,6 +386,8 @@ pub(super) struct Player {
     /// The generation whose ending is fading out for a crossfade.
     fade_out: Option<u64>,
     scheduled_next: Option<String>,
+    relinking: Option<String>,
+    relink_attempted: Option<String>,
     /// When playback stops by itself; set from the player's menu, for this run only.
     pub(super) sleep: Option<SleepTimer>,
     /// The action whose new hotkey the settings wait for.
@@ -539,6 +541,8 @@ impl Player {
             end_gate: EndGate::default(),
             fade_out: None,
             scheduled_next: None,
+            relinking: None,
+            relink_attempted: None,
             sleep: None,
             hotkey_capture: None,
             logged_playback: None,
@@ -1086,6 +1090,7 @@ impl Player {
                 if let Some(track) = self.settings.queue.next_allowed(
                     true, self.settings.repeat, self.settings.shuffle, &self.settings.blocked_artists,
                 ) {
+                    let track = self.playback_track(track);
                     if track.id == state.track_id {
                         self.begin_song(&track, state.position);
                         self.scheduled_next = None;
@@ -1126,6 +1131,7 @@ impl Player {
                 }
                 self.state = state;
                 self.synced = Instant::now();
+                self.check_catalog_id();
                 if self.radio.is_none() {
                     let now_ms = Self::now_ms();
                     match self.state.status {
@@ -1164,6 +1170,36 @@ impl Player {
                 }
                 if self.state.status == Playback::Ended && self.radio.is_none() {
                     self.finish_song(false);
+                }
+            }
+            Event::Relinked(generation, store, old, result) if generation == self.generation
+                && self.relinking.as_deref() == Some(&old) && self.active_storefront() == store =>
+            {
+                self.relinking = None;
+                let current = self.state.status == Playback::Error
+                    && self.state.error.as_deref() == Some("trackUnavailable")
+                    && self.settings.queue.current.as_ref().is_some_and(|t| t.id == old && t.store == store);
+                if !current && (self.scheduled_next.as_deref() != Some(&old)
+                    || self.state.next_track_id != old || self.state.next_status != "trackUnavailable")
+                {
+                    return;
+                }
+                if let Ok(Some(ref id)) = result
+                    && self.settings.queue.relink(&store, &old, id)
+                {
+                    if current {
+                        if let Some(track) = self.settings.queue.current.clone() {
+                            self.launch_at(track, self.state.position);
+                        }
+                    } else {
+                        self.changed();
+                    }
+                    // If the replacement disappears too, do not loop through the catalog.
+                    self.relink_attempted = Some(id.clone());
+                } else if current {
+                    self.notice(result.err().map_or_else(
+                        || CoreError::TrackUnavailable.message(), |err| err.message(),
+                    ));
                 }
             }
             Event::PlayFailed(generation, message) if generation == self.generation => {
@@ -1775,6 +1811,7 @@ impl Player {
     }
 
     pub(super) fn clear_catalog(&mut self) {
+        self.relinking = None;
         self.stage_motion.clear();
         self.playlists.disconnect();
         self.artwork_uploading = None;
@@ -1914,6 +1951,58 @@ impl Player {
         self.launch_at(track, 0);
     }
 
+    fn playback_id<'a>(&'a self, track: &'a Track) -> &'a str {
+        if track.store != self.active_storefront() || self.is_downloaded(&track.id) {
+            return &track.id;
+        }
+        self.settings.queue.playback_id(track)
+    }
+
+    fn playback_track(&mut self, mut track: Track) -> Track {
+        let id = self.playback_id(&track);
+        if id != track.id {
+            track.id = id.to_owned();
+            track.url = None;
+            self.settings.queue.current = Some(track.clone());
+        }
+        track
+    }
+
+    pub(super) fn relinking_next(&self) -> bool {
+        self.relinking.as_ref() == Some(&self.state.next_track_id)
+    }
+
+    fn check_catalog_id(&mut self) {
+        let current = self.state.status == Playback::Error
+            && self.state.error.as_deref() == Some("trackUnavailable");
+        let (candidate, id) = if current {
+            (self.settings.queue.current.as_ref(), &self.state.track_id)
+        } else if self.state.next_status == "trackUnavailable"
+            && matches!(self.state.status, Playback::Playing | Playback::Buffering)
+            && self.scheduled_next.as_deref() == Some(&self.state.next_track_id)
+        {
+            (self.deck_candidate(), &self.state.next_track_id)
+        } else {
+            return;
+        };
+        if self.relinking.as_ref() == Some(id) {
+            return;
+        }
+        if let Some(track) = candidate
+            && self.radio.is_none() && self.has_catalog() && track.in_catalog()
+            && track.store == self.active_storefront() && self.playback_id(track) == id
+            && self.relink_attempted.as_ref() != Some(id)
+        {
+            let mut track = track.clone();
+            track.id.clone_from(id);
+            self.relinking = Some(track.id.clone());
+            self.relink_attempted = Some(track.id.clone());
+            self.send(Command::Relink(self.generation, track));
+        } else if current {
+            self.notice(CoreError::TrackUnavailable.message());
+        }
+    }
+
     fn deck_candidate(&self) -> Option<&Track> {
         if self.radio.is_some() || self.settings.repeat == Repeat::One
             || self.sleep == Some(SleepTimer::AfterSong) || self.current_markers().is_some()
@@ -1923,7 +2012,7 @@ impl Player {
         let next = self.settings.queue.upcoming.iter().find(|t|
             t.queued_by_user || t.room_hint || !t.blocked(&self.settings.blocked_artists))?;
         (next.playable() && (next.store.is_empty() || next.store == self.active_storefront())
-            && !self.settings.queue.current.as_ref().is_some_and(|t| t.same_song(next))
+            && !self.settings.queue.current.as_ref().is_some_and(|t| t.same_song(next) || t.id == self.playback_id(next))
             && self.markers_for(&next.id, next.duration).is_none()).then_some(next)
     }
 
@@ -1931,7 +2020,7 @@ impl Player {
         if !self.state.two_deck || !matches!(self.state.status, Playback::Playing | Playback::Paused | Playback::Buffering) {
             return;
         }
-        let next = self.deck_candidate().map(|t| t.id.as_str());
+        let next = self.deck_candidate().map(|t| self.playback_id(t));
         if next != self.scheduled_next.as_deref() {
             self.scheduled_next = next.map(str::to_owned);
             self.send(Command::SetNext(self.generation, self.scheduled_next.clone()));
@@ -1939,6 +2028,8 @@ impl Player {
     }
 
     fn begin_song(&mut self, track: &Track, position: u64) -> u64 {
+        self.relinking = None;
+        self.relink_attempted = None;
         self.cancel_interruption();
         self.resume_on_ready = false;
         self.radio = None;
@@ -1978,8 +2069,13 @@ impl Player {
 
     pub(super) fn launch_at(&mut self, track: Track, position: u64) {
         let fade_in = self.fade_out.take().is_some();
+        let track = self.playback_track(track);
         let position = self.begin_song(&track, position);
-        let next = self.deck_candidate().cloned().map(Box::new);
+        let next = self.deck_candidate().map(|item| {
+            let mut next = Box::new(item.clone());
+            self.playback_id(item).clone_into(&mut next.id);
+            next
+        });
         self.scheduled_next = next.as_ref().map(|t| t.id.clone());
         self.send(Command::Play {
             generation: self.generation,
@@ -1999,6 +2095,7 @@ impl Player {
     }
 
     pub(super) fn stop(&mut self) {
+        self.relinking = None;
         if self.recovery.interrupted {
             self.cancel_interruption();
             self.state = State::default();
@@ -3412,6 +3509,76 @@ mod tests {
 
     fn song(id: &str) -> Track {
         Track { id: id.to_owned(), store: "us".to_owned(), ..Track::default() }
+    }
+
+    #[test]
+    fn missing_song_is_relinked_once_and_a_late_result_cannot_restart_playback() {
+        let missing = |id: &str| State {
+            status: Playback::Error, track_id: id.into(), position: 4500,
+            error: Some("trackUnavailable".into()), ..State::default()
+        };
+        let success = |generation| Event::Relinked(generation, "us".into(), "11".into(), Ok(Some("21".into())));
+        let mut p = signed_in();
+        p.play(song("11"));
+        let generation = p.generation;
+        p.receive(Event::Playback(generation, missing("11")));
+        assert_eq!(p.relinking.as_deref(), Some("11"));
+        p.receive(success(generation));
+        assert_eq!(p.settings.queue.current.as_ref().unwrap().id, "21");
+        assert_eq!(p.generation, generation + 1);
+        assert_eq!(p.state.position, 4500);
+        p.receive(Event::Playback(p.generation, missing("21")));
+        assert!(p.relinking.is_none());
+        assert_eq!(p.notice.unwrap().0, CoreError::TrackUnavailable.message());
+        p.play(song("11"));
+        assert_eq!(p.settings.queue.current.as_ref().unwrap().id, "21");
+
+        let mut p = signed_in();
+        p.play(song("11"));
+        let generation = p.generation;
+        p.receive(Event::Playback(generation, missing("11")));
+        p.stop();
+        p.receive(success(generation));
+        assert_eq!(p.settings.queue.current.as_ref().unwrap().id, "11");
+        p.play(song("30"));
+        p.receive(success(generation));
+        assert_eq!(p.settings.queue.current.as_ref().unwrap().id, "30");
+        p.receive(Event::Playback(p.generation, State {
+            error: Some("serverUnavailable".into()), ..missing("30")
+        }));
+        assert!(p.relinking.is_none());
+    }
+
+    #[test]
+    fn missing_standby_relinks_without_restarting_or_advancing_the_playing_deck() {
+        let mut p = signed_in();
+        p.play(song("10"));
+        p.queue_tracks_next(vec![song("11"), song("12")]);
+        let generation = p.generation;
+        p.receive(Event::Playback(generation, State {
+            status: Playback::Playing, two_deck: true, track_id: "10".into(), position: 4500,
+            duration: 120000, ..State::default()
+        }));
+        p.check_crossfade();
+        let unavailable = State {
+            next_track_id: "11".into(), next_status: "trackUnavailable".into(), ..p.state.clone()
+        };
+        p.receive(Event::Playback(generation, unavailable.clone()));
+        assert!(p.relinking_next());
+        p.receive(Event::Relinked(generation, "us".into(), "11".into(), Ok(Some("21".into()))));
+        assert_eq!(p.generation, generation);
+        assert_eq!(p.state.position, 4500);
+        assert_eq!(p.settings.queue.current.as_ref().unwrap().id, "10");
+        assert_eq!(p.scheduled_next.as_deref(), Some("21"));
+        p.receive(Event::Playback(generation, unavailable));
+        assert!(!p.relinking_next());
+        p.receive(Event::Advanced(generation, State {
+            status: Playback::Playing, two_deck: true, track_id: "21".into(),
+            position: 6200, duration: 120000, ..State::default()
+        }));
+        assert_eq!(p.settings.queue.current.as_ref().unwrap().id, "21");
+        assert_eq!(p.scheduled_next.as_deref(), Some("12"));
+        assert_eq!(p.state.position, 6200);
     }
 
     #[test]

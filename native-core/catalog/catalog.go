@@ -54,7 +54,13 @@ type Client struct {
 
 func New(t Tokens) *Client { return &Client{HTTP: &http.Client{Timeout: 30 * time.Second}, Tokens: t} }
 
-// CDNClient never sends subscriber tokens, including across redirects.
+var (
+	errResourceMissing = errors.New("catalog resource not found")
+	// ErrTrackUnavailable is specific to a missing catalog song, never a CDN failure.
+	ErrTrackUnavailable = errors.New("track unavailable in storefront")
+)
+
+// Get never sends subscriber tokens to a CDN, including across redirects.
 func (c *Client) Get(ctx context.Context, raw string, authenticated bool) ([]byte, error) {
 	u, e := url.Parse(raw)
 	if e != nil || u.Scheme != "https" || u.Hostname() == "" || u.User != nil {
@@ -87,11 +93,19 @@ func (c *Client) Get(ctx context.Context, raw string, authenticated bool) ([]byt
 		return nil, errors.New("network unavailable")
 	}
 	defer response.Body.Close()
-	if response.StatusCode == 401 || response.StatusCode == 403 {
+	switch response.StatusCode {
+	case http.StatusOK:
+	case http.StatusUnauthorized, http.StatusForbidden:
 		return nil, errors.New("signIn")
-	}
-	if response.StatusCode != 200 {
-		return nil, errors.New("catalog unavailable")
+	case http.StatusNotFound, http.StatusGone:
+		return nil, errResourceMissing
+	case http.StatusTooManyRequests:
+		return nil, errors.New("catalog rate limited")
+	default:
+		if response.StatusCode >= 500 && response.StatusCode < 600 {
+			return nil, errors.New("catalog unavailable")
+		}
+		return nil, errors.New("invalid catalog response")
 	}
 	b, e := io.ReadAll(io.LimitReader(response.Body, 3<<20+1))
 	if e != nil || len(b) > 3<<20 {
@@ -183,7 +197,13 @@ func (c *Client) Resolve(ctx context.Context, id, quality string) (Plan, error) 
 			} `json:"attributes"`
 		} `json:"data"`
 	}
-	if e = c.API(ctx, "catalog/"+sf+"/songs/"+id+"?extend=extendedAssetUrls", &v); e != nil {
+	e = c.API(ctx, "catalog/"+sf+"/songs/"+id+"?extend=extendedAssetUrls", &v)
+	// The desktop knows the recording metadata and can re-link both decks.
+	// An expired playlist or a missing storefront must not trigger re-linking.
+	if errors.Is(e, errResourceMissing) || (e == nil && len(v.Data) == 0) {
+		return p, ErrTrackUnavailable
+	}
+	if e != nil {
 		return p, e
 	}
 	if len(v.Data) != 1 || v.Data[0].Attributes.Assets.HLS == "" {

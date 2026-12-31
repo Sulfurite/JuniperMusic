@@ -19,9 +19,22 @@ pub(super) fn QualityBadge(#[props(default)] radio: bool) -> Element {
     let signal = SignalPath::from_state(&player.state)
         .and_then(|path| path.badge().map(|badge| (path, badge)));
     let open = signal.is_some() && (ui.menu)() == Some(scope.id);
+    let standby = if !radio && player.settings.crossfade_mode == crate::model::CrossfadeMode::Auto {
+        match player.state.next_status.as_str() {
+            "preparing" => Some((t("AutoMix готовит следующий трек."), false)),
+            "ready" => Some((t("AutoMix · Начало следующего трека загружено."), false)),
+            "trackUnavailable" if player.relinking_next() => Some((t("AutoMix ищет доступное издание следующего трека."), false)),
+            "trackUnavailable" => Some((t("AutoMix · Следующий трек недоступен в каталоге."), true)),
+            "failed" => Some((t("AutoMix · Не удалось подготовить следующий трек."), true)),
+            "incompatible" => Some((t("AutoMix · Форматы не совпадают в эксклюзивном режиме."), true)),
+            _ => None,
+        }
+    } else {
+        None
+    };
     let panel = signal.as_ref().filter(|_| open).map(|(path, _)| rsx! {
         NativePopover { body: "signal-path-body", origin: scope.origin,
-            SignalPathPopover { path: path.clone() }
+            SignalPathPopover { path: path.clone(), standby: standby }
         }
     });
     use_native_overlay(scope.id, panel);
@@ -76,7 +89,7 @@ pub(super) fn QualityBadge(#[props(default)] radio: bool) -> Element {
 }
 
 #[component]
-fn SignalPathPopover(path: SignalPath) -> Element {
+fn SignalPathPopover(path: SignalPath, standby: Option<(&'static str, bool)>) -> Element {
     let grade = path.grade();
     let stages = path.stages();
     let notices = path.fallback_notices();
@@ -101,6 +114,13 @@ fn SignalPathPopover(path: SignalPath) -> Element {
                             }
                         }
                     }
+                }
+            }
+            if let Some((text, warning)) = standby {
+                p {
+                    class: if warning { "signal-path-warning" } else { "signal-path-note" },
+                    role: "status",
+                    "{text}"
                 }
             }
             if bit_perfect {
@@ -221,6 +241,15 @@ mod tests {
         let panel_text = doc.text(".signal-path-panel").unwrap_or_default();
         assert!(panel_text.contains("Bit-Perfect"), "{panel_text}");
         assert!(panel_text.contains("USB DAC"), "{panel_text}");
+        assert!(!panel_text.contains("AutoMix"));
+        doc.update(|| ui.update(|player| {
+            player.settings.crossfade_mode = crate::model::CrossfadeMode::Auto;
+            player.state.two_deck = true;
+            player.state.next_status = "ready".into();
+        }));
+        assert!(doc.text(".signal-path-panel").unwrap().contains("AutoMix"));
+        doc.update(|| ui.update(|player| player.state.next_status = "trackUnavailable".into()));
+        assert!(doc.text(".signal-path-warning").unwrap().contains("AutoMix"));
 
         doc.click(badge.x + badge.width / 2.0, badge.y + badge.height / 2.0);
         doc.update(|| ui.update(|player| {

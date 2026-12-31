@@ -45,6 +45,30 @@ func (j *job) cancelNext() {
 		j.stage = DSPStage{}
 	}
 }
+
+// Called with p.mu held. ready publishes either the format and packet channel,
+// or the terminal startup error. Never read a running decoder's error field.
+func (j *job) standbyStatus(current codec.Format) string {
+	d := j.next
+	select {
+	case <-d.ready:
+		if d.packets == nil {
+			if errors.Is(d.err, catalog.ErrTrackUnavailable) {
+				return "trackUnavailable"
+			}
+			return "failed"
+		}
+		if j.outputInfo != nil && j.outputInfo.Mode == "exclusive" && !compatible(current, d.format) {
+			return "incompatible"
+		}
+		if len(d.packets) > 0 || j.mixing {
+			return "ready"
+		}
+	default:
+	}
+	return "preparing"
+}
+
 func (p *Player) SetNext(current, id string) error {
 	if id != "" && !validNext(current, id) {
 		return errors.New("invalid")

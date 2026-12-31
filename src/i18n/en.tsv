@@ -1294,7 +1294,14 @@ Apple Music не сохранил оценку. Состояние восста�
 Выкл (Gapless)	Off (Gapless)
 AutoMix (бета)	AutoMix (beta)
 Кроссфейд	Crossfade
-Совмещает ритм треков или плавно передаёт бас следующей песне.	Matches the beats or gradually blends in the bass of the next song.
+AutoMix готовит следующую песню заранее и сводит её с концом текущей. При нажатии «Далее» трек переключается сразу.	AutoMix prepares the next song in advance and blends it into the end of the current one. Pressing Next switches tracks immediately.
+Эта запись недоступна в каталоге Apple Music для вашего региона.	This recording is unavailable in the Apple Music catalog for your region.
+AutoMix готовит следующий трек.	AutoMix is preparing the next track.
+AutoMix · Начало следующего трека загружено.	AutoMix · The start of the next track is buffered.
+AutoMix ищет доступное издание следующего трека.	AutoMix is looking for an available release of the next track.
+AutoMix · Следующий трек недоступен в каталоге.	AutoMix · The next track is unavailable in the catalog.
+AutoMix · Не удалось подготовить следующий трек.	AutoMix · Couldn't prepare the next track.
+AutoMix · Форматы не совпадают в эксклюзивном режиме.	AutoMix · The formats do not match in exclusive mode.
 Длительность перехода	Transition length
 От 2 до 12 секунд.	From 2 to 12 seconds.
 Новые релизы ваших артистов	New releases from your artists
