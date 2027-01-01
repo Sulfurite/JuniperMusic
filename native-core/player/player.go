@@ -36,6 +36,9 @@ type State struct {
 	PreviousID  string        `json:"previousTrackId,omitempty"`
 	NextID      string        `json:"nextTrackId,omitempty"`
 	NextStatus  string        `json:"nextStatus,omitempty"`
+	Entry       uint64        `json:"entry,omitempty"`
+	NextEntry   uint64        `json:"nextEntry,omitempty"`
+	Attempt     uint64        `json:"attempt,omitempty"`
 	AutoFadeMs  int64         `json:"autoFadeMs,omitempty"`
 }
 type Output interface {
@@ -70,8 +73,11 @@ type job struct {
 	offset         int64
 	frames         int64
 	nextID         string
+	pair           Entries
 	next, prepared *deck
 	mixing         bool
+	phase          string
+	mixStart       int64
 	stage          DSPStage
 	pending        *handoff
 	rate           uint32
@@ -98,6 +104,8 @@ type keyStartup struct {
 }
 
 type Player struct {
+	attempt        atomic.Uint64
+	renderCost     atomic.Int64
 	decoder        stream.DecoderQueue
 	decks          sync.WaitGroup
 	op             sync.Mutex
@@ -118,6 +126,8 @@ type Player struct {
 	eqConfig       atomic.Pointer[EQConfig]
 	eqVersion      atomic.Uint64
 	crossfade      atomic.Pointer[CrossfadeConfig]
+	loudnessMu     sync.Mutex
+	loudnessWrite  sync.Mutex
 	loudness       loudnessCache // accessed only by the single active song decoder
 	upload         *downloadedUpload
 }
@@ -373,8 +383,15 @@ func (p *Player) State() State {
 		var extra []DSPStage
 		if j := p.job; j != nil && !s.Live {
 			if j.stage.Kind != "" {
-				extra = append(extra, j.stage)
-			} else if j.next != nil {
+				if j.stage.Kind != "transition" || outputFrame(j) >= j.mixStart {
+					extra = append(extra, j.stage)
+				} else {
+					s.NextStatus = "prepared"
+				}
+			}
+			if j.next != nil {
+				s.NextEntry = j.pair.Next
+				s.Attempt = j.next.attempt
 				s.NextID = j.next.id
 				s.NextStatus = j.standbyStatus(*s.Format)
 			}
@@ -428,12 +445,16 @@ func (p *Player) Play(ctx context.Context, id string, position int64, quality st
 }
 
 func (p *Player) PlayWithNext(ctx context.Context, id string, position int64, quality, nextID string) error {
-	p.op.Lock()
-	defer p.op.Unlock()
-	return p.playLocked(ctx, id, position, quality, nextID, false)
+	return p.PlayEntries(ctx, id, position, quality, nextID, Entries{})
 }
 
-func (p *Player) playLocked(ctx context.Context, id string, position int64, quality, nextID string, paused bool) error {
+func (p *Player) PlayEntries(ctx context.Context, id string, position int64, quality, nextID string, pair Entries) error {
+	p.op.Lock()
+	defer p.op.Unlock()
+	return p.playLocked(ctx, id, position, quality, nextID, false, pair)
+}
+
+func (p *Player) playLocked(ctx context.Context, id string, position int64, quality, nextID string, paused bool, pair Entries) error {
 	if !catalogID.MatchString(id) && !catalog.IsLibraryID(id) {
 		return errors.New("unsupported")
 	}
@@ -443,7 +464,7 @@ func (p *Player) playLocked(ctx context.Context, id string, position int64, qual
 	if !SupportsQuality(quality) {
 		return errors.New("unsupported quality")
 	}
-	if !validNext(id, nextID) {
+	if !pair.valid(id, nextID) {
 		nextID = ""
 	}
 	p.mu.Lock()
@@ -463,14 +484,14 @@ func (p *Player) playLocked(ctx context.Context, id string, position int64, qual
 	// context keeps downloaded and decoded packets alive on a manual skip.
 	var prepared *deck
 	p.mu.Lock()
-	if old := p.job; old != nil && !old.mixing && old.next != nil && old.next.id == id && old.quality == quality && position == 0 && old.next.usable() {
+	if old := p.job; old != nil && !old.mixing && old.next != nil && old.next.id == id && old.pair.Next == pair.Current && old.quality == quality && position == 0 && old.next.usable() {
 		prepared, old.next = old.next, nil
 		old.nextID = ""
 	}
 	p.mu.Unlock()
 	p.stopLocked()
 	child, cancel := context.WithCancel(ctx)
-	j := &job{ctx: child, cancel: cancel, done: make(chan struct{}), prepared: prepared, offset: position, nextID: nextID, quality: quality, reopenable: true}
+	j := &job{ctx: child, cancel: cancel, done: make(chan struct{}), pair: pair, prepared: prepared, offset: position, nextID: nextID, quality: quality, reopenable: true}
 	p.mu.Lock()
 	var ahead *preparedTrack
 	if a := p.ahead; a != nil {
@@ -487,7 +508,7 @@ func (p *Player) playLocked(ctx context.Context, id string, position int64, qual
 	if p.upload != nil && p.upload.id != id {
 		p.upload = nil // another song: the file's memory goes back
 	}
-	p.state = State{Status: "buffering", TwoDeck: true, TrackID: id, Position: position, Volume: p.state.Volume}
+	p.state = State{Status: "buffering", TwoDeck: true, Entry: pair.Current, TrackID: id, Position: position, Volume: p.state.Volume}
 	if paused {
 		p.state.Status = "paused"
 	}
@@ -1001,7 +1022,9 @@ func (p *Player) Pause(paused bool) error {
 		}
 	}
 	if paused {
-		p.job.cancelNext()
+		if p.job.sink == nil {
+			p.job.cancelNext()
+		}
 		if cfg := p.crossfade.Load(); cfg != nil && cfg.Mode == CrossfadeModeAuto {
 			// Invalidate measurements already in flight on the decoder goroutine.
 			next := *cfg
@@ -1049,11 +1072,13 @@ func (p *Player) seekLocked(ctx context.Context, ms int64, quality string) error
 	}
 	p.mu.Lock()
 	nextID := ""
+	var pair Entries
 	if p.job != nil && p.state.TrackID == s.TrackID {
 		nextID = p.job.nextID
+		pair = p.job.pair
 	}
 	p.mu.Unlock()
-	return p.playLocked(ctx, s.TrackID, ms, quality, nextID, s.Status == "paused")
+	return p.playLocked(ctx, s.TrackID, ms, quality, nextID, s.Status == "paused", pair)
 }
 func (p *Player) Stop() {
 	p.op.Lock()
@@ -1079,7 +1104,9 @@ func (p *Player) release(closed bool) {
 	p.clearAheadLocked()
 	p.radio = nil
 	p.closed = closed
+	p.loudnessMu.Lock()
 	p.loudness = loudnessCache{}
+	p.loudnessMu.Unlock()
 	p.upload = nil
 	p.lastOutputInfo = nil
 	p.state = State{Status: "idle", Volume: p.state.Volume}

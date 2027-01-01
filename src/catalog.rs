@@ -613,6 +613,7 @@ impl Resource {
             .as_ref()
             .or_else(|| catalog.and_then(|entry| entry.attributes.artwork.as_ref()));
         Some(Track {
+            entry: 0,
             room_hint: false,
             queued_by_user: false,
             id: id.into(),

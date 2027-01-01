@@ -154,7 +154,7 @@ pub enum Command {
     Volume(f32),
     Normalization(crate::model::Normalization),
     Crossfade(crate::model::CrossfadeMode, u8),
-    SetNext(u64, Option<String>),
+    SetNext(u64, Option<String>, u64),
     Relink(u64, Track),
     Equalizer(Box<crate::audio_eq::EqSettings>),
     RefreshDevices,
@@ -293,7 +293,7 @@ struct Resolved {
     position: u64,
     quality: Quality,
     result: Result<Track, ApiError>,
-    next_id: Option<String>,
+    next_id: Option<(String, u64)>,
     /// `result` carries a station id for `playRadio` instead of a song.
     station: bool,
 }
@@ -610,12 +610,12 @@ impl Actor {
                     let next_id = next
                         .filter(|next| {
                             next.playable()
-                                && !next.same_song(&track)
+                                && (!next.same_song(&track) || self.hello.as_ref().is_some_and(|h| h.queue_entries))
                                 && catalog.as_ref().is_some_and(|cat| {
                                     next.store.is_empty() || next.store == cat.store
                                 })
                         })
-                        .map(|next| next.id);
+                        .map(|next| (next.id, next.entry));
                     if let Some(catalog) =
                         catalog.filter(|c| !track.store.is_empty() && track.store != c.store)
                     {
@@ -767,12 +767,16 @@ impl Actor {
                     events.send(Event::Relinked(generation, track.store, track.id, result));
                 });
             }
-            Command::SetNext(generation, next) => {
+            Command::SetNext(generation, next, entry) => {
                 if self.hello.as_ref().is_some_and(|h| h.two_deck)
                     && let Some(active) = &self.active
                     && active.generation == generation && !active.radio
                 {
-                    let params = json!({"trackId":active.id, "nextTrackId":next.unwrap_or_default()});
+                    let mut params = json!({"trackId":active.id, "nextTrackId":next.unwrap_or_default()});
+                    if self.hello.as_ref().is_some_and(|h| h.queue_entries) {
+                        params["entry"] = json!(self.state.entry);
+                        params["nextEntry"] = json!(entry);
+                    }
                     self.notify_control("setNext", Some(params)).await;
                 }
             }
@@ -1764,7 +1768,11 @@ impl Actor {
             ("playRadio", crate::radio::play_params(&track.id))
         } else {
             let mut params = json!({ "trackId": track.id, "position": play.position, "quality": play.quality.wire() });
-            if let Some(next) = play.next_id {
+            if self.hello.as_ref().is_some_and(|h| h.queue_entries) {
+                params["entry"] = json!(track.entry);
+                params["nextEntry"] = json!(play.next_id.as_ref().map_or(0, |next| next.1));
+            }
+            if let Some((next, _)) = play.next_id {
                 params["nextTrackId"] = json!(next);
             }
             ("play", params)
@@ -1960,9 +1968,10 @@ impl Actor {
 
     fn publish(&mut self, state: State) {
         if let Some(active) = &mut self.active {
+            let changed_entry = state.entry != 0 && self.state.entry != 0 && state.entry != self.state.entry;
             self.state = state.clone();
             if state.two_deck && !active.radio && state.previous_track_id == active.id
-                && state.track_id != active.id && !state.track_id.is_empty()
+                && (state.track_id != active.id || changed_entry) && !state.track_id.is_empty()
             {
                 let previous = active.generation;
                 active.id.clone_from(&state.track_id);

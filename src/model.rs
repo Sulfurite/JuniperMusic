@@ -8,6 +8,9 @@ pub const APP_NAME: &str = "Juniper Music";
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Track {
+    /// Local queue identity, never sent to library services or saved in exports.
+    #[serde(skip)]
+    pub entry: u64,
     pub id: String,
     pub store: String,
     pub title: String,
@@ -57,6 +60,11 @@ impl BlockedArtist {
 }
 
 impl Track {
+    pub fn fresh_entry(&mut self) {
+        use std::sync::atomic::{AtomicU64, Ordering};
+        static NEXT: AtomicU64 = AtomicU64::new(1);
+        self.entry = NEXT.fetch_add(1, Ordering::Relaxed);
+    }
     pub fn blocked(&self, artists: &[BlockedArtist]) -> bool {
         if artists.is_empty() { return false; }
         let mut credits = None;
@@ -718,6 +726,9 @@ pub struct State {
     pub auto_fade_ms: u64,
     pub two_deck: bool,
     pub previous_track_id: String,
+    pub entry: u64,
+    pub next_entry: u64,
+    pub attempt: u64,
     pub next_track_id: String,
     pub next_status: String,
     pub offline: bool,

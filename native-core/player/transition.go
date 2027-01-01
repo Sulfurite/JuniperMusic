@@ -5,7 +5,6 @@ import (
 	"math"
 	"time"
 
-	"github.com/InkCitrus/apple-music-native-core/automix"
 	"github.com/InkCitrus/apple-music-native-core/catalog"
 	"github.com/InkCitrus/apple-music-native-core/codec"
 )
@@ -19,21 +18,34 @@ type handoff struct {
 	format               codec.Format
 }
 
+func outputFrame(j *job) int64 {
+	return int64(math.Round(max(0, j.sink.Position()) * float64(j.rate)))
+}
+
 func (p *Player) promote(j *job) {
 	h := j.pending
-	if h == nil || j.sink == nil || int64(j.sink.Position()*1000) < h.at {
+	if h == nil || j.sink == nil || outputFrame(j) < h.at {
 		return
 	}
 	p.state.PreviousID, p.state.TrackID = p.state.TrackID, h.id
 	p.state.Duration, p.state.Format = h.duration, &h.format
 	p.state.Offline = h.offline
+	p.state.Entry = j.pair.Next
+	j.pair = Entries{Current: p.state.Entry}
 	p.state.Position = 0
 	j.offset = h.offset
 	j.pending = nil
 	j.stage = DSPStage{}
 }
-func validNext(current, id string) bool {
-	return current != id && (catalogID.MatchString(id) || catalog.IsLibraryID(id))
+
+type Entries struct {
+	Current  uint64 `json:"entry"`
+	Next     uint64 `json:"nextEntry"`
+	Preserve string `json:"preserve"`
+}
+
+func (e Entries) valid(current, id string) bool {
+	return (current != id || e.Next != 0 && e.Current != 0 && e.Next != e.Current) && (catalogID.MatchString(id) || catalog.IsLibraryID(id))
 }
 func (j *job) cancelNext() {
 	if j.next != nil {
@@ -41,6 +53,7 @@ func (j *job) cancelNext() {
 		j.next = nil
 	}
 	j.mixing = false
+	j.phase = ""
 	if j.pending == nil {
 		j.stage = DSPStage{}
 	}
@@ -56,21 +69,31 @@ func (j *job) standbyStatus(current codec.Format) string {
 			if errors.Is(d.err, catalog.ErrTrackUnavailable) {
 				return "trackUnavailable"
 			}
-			return "failed"
+			return classify(d.err)
 		}
 		if j.outputInfo != nil && j.outputInfo.Mode == "exclusive" && !compatible(current, d.format) {
 			return "incompatible"
 		}
-		if len(d.packets) > 0 || j.mixing {
+		if j.phase != "" {
+			return j.phase
+		}
+		if d.buffered() {
 			return "ready"
 		}
+		if len(d.packets) > 0 {
+			return "buffering"
+		}
+		return "opened"
 	default:
 	}
 	return "preparing"
 }
 
 func (p *Player) SetNext(current, id string) error {
-	if id != "" && !validNext(current, id) {
+	return p.SetNextEntry(current, id, Entries{})
+}
+func (p *Player) SetNextEntry(current, id string, pair Entries) error {
+	if id != "" && !pair.valid(current, id) {
 		return errors.New("invalid")
 	}
 	p.mu.Lock()
@@ -79,7 +102,11 @@ func (p *Player) SetNext(current, id string) error {
 	if j == nil || p.state.Live || current != p.state.TrackID || j.pending != nil || j.ctx.Err() != nil {
 		return nil
 	}
-	if j.nextID != id {
+	if pair.Current != 0 && pair.Current != p.state.Entry {
+		return nil
+	}
+	if j.nextID != id || j.pair != pair {
+		j.pair = pair
 		j.cancelNext()
 		j.nextID = id
 	}
@@ -98,13 +125,13 @@ func (p *Player) schedule(j *job, resolver Resolver) (*deck, CrossfadeConfig) {
 		secs := 3
 		switch cfg.Mode {
 		case CrossfadeModeAuto:
-			secs = 150
+			secs = 26
 		case CrossfadeModeManual:
 			secs = cfg.Seconds + 5
 		}
 		j.next = p.startDeck(j, resolver, j.nextID, 0, nil, secs)
 	}
-	if j.next.usable() && compatible(j.next.format, *p.state.Format) {
+	if j.next.buffered() && p.state.Format != nil && compatible(j.next.format, *p.state.Format) {
 		short := cfg.Mode == CrossfadeModeAuto && min(p.state.Duration, j.next.duration) < 20000
 		if cfg.Mode == CrossfadeModeOff || short {
 			j.stage = DSPStage{Kind: "gapless", Name: "Gapless"}
@@ -161,6 +188,13 @@ func (p *Player) render(j *job, resolver Resolver, id, quality string, ahead *pr
 	p.state.Duration = d.duration
 	j.rate = f.SampleRate
 	p.mu.Unlock()
+	if p.targetLUFS.Load() != 0 {
+		p.loudnessMu.Lock()
+		if !p.loudness.loaded {
+			p.loudness.load(p.config.Native.Profile)
+		}
+		p.loudnessMu.Unlock()
+	}
 	if err := p.openOutput(j, f); err != nil {
 		return f, err
 	}
@@ -168,8 +202,28 @@ func (p *Player) render(j *job, resolver Resolver, id, quality string, ahead *pr
 	rate, fs := int(f.SampleRate), frameSize(f)
 	for {
 		var tail []byte
+		started := time.Now()
+		var decoded int
 		for !d.done {
+			// Only hold the tail while the output has enough PCM. In particular
+			// never block on a network read with playable frames in hand.
+			for len(tail) > 0 && len(d.packets) == 0 && !d.complete.Load() {
+				if m.cushion() < 450*time.Millisecond || (!d.offline && !m.clocked()) {
+					n := min(len(tail), blockFrames*fs)
+					if err := m.write(tail[:n], false); err != nil {
+						return f, err
+					}
+					tail = tail[n:]
+					continue
+				}
+				select {
+				case <-j.ctx.Done():
+					return f, j.ctx.Err()
+				case <-time.After(2 * time.Millisecond):
+				}
+			}
 			pcm, err := d.read(p, j.ctx, f)
+			decoded += len(pcm) / fs
 			if err != nil {
 				if d.done {
 					j.keysSuspect = d.suspect
@@ -190,6 +244,9 @@ func (p *Player) render(j *job, resolver Resolver, id, quality string, ahead *pr
 					seconds = cfg.Seconds + 3
 				}
 			}
+			if cfg.Mode == CrossfadeModeAuto {
+				seconds = min(seconds, windowSeconds(f))
+			}
 			if seconds > 0 && d.duration > 0 && d.offset+d.norm.framesIn*1000/int64(d.format.SampleRate) < d.duration-int64(seconds+1)*1000 {
 				seconds = 0
 			}
@@ -198,6 +255,9 @@ func (p *Player) render(j *job, resolver Resolver, id, quality string, ahead *pr
 					return f, err
 				}
 			} else {
+				if tail == nil {
+					tail = make([]byte, 0, seconds*rate*fs+blockFrames*fs*2)
+				}
 				tail = append(tail, pcm...)
 				if !d.done {
 					flush := len(tail) - seconds*rate*fs
@@ -211,7 +271,7 @@ func (p *Player) render(j *job, resolver Resolver, id, quality string, ahead *pr
 			}
 		}
 		d.cancel()
-		next, head, err := m.transition(d, tail, resolver)
+		next, head, err := m.transition(d, tail, resolver, float64(decoded)/float64(rate)/max(.001, time.Since(started).Seconds()))
 		if err != nil {
 			return f, err
 		}
@@ -242,113 +302,4 @@ func pack(x []float32, f codec.Format) []byte {
 		writeSample(out[i*w:], w, int32(max(-scale, min(scale-1, math.Round(float64(v)*scale)))))
 	}
 	return out
-}
-
-func (m *mixer) transition(a *deck, tail []byte, resolver Resolver) (*deck, []byte, error) {
-	p, j, f := m.p, m.j, m.format
-	finish := func(rest []byte) (*deck, []byte, error) { return nil, nil, m.write(rest, false) }
-	b, cfg := p.schedule(j, resolver)
-	if b == nil {
-		return finish(tail)
-	}
-	// Never wait on an unavailable next track beyond the output cushion.
-	if !b.usable() {
-		deadline := time.NewTimer(120 * time.Millisecond)
-		defer deadline.Stop()
-		tick := time.NewTicker(time.Millisecond)
-		defer tick.Stop()
-		for !b.usable() {
-			select {
-			case <-j.ctx.Done():
-				return nil, nil, j.ctx.Err()
-			case <-b.ctx.Done():
-				return finish(tail)
-			case <-deadline.C:
-				return finish(tail)
-			case <-tick.C:
-			}
-		}
-	}
-	p.mu.Lock()
-	if j.next != b || (j.outputInfo.Mode == "exclusive" && !compatible(f, b.format)) {
-		p.mu.Unlock()
-		return finish(tail)
-	}
-	j.mixing = true
-	p.mu.Unlock()
-	rate, ch, fs := int(f.SampleRate), int(f.Channels), frameSize(f)
-	var head []byte
-	var plan automix.Plan
-	var mix []byte
-	if len(tail) > 0 && cfg.Mode != CrossfadeModeOff {
-		seconds := cfg.Seconds + 3
-		if cfg.Mode == CrossfadeModeAuto {
-			seconds = 24
-		}
-		for len(head) < rate*seconds*fs && len(b.packets) > 0 {
-			pcm, err := b.read(p, j.ctx, f)
-			if err != nil {
-				return finish(tail)
-			}
-			head = append(head, pcm...)
-		}
-		if len(head) > 0 {
-			x, y := unpack(tail, f), unpack(head, f)
-			left, right := automix.Analyze(x, rate, ch), automix.Analyze(y, rate, ch)
-			plan = automix.PlanTransition(left, right, rate, cfg.Seconds, a.duration, b.duration)
-			if samples := plan.Mix(x, y, rate, ch); samples != nil {
-				mix = pack(samples, f)
-			} else {
-				plan = automix.Plan{}
-			}
-		}
-	}
-	prefix := len(tail)
-	if len(mix) > 0 {
-		prefix = plan.StartA * fs
-	} else {
-		// With no overlap the last write of A can also be the last
-		// chance to report the fallback before the output clock advances.
-		p.mu.Lock()
-		if j.next == b {
-			j.stage = DSPStage{Kind: "gapless", Name: "Gapless"}
-		}
-		p.mu.Unlock()
-	}
-	if err := m.write(tail[:prefix], false); err != nil {
-		return nil, nil, err
-	}
-	tail = tail[prefix:]
-	p.mu.Lock()
-	if j.next != b || j.ctx.Err() != nil {
-		p.mu.Unlock()
-		return finish(tail)
-	}
-	if len(mix) > 0 {
-		j.stage = DSPStage{Kind: "transition", Name: plan.Label(rate)}
-	}
-	p.mu.Unlock()
-	for written := 0; written < len(mix); {
-		if b.ctx.Err() != nil {
-			consumed := (written / fs) * plan.FramesA / plan.Frames
-			return finish(tail[consumed*fs:])
-		}
-		end := min(len(mix), written+blockFrames*fs)
-		if err := m.write(mix[written:end], false); err != nil {
-			return nil, nil, err
-		}
-		written = end
-	}
-	p.mu.Lock()
-	defer p.mu.Unlock()
-	if j.next != b || j.ctx.Err() != nil {
-		return nil, nil, j.ctx.Err()
-	}
-	j.mixing = false
-	j.next, j.nextID = nil, ""
-	consumed := plan.StartB + plan.FramesB
-	at := j.frames * 1000 / int64(rate)
-	j.pending = &handoff{b.offline, b.id, b.duration, int64(consumed)*1000/int64(rate) - at, at, b.format}
-	p.promote(j)
-	return b, head[consumed*fs:], nil
 }

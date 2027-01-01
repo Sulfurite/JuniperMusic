@@ -215,6 +215,7 @@ func (s *Server) Call(ctx context.Context, r Request) (any, error) {
 		return true, prompt.submit(r.Params)
 	}
 	var p struct {
+		player.Entries
 		TrackID     string   `json:"trackId"`
 		NextTrackID string   `json:"nextTrackId"`
 		StationID   string   `json:"stationId"`
@@ -265,6 +266,7 @@ func (s *Server) Call(ctx context.Context, r Request) (any, error) {
 			"offlineCache":     true,
 			"autoCrossfade":    true,
 			"twoDeck":          true,
+			"queueEntries":     true,
 			"deviceManagement": true,
 			"devices":          deviceIDs,
 		}, nil
@@ -307,13 +309,13 @@ func (s *Server) Call(ctx context.Context, r Request) (any, error) {
 		}
 		var e error
 		if r.Method == "play" {
-			e = s.player.PlayWithNext(ctx, p.TrackID, p.Position, q, p.NextTrackID)
+			e = s.player.PlayEntries(ctx, p.TrackID, p.Position, q, p.NextTrackID, p.Entries)
 		} else {
 			e = s.player.Seek(ctx, p.Position, q)
 		}
 		return s.player.State(), e
 	case "setNext":
-		return true, s.player.SetNext(p.TrackID, p.NextTrackID)
+		return true, s.player.SetNextEntry(p.TrackID, p.NextTrackID, p.Entries)
 	case "pause":
 		return true, s.player.Pause(true)
 	case "resume":

@@ -78,6 +78,20 @@ func (c *loudnessCache) remember(profile string, n *normalizer) {
 	if profile == "" {
 		return
 	}
+	c.save(profile)
+}
+func (p *Player) persistLevels() {
+	defer p.decks.Done()
+	p.loudnessWrite.Lock()
+	defer p.loudnessWrite.Unlock()
+	p.loudnessMu.Lock()
+	snapshot := loudnessCache{tracks: append([]loudnessEntry(nil), p.loudness.tracks...)}
+	p.loudnessMu.Unlock()
+	if len(snapshot.tracks) > 0 {
+		snapshot.save(p.config.Native.Profile)
+	}
+}
+func (c *loudnessCache) save(profile string) {
 	f, err := os.CreateTemp(profile, ".loudness-*")
 	if err != nil {
 		return

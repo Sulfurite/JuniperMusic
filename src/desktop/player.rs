@@ -387,6 +387,7 @@ pub(super) struct Player {
     /// The generation whose ending is fading out for a crossfade.
     fade_out: Option<u64>,
     scheduled_next: Option<String>,
+    scheduled_entry: u64,
     relinking: Option<String>,
     relink_attempted: Option<String>,
     /// When playback stops by itself; set from the player's menu, for this run only.
@@ -543,6 +544,7 @@ impl Player {
             end_gate: EndGate::default(),
             fade_out: None,
             scheduled_next: None,
+            scheduled_entry: 0,
             relinking: None,
             relink_attempted: None,
             sleep: None,
@@ -1108,7 +1110,7 @@ impl Player {
                     true, self.settings.repeat, self.settings.shuffle, &self.settings.blocked_artists,
                 ) {
                     let track = self.playback_track(track);
-                    if track.id == state.track_id {
+                    if track.id == state.track_id && (state.entry == 0 || track.entry == state.entry) {
                         self.begin_song(&track, state.position);
                         self.scheduled_next = None;
                         self.receive(Event::Playback(self.generation, state));
@@ -1996,6 +1998,7 @@ impl Player {
             (self.settings.queue.current.as_ref(), &self.state.track_id)
         } else if self.state.next_status == "trackUnavailable"
             && matches!(self.state.status, Playback::Playing | Playback::Buffering)
+            && (self.state.next_entry == 0 || self.scheduled_entry == self.state.next_entry)
             && self.scheduled_next.as_deref() == Some(&self.state.next_track_id)
         {
             (self.deck_candidate(), &self.state.next_track_id)
@@ -2029,18 +2032,32 @@ impl Player {
         let next = self.settings.queue.upcoming.iter().find(|t|
             t.queued_by_user || t.room_hint || !t.blocked(&self.settings.blocked_artists))?;
         (next.playable() && (next.store.is_empty() || next.store == self.active_storefront())
-            && !self.settings.queue.current.as_ref().is_some_and(|t| t.same_song(next) || t.id == self.playback_id(next))
             && self.markers_for(&next.id, next.duration).is_none()).then_some(next)
+    }
+
+    fn identify_pair(&mut self) {
+        let q = &mut self.settings.queue;
+        if let Some(track) = &mut q.current && track.entry == 0 { track.fresh_entry(); }
+        let current = q.current.as_ref().map_or(0, |t| t.entry);
+        if let Some(track) = q.upcoming.iter_mut().find(|t|
+            t.queued_by_user || t.room_hint || !t.blocked(&self.settings.blocked_artists))
+            && (track.entry == 0 || track.entry == current)
+        {
+            track.fresh_entry();
+        }
     }
 
     fn sync_next(&mut self) {
         if !self.state.two_deck || !matches!(self.state.status, Playback::Playing | Playback::Paused | Playback::Buffering) {
             return;
         }
+        self.identify_pair();
+        let entry = self.deck_candidate().map_or(0, |t| t.entry);
         let next = self.deck_candidate().map(|t| self.playback_id(t));
-        if next != self.scheduled_next.as_deref() {
+        if next != self.scheduled_next.as_deref() || entry != self.scheduled_entry {
             self.scheduled_next = next.map(str::to_owned);
-            self.send(Command::SetNext(self.generation, self.scheduled_next.clone()));
+            self.scheduled_entry = entry;
+            self.send(Command::SetNext(self.generation, self.scheduled_next.clone(), entry));
         }
     }
 
@@ -2086,13 +2103,16 @@ impl Player {
 
     pub(super) fn launch_at(&mut self, track: Track, position: u64) {
         let fade_in = self.fade_out.take().is_some();
-        let track = self.playback_track(track);
+        self.identify_pair();
+        let mut track = self.playback_track(track);
+        if let Some(t) = &self.settings.queue.current { track.entry = t.entry; }
         let position = self.begin_song(&track, position);
         let next = self.deck_candidate().map(|item| {
             let mut next = Box::new(item.clone());
             self.playback_id(item).clone_into(&mut next.id);
             next
         });
+        self.scheduled_entry = next.as_ref().map_or(0, |t| t.entry);
         self.scheduled_next = next.as_ref().map(|t| t.id.clone());
         self.send(Command::Play {
             generation: self.generation,

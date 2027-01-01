@@ -14,11 +14,16 @@ import (
 
 type memoryOutput struct {
 	stubInfoSink
-	data   bytes.Buffer
-	frames atomic.Int64
+	beforeFirst func()
+	data        bytes.Buffer
+	frames      atomic.Int64
 }
 
 func (s *memoryOutput) Write(b []byte) error {
+	if s.beforeFirst != nil {
+		s.beforeFirst()
+		s.beforeFirst = nil
+	}
 	s.data.Write(b)
 	s.frames.Add(int64(len(b) / 4))
 	return nil
@@ -31,6 +36,20 @@ func TestOfflineDeckSplice(t *testing.T) {
 		opened := 0
 		p := New(Config{Native: native.Config{Profile: t.TempDir()}, OpenOutput: func(codec.Format, float32) (Output, error) { opened++; return sink, nil }})
 		defer p.Close()
+		// The unclocked sink can otherwise finish all of A before the
+		// scheduler gives the offline decoder for B its first time slice.
+		sink.beforeFirst = func() {
+			p.mu.Lock()
+			b := p.job.next
+			p.mu.Unlock()
+			until := time.Now().Add(2 * time.Second)
+			for b != nil && !b.complete.Load() && time.Now().Before(until) {
+				if b.usable() && len(b.packets) == cap(b.packets) {
+					break
+				}
+				time.Sleep(time.Millisecond)
+			}
+		}
 		f := codec.Format{Codec: "alac", SampleRate: 8000, Bits: 16, Channels: 2}
 		var expected []byte
 		for i, id := range []string{"123", "i.saved"} {

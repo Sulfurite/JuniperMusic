@@ -3,6 +3,7 @@ package player
 import (
 	"context"
 	"errors"
+	"sync/atomic"
 	"time"
 
 	"github.com/InkCitrus/apple-music-native-core/catalog"
@@ -13,6 +14,8 @@ import (
 // A deck owns one decoder, never an output or the profile's key session.
 // ready publishes the immutable format. Closing packets publishes err.
 type deck struct {
+	complete         atomic.Bool
+	attempt          uint64
 	offline          bool
 	id, quality      string
 	offset, duration int64
@@ -86,7 +89,7 @@ func (p *Player) cached(id string) bool {
 
 func (p *Player) startDeck(j *job, resolver Resolver, id string, offset int64, ahead *preparedTrack, seconds int) *deck {
 	ctx, cancel := context.WithCancel(context.WithoutCancel(j.ctx))
-	d := &deck{id: id, quality: j.quality, offset: offset, ctx: ctx, cancel: cancel, ready: make(chan struct{})}
+	d := &deck{attempt: p.attempt.Add(1), id: id, quality: j.quality, offset: offset, ctx: ctx, cancel: cancel, ready: make(chan struct{})}
 	p.decks.Add(1)
 	go func() {
 		defer p.decks.Done()
@@ -99,6 +102,7 @@ func (p *Player) startDeck(j *job, resolver Resolver, id string, offset int64, a
 			d.err = d.send()
 		}
 		close(d.packets)
+		d.complete.Store(true)
 	}()
 	return d
 }
@@ -224,10 +228,16 @@ func (d *deck) read(p *Player, ctx context.Context, output codec.Format) ([]byte
 		if d.norm == nil {
 			d.norm = newAudioPipeline(d.format, p.config.Native.Profile, d.id, d.quality, d.offset == 0, true)
 		}
+		p.loudnessMu.Lock()
 		pcm = d.norm.process(&p.loudness, pcm, p.targetLUFS.Load(), nil, d.done)
 		if d.done && d.norm.level != nil {
-			p.loudness.remember(p.config.Native.Profile, d.norm.level)
+			p.loudness.remember("", d.norm.level)
+			if p.config.Native.Profile != "" {
+				p.decks.Add(1)
+				go p.persistLevels()
+			}
 		}
+		p.loudnessMu.Unlock()
 		if !compatible(d.format, output) {
 			if d.converter == nil {
 				d.converter = newConverter(d.format, output)

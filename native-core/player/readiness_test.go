@@ -39,6 +39,9 @@ func TestTailSupply(t *testing.T) {
 		time.Sleep(time.Millisecond)
 	}
 	t.Logf("supplied=%d written=%d B=%s", 18*blockFrames, sink.frames.Load(), p.State().NextStatus)
+	if sink.frames.Load() != 18*blockFrames || p.State().NextStatus == "ready" {
+		t.Fatal("withheld playable PCM or premature readiness")
+	}
 	if len(a.packets) != 0 {
 		t.Fatal("decoder still blocked")
 	}
@@ -78,4 +81,26 @@ func BenchmarkReadyMix(b *testing.B) {
 	slices.Sort(times)
 	b.ReportMetric(float64(times[(len(times)-1)*95/100])/1000, "ms-p95")
 	b.ReportMetric(float64(late), "over-2s")
+}
+
+func TestOccurrenceHandoff(t *testing.T) {
+	sink := &memoryOutput{}
+	p := New(Config{})
+	p.state = State{TrackID: "1", Entry: 10}
+	j := &job{ctx: t.Context(), sink: sink, rate: 8000, pair: Entries{Current: 10, Next: 11}, pending: &handoff{id: "1", at: 8000}}
+	p.job = j
+	sink.frames.Store(7999)
+	if p.State().Entry != 10 {
+		t.Fatal("promoted early")
+	}
+	sink.frames.Store(8000)
+	if p.State().Entry != 11 || p.State().Entry != 11 {
+		t.Fatal("missed or repeated handoff")
+	}
+	if err := p.SetNextEntry("1", "1", Entries{Current: 10, Next: 12}); err != nil || j.nextID != "" {
+		t.Fatal("accepted stale pair")
+	}
+	if err := p.SetNextEntry("1", "1", Entries{Current: 11, Next: 12}); err != nil || j.nextID != "1" {
+		t.Fatal("lost duplicate")
+	}
 }
