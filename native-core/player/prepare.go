@@ -1,6 +1,7 @@
 package player
 
 import (
+	"fmt"
 	"github.com/InkCitrus/apple-music-native-core/audio"
 	"github.com/InkCitrus/apple-music-native-core/automix"
 	"github.com/InkCitrus/apple-music-native-core/codec"
@@ -38,6 +39,9 @@ func (m *mixer) setPhase(b *deck, phase string) {
 	m.p.mu.Lock()
 	if m.j.next == b {
 		m.j.phase = phase
+		if phase == "late" && m.p.job == m.j {
+			m.p.state.NextStatus = "late"
+		}
 	}
 	m.p.mu.Unlock()
 }
@@ -192,7 +196,11 @@ func (m *mixer) transition(a *deck, tail []byte, resolver Resolver, speed float6
 	at := j.mixStart + int64(plan.Frames)
 	consumed := plan.StartB + plan.FramesB
 	if len(r.mix) > 0 {
-		j.stage = DSPStage{Kind: "transition", Name: plan.Label(rate)}
+		detail := fmt.Sprintf("%.2f s", float64(plan.Frames)/float64(rate))
+		if plan.Reason == "phrase" {
+			detail += "|phrase"
+		}
+		j.stage = DSPStage{Kind: "transition", Name: plan.Label(rate), Detail: detail}
 	}
 	j.mixing = false
 	j.next, j.nextID, j.phase = nil, "", ""

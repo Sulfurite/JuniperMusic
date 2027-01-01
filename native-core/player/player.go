@@ -385,7 +385,7 @@ func (p *Player) State() State {
 		var extra []DSPStage
 		if j := p.job; j != nil && !s.Live {
 			if j.stage.Kind != "" {
-				if j.stage.Kind != "transition" || outputFrame(j) >= j.mixStart {
+				if j.stage.Kind != "transition" || j.sink != nil && outputFrame(j) >= j.mixStart {
 					extra = append(extra, j.stage)
 				} else {
 					s.NextStatus = "prepared"

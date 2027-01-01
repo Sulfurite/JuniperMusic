@@ -1351,3 +1351,12 @@ AutoMix · Форматы не совпадают в эксклюзивном р
 Переместить в «{}»	Move to “{}”
 Убрать из папки	Move out of folder
 Действия с папкой	Folder actions
+AutoMix · Заполняется буфер следующего трека.	AutoMix · Buffering the next track.
+AutoMix · Анализ ритма и фраз.	AutoMix · Analyzing beats and phrases.
+AutoMix · Подготовка звука перехода.	AutoMix · Rendering the transition.
+AutoMix · Переход готов.	AutoMix · Transition ready.
+AutoMix · Следующий трек не успел подготовиться.	AutoMix · The next track was not ready in time.
+Сохраняем вокальную фразу	Preserving a vocal phrase
+Альбом по порядку	Album in sequence
+Сохраняем исходный стык	Preserving the original transition
+Переход не успел подготовиться	Transition missed its deadline

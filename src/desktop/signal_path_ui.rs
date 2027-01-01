@@ -21,11 +21,16 @@ pub(super) fn QualityBadge(#[props(default)] radio: bool) -> Element {
     let open = signal.is_some() && (ui.menu)() == Some(scope.id);
     let standby = if !radio && player.settings.crossfade_mode == crate::model::CrossfadeMode::Auto {
         match player.state.next_status.as_str() {
+            "opened" | "buffering" => Some((t("AutoMix · Заполняется буфер следующего трека."), false)),
+            "analyzing" => Some((t("AutoMix · Анализ ритма и фраз."), false)),
+            "planned" => Some((t("AutoMix · Подготовка звука перехода."), false)),
+            "prepared" => Some((t("AutoMix · Переход готов."), false)),
+            "late" => Some((t("AutoMix · Следующий трек не успел подготовиться."), true)),
             "preparing" => Some((t("AutoMix готовит следующий трек."), false)),
             "ready" => Some((t("AutoMix · Начало следующего трека загружено."), false)),
             "trackUnavailable" if player.relinking_next() => Some((t("AutoMix ищет доступное издание следующего трека."), false)),
             "trackUnavailable" => Some((t("AutoMix · Следующий трек недоступен в каталоге."), true)),
-            "failed" => Some((t("AutoMix · Не удалось подготовить следующий трек."), true)),
+            "failed" | "decode" | "rateLimited" | "network" | "serverUnavailable" => Some((t("AutoMix · Не удалось подготовить следующий трек."), true)),
             "incompatible" => Some((t("AutoMix · Форматы не совпадают в эксклюзивном режиме."), true)),
             _ => None,
         }

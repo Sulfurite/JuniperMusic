@@ -399,6 +399,16 @@ pub fn format_stream_spec(bits: u8, rate: u32, channels: u8) -> String {
 
 fn localize_dsp_stage(stage: &DspStage) -> (String, String) {
     match stage.kind.as_str() {
+        "gapless" | "transition" => {
+            let detail = stage.detail.split('|').map(|key| match key {
+                "phrase" => t("Сохраняем вокальную фразу"),
+                "album" => t("Альбом по порядку"),
+                "natural" | "protected" => t("Сохраняем исходный стык"),
+                "late" => t("Переход не успел подготовиться"),
+                _ => key,
+            }).collect::<Vec<_>>().join(" · ");
+            (stage.name.clone(), detail)
+        }
         "normalization" => (t("Нормализация громкости").to_owned(), stage.detail.clone()),
         "equalizer" => (t("Эквалайзер").to_owned(), stage.detail.clone()),
         "limiter" => (t("Лимитер пиков").to_owned(), stage.detail.clone()),
