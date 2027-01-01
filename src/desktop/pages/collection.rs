@@ -131,7 +131,8 @@ pub(super) fn CollectionHeader(item: Collection, tracks: Vec<Track>) -> Element 
                                 label: t("Скачать для оффлайна"),
                                 action: {
                                     let dl_tracks = tracks.clone();
-                                    move |_| ui.update(|p| p.download_tracks(dl_tracks.clone()))
+                                    let source=item.clone();
+                                    move |_| ui.update(|p| p.download_group(&source,dl_tracks.clone()))
                                 },
                             }
                         }

@@ -19,6 +19,25 @@ pub struct OfflineTrackRecord {
 #[serde(default)]
 pub struct OfflineIndex {
     pub entries: Vec<OfflineTrackRecord>,
+    pub groups: Vec<Group>,
+    pub singles: std::collections::BTreeSet<String>,
+    pub failures: std::collections::BTreeSet<String>,
+    version: u8,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct Group {
+    pub key: String,
+    pub name: String,
+    pub quality: Quality,
+    pub tracks: Vec<Track>,
+}
+
+pub struct Summary {
+    pub complete: usize,
+    pub bytes: u64,
+    pub reclaim: u64,
+    pub failed: usize,
 }
 
 /// One writer per player. Disk operations run on the blocking pool, which
@@ -35,7 +54,9 @@ impl IndexWriter {
         let revision = self.next;
         let written = self.written.clone();
         move || {
-            let mut last = written.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+            let mut last = written
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
             if revision > *last {
                 *last = revision;
                 if snapshot.save(&path).is_err() {
@@ -55,19 +76,96 @@ impl OfflineIndex {
         let Ok(raw) = std::fs::read(path) else {
             return Self::default();
         };
-        serde_json::from_slice(&raw).unwrap_or_default()
+        let mut index: Self = serde_json::from_slice(&raw).unwrap_or_default();
+        if index.version == 0 && index.groups.is_empty() {
+            index
+                .singles
+                .extend(index.entries.iter().map(|e| e.track.id.clone()));
+        }
+        index.version = 1;
+        index
     }
 
     pub fn save(&self, path: &Path) -> std::io::Result<()> {
         if let Some(parent) = path.parent() {
             std::fs::create_dir_all(parent)?;
         }
-        let mut tmp = tempfile::NamedTempFile::new_in(path.parent().unwrap_or_else(|| Path::new(".")))?;
-        serde_json::to_writer_pretty(tmp.as_file_mut(), self)
-            .map_err(std::io::Error::other)?;
+        let mut tmp =
+            tempfile::NamedTempFile::new_in(path.parent().unwrap_or_else(|| Path::new(".")))?;
+        serde_json::to_writer_pretty(tmp.as_file_mut(), self).map_err(std::io::Error::other)?;
         tmp.as_file().sync_all()?;
         tmp.persist(path).map_err(|e| e.error)?;
         Ok(())
+    }
+
+    pub fn group(&mut self, group: Group) {
+        self.version = 1;
+        self.groups.retain(|g| g.key != group.key);
+        self.groups.insert(0, group);
+    }
+
+    pub fn summaries(&self) -> Vec<Summary> {
+        use std::collections::{HashMap, HashSet};
+        let saved: HashMap<_, _> = self
+            .entries
+            .iter()
+            .map(|e| (e.track.id.as_str(), e.bytes))
+            .collect();
+        let mut owners: HashMap<&str, usize> = HashMap::new();
+        for g in &self.groups {
+            let ids: HashSet<_> = g.tracks.iter().map(|t| t.id.as_str()).collect();
+            for id in ids {
+                *owners.entry(id).or_default() += 1;
+            }
+        }
+        self.groups
+            .iter()
+            .map(|g| {
+                let mut seen = HashSet::new();
+                let mut status = Summary {
+                    complete: 0,
+                    bytes: 0,
+                    reclaim: 0,
+                    failed: 0,
+                };
+                for t in &g.tracks {
+                    if let Some(size) = saved.get(t.id.as_str()) {
+                        status.complete += 1;
+                        if seen.insert(&t.id) {
+                            status.bytes = status.bytes.saturating_add(*size);
+                            if !self.singles.contains(&t.id) && owners[t.id.as_str()] == 1 {
+                                status.reclaim = status.reclaim.saturating_add(*size);
+                            }
+                        }
+                    } else if self.failures.contains(&t.id) {
+                        status.failed += 1;
+                    }
+                }
+                status
+            })
+            .collect()
+    }
+
+    pub fn remove_group(&mut self, key: &str) -> Vec<String> {
+        let Some(i) = self.groups.iter().position(|g| g.key == key) else {
+            return vec![];
+        };
+        let removed = self.groups.remove(i);
+        let mut unused = removed
+            .tracks
+            .into_iter()
+            .map(|t| t.id)
+            .collect::<std::collections::BTreeSet<_>>();
+        for id in self.singles.iter().chain(
+            self.groups
+                .iter()
+                .flat_map(|g| g.tracks.iter().map(|t| &t.id)),
+        ) {
+            unused.remove(id);
+        }
+        self.entries.retain(|e| !unused.contains(&e.track.id));
+        self.failures.retain(|id| !unused.contains(id));
+        unused.into_iter().collect()
     }
 
     pub fn contains(&self, track_id: &str) -> bool {
@@ -76,6 +174,14 @@ impl OfflineIndex {
 
     pub fn upsert(&mut self, record: OfflineTrackRecord) {
         self.entries.retain(|e| e.track.id != record.track.id);
+        self.failures.remove(&record.track.id);
+        if !self
+            .groups
+            .iter()
+            .any(|g| g.tracks.iter().any(|t| t.id == record.track.id))
+        {
+            self.singles.insert(record.track.id.clone());
+        }
         self.entries.insert(0, record);
     }
 
@@ -86,11 +192,13 @@ impl OfflineIndex {
     }
 
     pub fn clear(&mut self) {
-        self.entries.clear();
+        *self = Self::default();
     }
 
     pub fn total_bytes(&self) -> u64 {
-        self.entries.iter().fold(0_u64, |sum, e| sum.saturating_add(e.bytes))
+        self.entries
+            .iter()
+            .fold(0_u64, |sum, e| sum.saturating_add(e.bytes))
     }
 
     pub fn tracks(&self) -> Vec<Track> {
@@ -100,8 +208,10 @@ impl OfflineIndex {
     /// Reconciles the metadata index with the track IDs actually present in native-core's cache.
     pub fn retain_present(&mut self, present_ids: &[String]) -> bool {
         let before = self.entries.len();
-        let present: std::collections::HashSet<_> = present_ids.iter().map(String::as_str).collect();
-        self.entries.retain(|entry| present.contains(entry.track.id.as_str()));
+        let present: std::collections::HashSet<_> =
+            present_ids.iter().map(String::as_str).collect();
+        self.entries
+            .retain(|entry| present.contains(entry.track.id.as_str()));
         self.entries.len() != before
     }
 
@@ -111,7 +221,11 @@ impl OfflineIndex {
             return Vec::new();
         }
         let max_bytes = u128::from(limit_mb) * 1024 * 1024;
-        let mut total: u128 = self.entries.iter().map(|entry| u128::from(entry.bytes)).sum();
+        let mut total: u128 = self
+            .entries
+            .iter()
+            .map(|entry| u128::from(entry.bytes))
+            .sum();
         let mut evicted = Vec::new();
         while total > max_bytes {
             let Some(oldest) = self.entries.pop() else {
@@ -172,13 +286,61 @@ mod tests {
     }
 
     #[test]
+    fn shared_audio_survives_group_removal_inventory_and_restart() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("offline.json");
+        std::fs::write(
+            &path,
+            serde_json::to_vec(&serde_json::json!({"entries":[sample("4",42,0)]})).unwrap(),
+        )
+        .unwrap();
+        let mut index = OfflineIndex::load(&path);
+        let group = |key: &str, ids: &[&str]| Group {
+            key: key.into(),
+            name: key.into(),
+            quality: Quality::Lossless,
+            tracks: ids.iter().map(|id| sample(id, 42, 1).track).collect(),
+        };
+        index.group(group("album", &["1", "2", "2", "4"]));
+        index.group(group("playlist", &["2", "3"]));
+        for id in ["1", "2", "3"] {
+            index.upsert(sample(id, 42, 1));
+        }
+        let status = &index.summaries()[1];
+        assert_eq!(
+            (status.complete, status.bytes, status.reclaim),
+            (4, 126, 42)
+        );
+        assert_eq!(index.remove_group("album"), ["1"]);
+        index.save(&path).unwrap();
+        let mut index = OfflineIndex::load(&path);
+        assert!(index.contains("4") && index.singles.contains("4"));
+        assert_eq!(index.summaries()[0].complete, 2);
+        index.retain_present(&["3".into(), "4".into()]);
+        assert_eq!(index.summaries()[0].complete, 1);
+        assert_eq!(index.groups[0].tracks.len(), 2);
+    }
+
+    #[test]
     fn a_late_index_write_cannot_undo_a_clear_or_a_redownload() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("offline-index.json");
         let mut writer = IndexWriter::default();
-        let old = writer.job(OfflineIndex { entries: vec![sample("1", 42, 1)] }, path.clone());
+        let old = writer.job(
+            OfflineIndex {
+                entries: vec![sample("1", 42, 1)],
+                ..Default::default()
+            },
+            path.clone(),
+        );
         let clear = writer.job(OfflineIndex::default(), path.clone());
-        let latest = writer.job(OfflineIndex { entries: vec![sample("1", 64, 2)] }, path.clone());
+        let latest = writer.job(
+            OfflineIndex {
+                entries: vec![sample("1", 64, 2)],
+                ..Default::default()
+            },
+            path.clone(),
+        );
         latest();
         clear();
         old();
@@ -187,8 +349,16 @@ mod tests {
 
     #[test]
     fn reconciling_offline_ids_keeps_local_order_and_ignores_duplicate_ids() {
-        let mut index = OfflineIndex { entries: vec![sample("3", 3, 3), sample("1", 1, 1), sample("2", 2, 2)] };
-        let present = ["2".to_owned(), "3".to_owned(), "3".to_owned(), "5".to_owned()];
+        let mut index = OfflineIndex {
+            entries: vec![sample("3", 3, 3), sample("1", 1, 1), sample("2", 2, 2)],
+            ..Default::default()
+        };
+        let present = [
+            "2".to_owned(),
+            "3".to_owned(),
+            "3".to_owned(),
+            "5".to_owned(),
+        ];
         assert!(index.retain_present(&present));
         assert_eq!(index.entries, [sample("3", 3, 3), sample("2", 2, 2)]);
         assert!(!index.retain_present(&present));

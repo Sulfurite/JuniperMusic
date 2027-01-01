@@ -384,6 +384,7 @@ pub(super) struct Player {
     offline_queue: VecDeque<Track>,
     offline_request: u64,
     offline_writer: crate::offline::IndexWriter,
+    offline_path: Option<PathBuf>,
     offline_failed: bool,
     pub(super) song_info_overrides: crate::catalog::SongInfoOverrides,
     edit_base: crate::catalog::SongInfoEdit,
@@ -533,11 +534,8 @@ impl Player {
             equalizer_supported: None,
             audio_devices: vec![crate::signal_path::AudioDevice::system_default()],
             offline_cache_supported: None,
-            offline: if has_engine {
-                crate::offline::OfflineIndex::load(&crate::offline::OfflineIndex::default_path())
-            } else {
-                crate::offline::OfflineIndex::default()
-            },
+            offline: Default::default(),
+            offline_path: None,
             offline_pending: HashSet::new(),
             offline_queue: VecDeque::new(),
             offline_request: 0,
@@ -720,6 +718,11 @@ impl Player {
                     Connection::Ready { store, .. } => store.clone(),
                     _ => None,
                 };
+                if matches!(connection, Connection::SignedOut{..}) {
+                    self.reset_downloads();
+                    self.offline=Default::default();
+                    self.offline_path=None;
+                }
                 self.connection = connection;
                 if self.recovery.restart_login && !matches!(self.connection, Connection::Connecting(_))
                     && self.recovery.retry_at.is_none()
@@ -859,13 +862,23 @@ impl Player {
                     devices
                 };
             }
-            Event::OfflineCapability(supported) => {
-                self.offline_cache_supported = Some(supported);
-                if supported {
-                    self.send(Command::OfflineStats);
+            Event::OfflineAccount(scope) => {
+                let path=crate::model::app_data().join("offline").join(format!("{scope}.json"));
+                if self.offline_path.as_ref()!=Some(&path) {
+                    self.reset_downloads();
+                    self.offline_path=Some(path.clone());
+                    let source=if path.exists(){path}else{crate::offline::OfflineIndex::default_path()};
+                    self.offline=crate::offline::OfflineIndex::load(&source);
+                    self.save_offline_index();
+                }
+                if self.offline_cache_supported==Some(true) {
+                    self.send(Command::OfflineStats(self.offline_request));
                 }
             }
-            Event::OfflineStats { ids } => {
+            Event::OfflineCapability(supported) => {
+                self.offline_cache_supported = Some(supported);
+            }
+            Event::OfflineStats { ids, revision } if revision==self.offline_request => {
                 if self.engine.is_some() && self.offline.retain_present(&ids) {
                     self.save_offline_index();
                 }
@@ -890,6 +903,10 @@ impl Player {
                     }
                     Ok(entry.bytes)
                 });
+                if result.is_err() {
+                    self.offline.failures.insert(track.id.clone());
+                    self.save_offline_index();
+                }
                 match result {
                     Ok(bytes) => {
                         let now = time::OffsetDateTime::now_utc().unix_timestamp();
@@ -1962,7 +1979,9 @@ impl Player {
         }
         match action {
             CollectionAction::Playlist => self.choose_playlist(tracks),
-            CollectionAction::Download => self.download_tracks(tracks),
+            CollectionAction::Download => if let Some(item)=&page.collection{
+                self.download_group(item,tracks);
+            } else {self.download_tracks(tracks);},
             CollectionAction::Play => self.play_collection(tracks, false),
             CollectionAction::Shuffle => self.play_collection(tracks, true),
             CollectionAction::Next | CollectionAction::Append => {
@@ -2735,8 +2754,8 @@ impl Player {
         if self.engine.is_none() {
             return;
         }
+        let Some(path)=self.offline_path.clone() else {return};
         let snapshot = self.offline.clone();
-        let path = crate::offline::OfflineIndex::default_path();
         tokio::task::spawn_blocking(self.offline_writer.job(snapshot, path));
     }
 
@@ -2757,17 +2776,82 @@ impl Player {
             self.notice(t("Для оффлайн-кэша обновите Native Core из полного архива Juniper Music."));
             return;
         }
+        self.offline.singles.insert(track.id.clone());
         self.offline_queue.push_back(track);
         self.pump_offline_queue();
     }
 
-    pub(super) fn download_tracks(&mut self, mut tracks: Vec<Track>) {
-        for track in &mut tracks {
-            if self.playback_id(track)!=track.id {
-                let id=self.playback_id(track).to_owned();
-                track.set_media(&id);
+    fn reset_downloads(&mut self) {
+        self.offline_request=self.offline_request.wrapping_add(1);
+        self.offline_pending.clear();
+        self.offline_queue.clear();
+        self.offline_failed=false;
+    }
+
+    pub(super) fn cancel_downloads(&mut self){
+        self.reset_downloads();
+        self.send(Command::CancelDownload);
+    }
+
+    pub(super) fn remove_download_group(&mut self,key:&str){
+        let remove=self.offline.remove_group(key);
+        let ids=remove.iter().collect::<HashSet<_>>();
+        self.offline_queue.retain(|t|!ids.contains(&t.id));
+        if self.offline_pending.iter().any(|id|ids.contains(id)){
+            self.offline_pending.clear();
+            self.offline_request=self.offline_request.wrapping_add(1);
+            self.send(Command::CancelDownload);
+        }
+        // Only local RPC. Nothing on this path targets a cloud playlist.
+        for id in remove {self.send(Command::DeleteOfflineTrack(id));}
+        self.save_offline_index();
+        self.pump_offline_queue();
+    }
+
+    fn resolve_downloads(&self,tracks:&mut [Track]){
+        let cached:HashSet<_>=self.offline.entries.iter().map(|e|e.track.id.as_str()).collect();
+        for t in tracks {
+            if t.store!=self.active_storefront() || cached.contains(t.id.as_str()){continue;}
+            let media=if cached.contains(t.library_id()){t.library_id()}else{self.settings.queue.playback_id(t)};
+            if media!=t.id {
+                let id=media.to_owned();
+                t.set_media(&id);
             }
         }
+    }
+
+    pub(super) fn download_group(&mut self, item:&Collection,mut tracks:Vec<Track>){
+        tracks.retain(Track::playable);
+        if tracks.is_empty() || self.offline_cache_supported==Some(false){self.download_tracks(tracks);return;}
+        self.resolve_downloads(&mut tracks);
+        self.offline.group(crate::offline::Group {
+            key:format!("{}:{}:{}",item.store,item.kind,item.id),
+            name:item.name.clone(),
+            tracks:tracks.clone(),
+            quality:self.settings.quality,
+        });
+        self.save_offline_index();
+        self.queue_downloads(tracks);
+    }
+
+    pub(super) fn retry_group(&mut self,key:&str){
+        if let Some(i)=self.offline.groups.iter().position(|g|g.key==key){
+            let mut tracks=self.offline.groups[i].tracks.clone();
+            self.resolve_downloads(&mut tracks);
+            self.offline.groups[i].tracks=tracks.clone();
+            self.offline.groups[i].quality=self.settings.quality;
+            self.save_offline_index();
+            self.queue_downloads(tracks);
+        }
+    }
+
+    pub(super) fn download_tracks(&mut self,mut tracks:Vec<Track>){
+        self.resolve_downloads(&mut tracks);
+        self.offline.singles.extend(tracks.iter().filter(|t|t.playable()).map(|t|t.id.clone()));
+        self.queue_downloads(tracks);
+    }
+
+    fn queue_downloads(&mut self, tracks: Vec<Track>) {
         if self.offline_cache_supported == Some(false) {
             self.notice(t("Для оффлайн-кэша обновите Native Core из полного архива Juniper Music."));
             return;
@@ -2818,6 +2902,12 @@ impl Player {
 
     pub(super) fn delete_offline_track(&mut self, track_id: &str) {
         let id = track_id.to_owned();
+        self.offline.singles.remove(&id);
+        if self.offline.groups.iter().any(|g|g.tracks.iter().any(|t|t.id==id)){
+            self.save_offline_index();
+            self.notice(t("Этот трек сохранён в группе загрузок."));
+            return;
+        }
         if self.offline.remove(&id) {
             self.save_offline_index();
             self.send(Command::DeleteOfflineTrack(id));
@@ -2826,9 +2916,7 @@ impl Player {
     }
 
     pub(super) fn clear_offline_cache(&mut self) {
-        self.offline_queue.clear();
-        self.offline_pending.clear();
-        self.offline_failed = false;
+        self.reset_downloads();
         self.offline.clear();
         self.save_offline_index();
         self.send(Command::ClearOfflineCache);

@@ -504,7 +504,17 @@ fn DownloadsView() -> Element {
     let ui = use_context::<Ui>();
     let _ = ui.structure.read();
     let player = ui.player.peek();
-    let tracks = player.offline.tracks();
+    let mut group=use_signal(||None::<String>);
+    let mut removing=use_signal(||None::<String>);
+    let selected=group();
+    let groups=&player.offline.groups;
+    let summaries=player.offline.summaries();
+    let saved=player.offline.entries.iter().map(|e|e.track.id.as_str()).collect::<std::collections::HashSet<_>>();
+    let tracks=if let Some(g)=groups.iter().find(|g|Some(&g.key)==selected.as_ref()) {
+        g.tracks.iter().filter(|t|saved.contains(t.id.as_str())).cloned().collect::<Vec<_>>()
+    }else if selected.as_deref()==Some("single"){
+        player.offline.entries.iter().filter(|e|player.offline.singles.contains(&e.track.id)).map(|e|e.track.clone()).collect()
+    }else{player.offline.tracks()};
     let count = tracks.len() as u64;
     let total = crate::offline::format_bytes(player.offline.total_bytes());
     let summary = format!("{} · {total}", tn(count, "{n} трек|{n} трека|{n} треков"));
@@ -543,7 +553,39 @@ fn DownloadsView() -> Element {
                 }
             }
         }
-        if tracks.is_empty() {
+        if !player.offline_pending.is_empty() {
+            button { class:"queue-clear", onclick:move |_|ui.update(Player::cancel_downloads), {t("Остановить загрузки")} }
+        }
+        if !groups.is_empty() {
+            div { class:"tabs", style:"flex-wrap:wrap;",
+                button { "aria-pressed":selected.is_none().to_string(), onclick:move |_|group.set(None), {t("Все треки")} }
+                button { "aria-pressed":(selected.as_deref()==Some("single")).to_string(), onclick:move |_|group.set(Some("single".into())), {t("Отдельные треки")} }
+            }
+            for (g,summary) in groups.iter().zip(&summaries) {
+                div { key:"{g.key}", class:"stats-card", style:"display:flex;flex-flow:row wrap;gap:8px;align-items:center;margin-top:8px;",
+                    button { class:"queue-clear", "aria-pressed":(selected.as_ref()==Some(&g.key)).to_string(),
+                        onclick:{let key=g.key.clone();move |_|group.set(Some(key.clone()))}, "{g.name}" }
+                    span { class:"subtle",
+                        {tf("Скачано {} из {}",&[&summary.complete,&g.tracks.len()])}
+                        " · {crate::offline::format_bytes(summary.bytes)} · {g.quality.label()}"
+                    }
+                    if summary.failed>0 { span { {tf("Ошибок загрузки — {}",&[&summary.failed])} } }
+                    if summary.complete<g.tracks.len() {
+                        button { class:"queue-clear", onclick:{let key=g.key.clone();move |_|ui.update(|p|p.retry_group(&key))}, {t("Дозагрузить недостающее")} }
+                    }
+                    if removing().as_ref()==Some(&g.key) {
+                        span { {tf("Освободится {}",&[&crate::offline::format_bytes(summary.reclaim)])} }
+                        button { class:"button", onclick:{let key=g.key.clone();move |_|{
+                            ui.update(|p|p.remove_download_group(&key));group.set(None);removing.set(None);
+                        }}, {t("Удалить с устройства")} }
+                        button { class:"queue-clear", onclick:move |_|removing.set(None), {t("Отмена")} }
+                    } else {
+                        button { class:"queue-clear", onclick:{let key=g.key.clone();move |_|removing.set(Some(key.clone()))}, {t("Убрать группу")} }
+                    }
+                }
+            }
+        }
+        if tracks.is_empty() && groups.is_empty() {
             div { class: "empty", role: "status",
                 p { {t("Нет загруженных треков")} }
                 p { class: "subtle", {t("Нажмите «Скачать для оффлайна» в меню любого трека, альбома или плейлиста.")} }

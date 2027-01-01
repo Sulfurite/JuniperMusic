@@ -90,9 +90,11 @@ pub enum Event {
         equalizer: bool,
     },
     AudioDevices(Vec<crate::signal_path::AudioDevice>),
+    OfflineAccount(String),
     OfflineCapability(bool),
     OfflineDownloadFinished(u64, Track, Quality, Result<DownloadedTrack, CoreError>),
     OfflineStats {
+        revision:u64,
         ids: Vec<String>,
     },
     SongInfoSaved(u64,Result<(catalog::SongInfoEdit, bool), ApiError>),
@@ -164,8 +166,9 @@ pub enum Command {
     OutputConfig(crate::signal_path::OutputConfig),
     DownloadTrack(u64, Track, Quality, u64),
     DeleteOfflineTrack(String),
+    CancelDownload,
     ClearOfflineCache,
-    OfflineStats,
+    OfflineStats(u64),
     /// Moves the volume to `to` over `over`, once the requested song plays; `Volume` cancels it.
     Fade { to: f32, over: Duration },
     /// Adds (`true`) or removes an item from the Apple Music favorites.
@@ -518,8 +521,9 @@ impl Actor {
             | Command::OutputConfig(_)
             | Command::DownloadTrack(..)
             | Command::DeleteOfflineTrack(_)
+            | Command::CancelDownload
             | Command::ClearOfflineCache
-            | Command::OfflineStats
+            | Command::OfflineStats(_)
             | Command::Fade { .. } => self.playback_command(command, resolved).await,
             Command::Lyrics(..)
             | Command::MixLyrics(..)
@@ -917,12 +921,17 @@ impl Actor {
                         .await;
                 }
             }
+            Command::CancelDownload => {
+                if self.hello.as_ref().is_some_and(|h|h.offline_cache) {
+                    let _=self.control::<Value>("cancelDownload",None).await;
+                }
+            }
             Command::ClearOfflineCache => {
                 if self.hello.as_ref().is_some_and(|h| h.offline_cache) {
                     let _ = self.control::<Value>("clearOfflineCache", None).await;
                 }
             }
-            Command::OfflineStats => {
+            Command::OfflineStats(revision) => {
                 if !self.hello.as_ref().is_some_and(|h| h.offline_cache) {
                     return;
                 }
@@ -939,7 +948,7 @@ impl Actor {
                 }
                 if let Ok(stats) = self.control::<StatsResp>("offlineStats", None).await {
                     let ids = stats.entries.into_iter().map(|e| e.track_id).collect();
-                    self.events.send(Event::OfflineStats { ids });
+                    self.events.send(Event::OfflineStats { ids,revision });
                 }
             }
             _ => unreachable!("only playback commands come here"),
@@ -1593,7 +1602,7 @@ impl Actor {
 
     async fn open_catalog(&mut self) {
         let Some(core) = &self.core else { return };
-        let tokens = match core.rpc.call("session", None).await {
+        let tokens = match core.rpc.call::<crate::core::Tokens>("session", None).await {
             Ok(tokens) => Ok(tokens),
             Err(CoreError::SignIn) => {
                 self.report(Connection::SignedOut {
@@ -1614,7 +1623,11 @@ impl Actor {
                 Box::pin(async move { rpc.call::<crate::core::Tokens>("session", None).await.ok() })
             }
         }));
-        if tokens.is_ok() {
+        if let Ok(session)=&tokens {
+            use sha2::{Digest,Sha256};
+            // Same local scope used by catalog/page-cache. Never persist the token.
+            let scope=format!("{:x}",Sha256::digest(session.media_user_token.as_bytes()));
+            self.events.send(Event::OfflineAccount(scope));
             self.warm(None);
         }
         // A slow storefront lookup must not block transport controls, polling or shutdown.

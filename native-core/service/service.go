@@ -391,6 +391,11 @@ func (s *Server) Call(ctx context.Context, r Request) (any, error) {
 		return s.player.DownloadTrack(ctx, p.TrackID, q, p.MaxBytes)
 	case "deleteOfflineTrack":
 		return true, s.player.DeleteOfflineTrack(p.TrackID)
+	case "cancelDownload":
+		s.authMu.Lock()
+		defer s.authMu.Unlock()
+		s.cancelDownloadLocked()
+		return true, nil
 	case "clearOfflineCache":
 		s.authMu.Lock()
 		defer s.authMu.Unlock()
