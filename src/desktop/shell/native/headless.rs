@@ -763,6 +763,11 @@ impl Headless {
         ids.iter().filter_map(|id| self.doc.get_node(*id)).map(|node| node.text_content()).collect()
     }
 
+    pub(in crate::desktop) fn accessible_buttons(&mut self) -> usize {
+        self.doc.build_accessibility_tree().nodes.iter()
+            .filter(|(_,node)|node.role()==accesskit::Role::Button).count()
+    }
+
     /// Panics unless every parent lists each of its children once and every child
     /// names its parent: the invariant a broken move or insert leaves behind.
     pub(in crate::desktop) fn assert_tree_consistent(&self) {

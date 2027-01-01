@@ -679,6 +679,38 @@ mod whole_app {
     }
 
     #[test]
+    #[ignore = "two languages, narrow window, keyboard and accessibility with reduced motion"]
+    fn upgrade_accessibility_matrix(){
+        let runtime=runtime();
+        let _entered=runtime.enter();
+        for lang in [crate::i18n::LanguageChoice::Russian,crate::i18n::LanguageChoice::English]{
+            let mut p=app_player();
+            p.settings.language=lang;
+            p.settings.animations=false;
+            p.settings.motion_artwork=false;
+            p.settings.queue.current=Some(track(1,"A"));
+            p.settings.queue.enqueue([track(2,"B"),track(2,"B"),track(3,"C")],true);
+            crate::i18n::apply(lang);
+            let (mut doc,ui)=open_with(p,650,540);
+            for percent in [75,100,125,150]{
+                doc.update(||ui.settings(|s|s.ui_scale=percent as f32/100.));
+                doc.resize(650,540);
+                for view in [View::Queue,View::Downloads,View::Stats,View::Settings]{
+                    go(&mut doc,ui,Route::View(view));
+                    doc.advance(0.5);
+                    doc.assert_tree_consistent();
+                    assert!(doc.rect("main.content").is_some());
+                    assert!(doc.accessible_buttons()>0);
+                    doc.key(Key::Tab,Modifiers::empty());
+                    assert!(doc.focus_node().is_some());
+                    doc.key(Key::Tab,Modifiers::SHIFT);
+                    std::hint::black_box(doc.paint());
+                }
+            }
+        }
+    }
+
+    #[test]
     #[ignore = "writes full-size desktop layout samples in the selected language"]
     fn scaled_desktop_snapshots() {
         let runtime = runtime();
