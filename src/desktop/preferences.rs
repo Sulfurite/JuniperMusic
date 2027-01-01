@@ -1,3 +1,5 @@
+mod reset;
+
 pub(super) use super::controls::{Dropdown, DropdownOption};
 use super::{
     Modal, Ui,
@@ -279,6 +281,7 @@ pub(super) fn Preferences(connections: bool) -> Element {
                         Category::Discord => rsx! { DiscordSettings {} },
                         Category::Account => rsx! { Connections {} },
                     }
+                    if selected!=Category::Account { reset::SectionReset { category:selected } }
                 } else {
                     p { class: "settings-empty", {t("Ничего не найдено. Попробуйте другое слово.")} }
                 }
