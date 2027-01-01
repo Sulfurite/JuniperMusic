@@ -318,6 +318,17 @@ impl PositionWriter {
     }
 }
 
+#[derive(Default)]
+pub(super) struct Scan {
+    pub id:u64,
+    pub total:usize,
+    pub done:usize,
+    pub active:bool,
+    pub pairs:Vec<(Track,Vec<Track>,bool)>,
+    pub error:Option<&'static str>,
+    failed:HashSet<String>,
+}
+
 pub(super) struct Player {
     pub(super) engine: Option<Engine>,
     pub(super) connection: Connection,
@@ -375,6 +386,8 @@ pub(super) struct Player {
     offline_writer: crate::offline::IndexWriter,
     offline_failed: bool,
     pub(super) song_info_overrides: crate::catalog::SongInfoOverrides,
+    edit_base: crate::catalog::SongInfoEdit,
+    edit_revision:u64,
     pub(super) song_info_draft: Option<super::song_info::SongInfoDraft>,
     pub(super) cloud_uploading: bool,
     pub(super) authorized_devices: Option<Result<Vec<crate::catalog::AuthorizedDevice>, ApiError>>,
@@ -391,6 +404,7 @@ pub(super) struct Player {
     scheduled_entry: u64,
     preserve: &'static str,
     timing_attempt: u64,
+    pub(super) scan: Scan,
     relinking: Option<String>,
     relink_attempted: Option<String>,
     /// When playback stops by itself; set from the player's menu, for this run only.
@@ -536,6 +550,8 @@ impl Player {
             } else {
                 crate::catalog::SongInfoOverrides::default()
             },
+            edit_base: Default::default(),
+            edit_revision: 0,
             song_info_draft: None,
             cloud_uploading: false,
             authorized_devices: None,
@@ -551,6 +567,7 @@ impl Player {
             scheduled_entry: 0,
             preserve: "",
             timing_attempt: 0,
+            scan: Default::default(),
             relinking: None,
             relink_attempted: None,
             sleep: None,
@@ -915,14 +932,12 @@ impl Player {
                 }
                 self.pump_offline_queue();
             }
-            Event::SongInfoSaved(result) => {
+            Event::SongInfoSaved(id,result) if self.edit_revision==id => {
                 match result {
                     Ok((edit, remote_synced)) => {
                         self.song_info_draft = None;
                         self.apply_song_info_edit(&edit);
-                        self.song_info_overrides
-                            .tracks
-                            .insert(edit.track_id.clone(), edit);
+                        self.song_info_overrides.commit(edit,self.edit_base.clone());
                         self.notice(if remote_synced {
                             t("Сведения о песне сохранены в Apple Music.")
                         } else {
@@ -1205,6 +1220,21 @@ impl Player {
                     self.finish_song(false);
                 }
             }
+            Event::Checked(id,track,result) if self.scan.id==id && self.scan.active && track.store==self.active_storefront() => {
+                self.scan.done+=1;
+                self.scan.active=self.scan.done<self.scan.total;
+                match result{
+                    Ok(crate::catalog::Availability::Available)=>{self.scan.failed.remove(&track.id);}
+                    Ok(crate::catalog::Availability::Reissues(options))=>{
+                        self.scan.failed.insert(track.id.clone());
+                        self.scan.pairs.push((*track,options,false));
+                    }
+                    Err(e)=>{
+                        self.scan.active=false;
+                        self.scan.error=Some(e.message());
+                    }
+                }
+            }
             Event::Relinked(generation, store, old, result) if generation == self.generation
                 && self.relinking.as_deref() == Some(&old) && self.active_storefront() == store =>
             {
@@ -1220,6 +1250,7 @@ impl Player {
                 if let Ok(Some(ref id)) = result
                     && self.settings.queue.relink(&store, &old, id)
                 {
+                    self.forget_media(&store,&old);
                     if current {
                         if let Some(track) = self.settings.queue.current.clone() {
                             self.launch_at(track, self.state.position);
@@ -1845,6 +1876,8 @@ impl Player {
     }
 
     pub(super) fn clear_catalog(&mut self) {
+        self.edit_revision=self.edit_revision.wrapping_add(1);
+        self.scan=Scan{id:self.scan.id.wrapping_add(1),..Default::default()};
         self.relinking = None;
         self.stage_motion.clear();
         self.lyrics_cache.clear();
@@ -1989,6 +2022,7 @@ impl Player {
     }
 
     fn playback_id<'a>(&'a self, track: &'a Track) -> &'a str {
+        if self.is_downloaded(track.library_id()) {return track.library_id();}
         if track.store != self.active_storefront() || self.is_downloaded(&track.id) {
             return &track.id;
         }
@@ -1998,8 +2032,8 @@ impl Player {
     fn playback_track(&mut self, mut track: Track) -> Track {
         let id = self.playback_id(&track);
         if id != track.id {
-            track.id = id.to_owned();
-            track.url = None;
+            let id=id.to_owned();
+            track.set_media(&id);
             self.settings.queue.current = Some(track.clone());
         }
         track
@@ -2007,6 +2041,45 @@ impl Player {
 
     pub(super) fn relinking_next(&self) -> bool {
         self.relinking.as_ref() == Some(&self.state.next_track_id)
+    }
+
+    fn forget_media(&mut self, store:&str,id:&str) {
+        self.stage_motion.clear();
+        self.lyrics_cache.remove(&(id.to_owned(),store.to_owned()));
+        self.timing_attempt=0;
+        self.edits=Default::default();
+    }
+
+    pub(super) fn check_queue(&mut self) {
+        let id=self.scan.id.wrapping_add(1);
+        if self.scan.active {
+            self.scan.id=id;
+            self.scan.active=false;
+            self.send(Command::CheckQueue(id,vec![]));
+            return;
+        }
+        let mut seen=HashSet::new();
+        let q=&self.settings.queue;
+        let mut tracks=q.current.iter().chain(&q.upcoming)
+            .filter(|t|t.in_catalog() && t.store==self.active_storefront() && !self.is_downloaded(t.library_id())
+                && !self.is_downloaded(&t.id) && self.playback_id(t)==t.id && seen.insert(t.id.as_str()))
+            .map(|t|(t.clone(),self.scan.failed.contains(&t.id))).collect::<Vec<_>>();
+        tracks.sort_by_key(|(_,known)|!*known);
+        self.scan=Scan{id,total:tracks.len(),active:!tracks.is_empty(),failed:std::mem::take(&mut self.scan.failed),..Default::default()};
+        self.send(Command::CheckQueue(id,tracks));
+    }
+
+    pub(super) fn apply_reissue(&mut self,i:usize,choice:Option<usize>){
+        if !self.can_edit_queue(){return;}
+        let Some((old,options,applied))=self.scan.pairs.get_mut(i) else{return};
+        if *applied==choice.is_some(){return;}
+        let Some(new)=choice.map_or(Some(None),|k|options.get(k).map(Some)) else{return};
+        if self.settings.queue.set_reissue(old,new) {
+            *applied=choice.is_some();
+            let old=old.clone();
+            self.forget_media(&old.store,&old.id);
+            self.changed();
+        }
     }
 
     fn check_catalog_id(&mut self) {
@@ -2033,6 +2106,7 @@ impl Player {
         {
             let mut track = track.clone();
             track.id.clone_from(id);
+            self.scan.failed.insert(track.id.clone());
             self.relinking = Some(track.id.clone());
             self.relink_attempted = Some(track.id.clone());
             self.send(Command::Relink(self.generation, track));
@@ -2666,7 +2740,16 @@ impl Player {
         tokio::task::spawn_blocking(self.offline_writer.job(snapshot, path));
     }
 
+    pub(super) fn media_track(&self,mut track:Track)->Track {
+        if self.playback_id(&track)!=track.id {
+            let id=self.playback_id(&track).to_owned();
+            track.set_media(&id);
+        }
+        track
+    }
+
     pub(super) fn download_track(&mut self, track: Track) {
+        let track=self.media_track(track);
         if !track.playable() || self.is_downloaded(&track.id) || self.is_downloading(&track.id) {
             return;
         }
@@ -2678,7 +2761,13 @@ impl Player {
         self.pump_offline_queue();
     }
 
-    pub(super) fn download_tracks(&mut self, tracks: Vec<Track>) {
+    pub(super) fn download_tracks(&mut self, mut tracks: Vec<Track>) {
+        for track in &mut tracks {
+            if self.playback_id(track)!=track.id {
+                let id=self.playback_id(track).to_owned();
+                track.set_media(&id);
+            }
+        }
         if self.offline_cache_supported == Some(false) {
             self.notice(t("Для оффлайн-кэша обновите Native Core из полного архива Juniper Music."));
             return;
@@ -2765,9 +2854,10 @@ impl Player {
         let base = self
             .song_info_overrides
             .tracks
-            .get(&track.id)
+            .get(track.library_id())
             .cloned()
             .unwrap_or_else(|| crate::catalog::SongInfoEdit::from_track(track));
+        self.edit_base=base.clone();
         self.song_info_draft = Some(super::song_info::SongInfoDraft::from_edit(base));
     }
 
@@ -2780,40 +2870,40 @@ impl Player {
         draft.saving = true;
         draft.error = None;
         if self.engine.is_some() {
-            self.send(Command::EditSongInfo(Box::new(edit), art));
+            self.edit_revision=self.edit_revision.wrapping_add(1);
+            self.send(Command::EditSongInfo(self.edit_revision,Box::new((edit,self.edit_base.clone())), art));
         } else {
             // Headless / offline test path: apply immediately without engine.
             self.song_info_draft = None;
             self.apply_song_info_edit(&edit);
-            self.song_info_overrides
-                .tracks
-                .insert(edit.track_id.clone(), edit);
+            self.song_info_overrides.commit(edit,self.edit_base.clone());
             self.notice(t("Сведения о песне сохранены."));
         }
     }
 
     fn apply_song_info_edit(&mut self, edit: &crate::catalog::SongInfoEdit) {
         if let Some(current) = self.settings.queue.current.as_mut()
-            && current.id == edit.track_id
+            && current.library_id() == edit.track_id
         {
             edit.apply_to_track(current);
             self.changed();
         }
         for track in self.settings.queue.list_songs_mut() {
-            if track.id == edit.track_id {
+            if track.library_id() == edit.track_id {
                 edit.apply_to_track(track);
             }
         }
         for entry in &mut self.offline.entries {
-            if entry.track.id == edit.track_id {
+            if entry.track.library_id() == edit.track_id {
                 edit.apply_to_track(&mut entry.track);
             }
         }
+        self.pages.retain(|(_,page)|!page.groups.iter().flat_map(|g|&g.tracks).any(|t|t.library_id()==edit.track_id));
         if let Some(Ok(page)) = self.page.as_mut() {
             let page_mut = Arc::make_mut(page);
             for group in &mut page_mut.groups {
                 for track in &mut group.tracks {
-                    if track.id == edit.track_id {
+                    if track.library_id() == edit.track_id {
                         edit.apply_to_track(track);
                     }
                 }
@@ -3654,6 +3744,31 @@ mod tests {
 
     fn song(id: &str) -> Track {
         Track { id: id.to_owned(), store: "us".to_owned(), ..Track::default() }
+    }
+
+    #[test]
+    fn checking_the_queue_cancels_stops_on_429_and_does_not_restart_the_output() {
+        let mut p=signed_in();
+        p.play(song("10"));
+        p.settings.queue.enqueue([song("11"),song("11")],true);
+        let generation=p.generation;
+        p.check_queue();
+        let id=p.scan.id;
+        assert_eq!(p.scan.total,2);
+        p.check_queue();
+        let reply=|id|Event::Checked(id,Box::new(song("11")),Ok(crate::catalog::Availability::Reissues(vec![song("22"),song("23")])));
+        p.receive(reply(id));
+        assert!(p.scan.pairs.is_empty());
+        p.check_queue();
+        p.receive(reply(p.scan.id));
+        assert_eq!(p.settings.queue.upcoming[0].id,"11");
+        p.apply_reissue(0,Some(1));
+        assert_eq!(p.settings.queue.upcoming[1].id,"23");
+        p.apply_reissue(0,None);
+        assert_eq!(p.settings.queue.upcoming[1].id,"11");
+        p.receive(Event::Checked(p.scan.id,Box::new(song("10")),Err(ApiError::RateLimited)));
+        assert!(!p.scan.active && p.scan.error.is_some());
+        assert_eq!(p.generation,generation);
     }
 
     #[test]

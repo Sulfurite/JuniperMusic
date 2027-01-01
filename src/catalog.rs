@@ -23,6 +23,7 @@ mod playlists;
 mod ratings;
 mod recovery;
 mod relink;
+pub(crate) use relink::Availability;
 mod search;
 mod snapshot;
 mod stations;
@@ -227,7 +228,7 @@ pub struct FavoriteKey {
 
 impl FavoriteKey {
     pub fn song(track: &Track) -> Option<Self> {
-        track.in_catalog().then(|| Self { kind: FavoriteKind::Song, id: track.id.clone() })
+        track.in_catalog().then(|| Self { kind: FavoriteKind::Song, id: track.library_id().to_owned() })
     }
 
     pub fn collection(item: &Collection) -> Option<Self> {
@@ -618,6 +619,7 @@ impl Resource {
         Some(Track {
             entry: 0,
             source_row: None,
+            original_id: String::new(),
             room_hint: false,
             queued_by_user: false,
             id: id.into(),

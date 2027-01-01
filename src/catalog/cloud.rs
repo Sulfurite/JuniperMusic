@@ -30,7 +30,7 @@ pub struct SongInfoEdit {
 impl SongInfoEdit {
     pub fn from_track(track: &Track) -> Self {
         Self {
-            track_id: track.id.clone(),
+            track_id: track.library_id().to_owned(),
             title: track.title.clone(),
             artist: track.artist.clone(),
             album: track.album.clone(),
@@ -76,6 +76,7 @@ impl SongInfoEdit {
 #[serde(default)]
 pub struct SongInfoOverrides {
     pub tracks: HashMap<String, SongInfoEdit>,
+    prior: HashMap<String,Vec<SongInfoEdit>>,
 }
 
 impl SongInfoOverrides {
@@ -102,10 +103,35 @@ impl SongInfoOverrides {
         Ok(())
     }
 
+    pub fn commit(&mut self, edit:SongInfoEdit, base:SongInfoEdit) {
+        let old=self.prior.entry(edit.track_id.clone()).or_default();
+        if !old.contains(&base) {old.push(base);}
+        if old.len()>8 {old.remove(1);}
+        self.tracks.insert(edit.track_id.clone(),edit);
+    }
+
     pub fn apply_track(&self, track: &mut Track) {
-        if let Some(edit) = self.tracks.get(&track.id) {
-            edit.apply_to_track(track);
+        let id=track.library_id();
+        let Some(edit)=self.tracks.get(id) else {return};
+        let Some(prior)=self.prior.get(id) else {edit.apply_to_track(track);return};
+        // Merge per field. Neither a stale snapshot A/B nor an unrelated
+        // change to the album can roll back a confirmed title C.
+        let mut merged=edit.clone();
+        let current=SongInfoEdit::from_track(track);
+        macro_rules! field {
+            ($name:ident) => {
+                if !prior.iter().any(|e|e.$name==current.$name) {
+                    merged.$name=current.$name;
+                }
+            };
         }
+        field!(title);
+        field!(artist);
+        field!(album);
+        field!(year);
+        field!(genre);
+        field!(custom_art);
+        merged.apply_to_track(track);
     }
 
     pub fn apply_page(&self, page: &mut Page) {
@@ -267,6 +293,7 @@ impl Catalog {
     pub async fn edit_song_info(
         &self,
         mut edit: SongInfoEdit,
+        base: SongInfoEdit,
         artwork_bytes: Option<Vec<u8>>,
     ) -> Result<(SongInfoEdit, bool), ApiError> {
         if edit.track_id.is_empty() || edit.title.trim().is_empty() {
@@ -338,11 +365,12 @@ impl Catalog {
         tokio::task::spawn_blocking(move || {
             let path = SongInfoOverrides::default_path();
             let mut store = SongInfoOverrides::load(&path);
-            store.tracks.insert(edit_to_save.track_id.clone(), edit_to_save);
-            let _ = store.save(&path);
+            store.commit(edit_to_save,base);
+            store.save(&path)
         })
         .await
-        .map_err(|_| ApiError::Unavailable)?;
+        .map_err(|_| ApiError::Unavailable)?
+        .map_err(|_|ApiError::Unavailable)?;
 
         self.forget_library(FavoriteKind::Song, None).await;
         Ok((edit, remote_synced))
@@ -450,6 +478,20 @@ impl Catalog {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn old_snapshots_do_not_replace_c_or_an_independent_d() {
+        let mut store=SongInfoOverrides::default();
+        let song=|title:&str| Track{id:"10".into(),title:title.into(),..Default::default()};
+        let edit=|title:&str|SongInfoEdit::from_track(&song(title));
+        store.commit(edit("B"),edit("A"));
+        store.commit(edit("C"),edit("B"));
+        for (incoming,desired) in [("A","C"),("B","C"),("D","D")] {
+            let mut t=song(incoming);
+            store.apply_track(&mut t);
+            assert_eq!(t.title,desired);
+        }
+    }
 
     #[test]
     fn encodes_valid_dmap_mebs_payload_for_song_info_edits() {

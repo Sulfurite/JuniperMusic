@@ -53,6 +53,32 @@ pub(super) fn Queue(#[props(default)] panel: bool) -> Element {
         if history {
             QueueList { part: QueuePart::History }
         } else {
+            if player.has_catalog() && player.can_edit_queue() {
+                button { class:"queue-clear", onclick: move |_|ui.update(Player::check_queue),
+                    if player.scan.active { {t("Отменить проверку")} } else { {t("Проверить недоступные треки")} }
+                }
+                if player.scan.total>0 {
+                    span { class:"subtle", role:"status", " {player.scan.done} / {player.scan.total}" }
+                    if let Some(reason)=player.scan.error { p { "{reason}" } }
+                    for (i,(track,options,applied)) in player.scan.pairs.iter().enumerate() {
+                        div { key:"{track.id}", style:"display:flex;flex-wrap:wrap;gap:6px;",
+                            span { "{track.artist} · {track.title}" }
+                            if *applied {
+                                button { class:"queue-clear",onclick:move |_|ui.update(|p|p.apply_reissue(i,None)),{t("Отменить замену")} }
+                            } else if options.is_empty() {
+                                span { class:"subtle",{t("Замена не найдена")} }
+                            } else {
+                                if options.len()>1 { span { {t("Несколько версий")} } }
+                                for (k,item) in options.iter().enumerate(){
+                                    button { class:"queue-clear", onclick:move |_|ui.update(|p|p.apply_reissue(i,Some(k))),
+                                        {tf("Заменить на {}",&[&item.album])} " · {item.id}"
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
             if own {
                 div { class: "own-queue", QueueList { part: QueuePart::Own } }
             }

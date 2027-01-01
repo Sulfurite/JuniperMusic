@@ -15,6 +15,9 @@ pub struct Track {
     pub entry: u64,
     #[serde(skip)]
     pub source_row: Option<usize>,
+    /// Retired catalog identifier. Local playback may use an available reissue.
+    #[serde(default,skip_serializing_if="String::is_empty")]
+    pub original_id: String,
     pub id: String,
     pub store: String,
     pub title: String,
@@ -75,7 +78,7 @@ impl BlockedArtist {
 // across a settings round trip, before or after entering the queue.
 impl PartialEq for Track {
     fn eq(&self, other: &Self) -> bool {
-        self.id == other.id
+        self.id == other.id && self.original_id == other.original_id
             && self.store == other.store
             && self.title == other.title
             && self.artist == other.artist
@@ -101,6 +104,19 @@ impl PartialEq for Track {
 }
 
 impl Track {
+    pub fn library_id(&self) -> &str {
+        if valid_song_id(&self.original_id) { &self.original_id } else { &self.id }
+    }
+
+    pub fn set_media(&mut self, id: &str) {
+        if self.id != id {
+            if self.original_id.is_empty() { self.original_id=self.id.clone(); }
+            id.clone_into(&mut self.id);
+            self.url=None;
+            if id==self.original_id { self.original_id.clear(); }
+        }
+    }
+
     pub fn fresh_entry(&mut self) {
         use std::sync::atomic::{AtomicU64, Ordering};
         static NEXT: AtomicU64 = AtomicU64::new(1);
@@ -144,7 +160,7 @@ impl Track {
     }
 
     pub fn same_song(&self, other: &Self) -> bool {
-        self.id == other.id && self.store == other.store
+        (self.id == other.id || self.library_id()==other.library_id()) && self.store == other.store
     }
 }
 
@@ -326,9 +342,32 @@ impl Queue {
             .chain(self.list.iter_mut().flat_map(|list| &mut list.prefix))
         {
             if track.store == store && track.id == old {
-                new.clone_into(&mut track.id);
-                track.url = None;
+                track.set_media(new);
             }
+        }
+        true
+    }
+
+    pub fn set_reissue(&mut self, old:&Track, next:Option<&Track>)->bool {
+        let store=old.store.clone();
+        let id=old.library_id();
+        if let Some(new)=next {
+            if new.store!=store || !valid_song_id(&new.id) || new.id==id {return false;}
+            let map=self.catalog_replacements.entry(store.clone()).or_default();
+            if map.contains_key(id) || map.contains_key(&new.id) || map.len()>=512 {return false;}
+            map.insert(id.to_owned(),new.id.clone());
+        } else if self.catalog_replacements.get_mut(&store).and_then(|m|m.remove(id)).is_none() {
+            return false;
+        }
+        // Never change a sounding deck. Its next launch will use the new mapping.
+        for item in self.list_songs_mut().filter(|t|t.store==store && t.library_id()==id) {
+            let from=next.unwrap_or(old);
+            item.set_media(&from.id);
+            item.album.clone_from(&from.album);
+            item.art.clone_from(&from.art);
+            item.release_id.clone_from(&from.release_id);
+            item.track_number=from.track_number;
+            item.disc_number=from.disc_number;
         }
         true
     }

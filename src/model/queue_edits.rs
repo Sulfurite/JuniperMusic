@@ -76,6 +76,7 @@ impl Delta {
                     &t.release_date,
                     &t.release_id,
                     &t.isrc,
+                    &t.original_id,
                 ]
                 .iter()
                 .map(|s| s.capacity())

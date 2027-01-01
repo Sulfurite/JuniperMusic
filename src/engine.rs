@@ -61,6 +61,7 @@ pub enum Event {
     Storefronts(Result<Vec<Storefront>, ApiError>),
     Playback(u64, State),
     Advanced(u64, State),
+    Checked(u64, Box<Track>, Result<catalog::Availability,ApiError>),
     Relinked(u64, String, String, Result<Option<String>, ApiError>),
     PlayFailed(u64, &'static str),
     /// A finished favorite change: the requested key, whether it was added, and the
@@ -94,7 +95,7 @@ pub enum Event {
     OfflineStats {
         ids: Vec<String>,
     },
-    SongInfoSaved(Result<(catalog::SongInfoEdit, bool), ApiError>),
+    SongInfoSaved(u64,Result<(catalog::SongInfoEdit, bool), ApiError>),
     CloudUploadFinished(Result<catalog::UploadSummary, crate::cloud_upload::PrepareError>),
     AuthorizedDevices(Result<Vec<catalog::AuthorizedDevice>, ApiError>),
     DeviceDeauthorized(String, bool, Result<(), ApiError>),
@@ -156,6 +157,7 @@ pub enum Command {
     Normalization(crate::model::Normalization),
     Crossfade(crate::model::CrossfadeMode, u8),
     SetNext(u64, Option<String>, u64, &'static str),
+    CheckQueue(u64,Vec<(Track,bool)>),
     Relink(u64, Track),
     Equalizer(Box<crate::audio_eq::EqSettings>),
     RefreshDevices,
@@ -193,7 +195,7 @@ pub enum Command {
     Pins,
     PinAdd(String),
     PinRemove(String),
-    EditSongInfo(Box<catalog::SongInfoEdit>, Option<Vec<u8>>),
+    EditSongInfo(u64,Box<(catalog::SongInfoEdit,catalog::SongInfoEdit)>, Option<Vec<u8>>),
     UploadLocalFiles(Vec<std::path::PathBuf>),
     AuthorizedDevices,
     DeauthorizeDevice(catalog::AuthorizedDevice),
@@ -317,6 +319,7 @@ struct Actor {
     state: State,
     events: Events,
     search_page: Option<JoinHandle<()>>,
+    check_queue: Option<JoinHandle<()>>,
     quick_search: Option<JoinHandle<()>>,
     page_jobs: VecDeque<JoinHandle<()>>,
     collection_tracks: Option<JoinHandle<()>>,
@@ -340,6 +343,7 @@ struct Actor {
     suggest_less_index: Option<JoinHandle<()>>,
     play_activity_queue: catalog::PlayActivityQueue,
     play_activity_flush: Option<JoinHandle<ActivityFlushResult>>,
+    edit_lock: Arc<tokio::sync::Mutex<()>>,
     library_adds: Vec<JoinHandle<()>>,
     library_index: Option<JoinHandle<()>>,
     lyrics: Option<JoinHandle<()>>,
@@ -387,6 +391,7 @@ impl Actor {
             state: State::default(),
             events,
             search_page: None,
+            check_queue: None,
             quick_search: None,
             page_jobs: VecDeque::new(),
             collection_tracks: None,
@@ -409,6 +414,7 @@ impl Actor {
             suggest_less_index: None,
             play_activity_queue: catalog::PlayActivityQueue::default(),
             play_activity_flush: None,
+            edit_lock: Default::default(),
             library_adds: Vec::new(),
             library_index: None,
             lyrics: None,
@@ -504,6 +510,7 @@ impl Actor {
             | Command::Volume(_)
             | Command::Normalization(_)
             | Command::SetNext(..)
+            | Command::CheckQueue(..)
             | Command::Relink(..)
             | Command::Crossfade(..)
             | Command::Equalizer(_)
@@ -760,6 +767,21 @@ impl Actor {
                     && let Err(error) = core.rpc.call::<bool>("normalization", Some(json!({"mode": mode.wire()}))).await
                 {
                     self.handle_control_error(error).await;
+                }
+            }
+            Command::CheckQueue(id, tracks) => {
+                abort(&mut self.check_queue);
+                if let Some(catalog)=self.catalog.clone() && !tracks.is_empty(){
+                    let events=self.events.clone();
+                    self.check_queue=Some(tokio::spawn(async move {
+                        for (track,known) in tracks {
+                            let result=tokio::time::timeout(Duration::from_secs(30),catalog.availability(&track,known)).await.unwrap_or(Err(ApiError::Network));
+                            let stop=result.is_err();
+                            events.send(Event::Checked(id,Box::new(track),result));
+                            if stop {break;}
+                            tokio::time::sleep(Duration::from_millis(250)).await;
+                        }
+                    }));
                 }
             }
             Command::Relink(generation, track) => {
@@ -1182,16 +1204,18 @@ impl Actor {
                     }
                 }));
             }
-            Command::EditSongInfo(edit, artwork_bytes) => {
+            Command::EditSongInfo(id,edit, artwork_bytes) => {
+                let lock=self.edit_lock.clone();
                 let catalog = self.catalog.clone();
                 let events = self.events.clone();
                 self.library_adds.retain(|task| !task.is_finished());
                 self.library_adds.push(tokio::spawn(async move {
+                    let _write=lock.lock().await;
                     let result = match catalog {
-                        Some(catalog) => catalog.edit_song_info(*edit, artwork_bytes).await,
+                        Some(catalog) => catalog.edit_song_info(edit.0,edit.1, artwork_bytes).await,
                         None => Err(ApiError::NoSession),
                     };
-                    events.send(Event::SongInfoSaved(result));
+                    events.send(Event::SongInfoSaved(id,result));
                 }));
             }
             Command::UploadLocalFiles(paths) => {
@@ -2077,6 +2101,7 @@ impl Actor {
         for task in self.suggest_less.drain(..) {
             task.abort();
         }
+        abort(&mut self.check_queue);
         for task in self.library_adds.drain(..) {
             task.abort();
         }

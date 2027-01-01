@@ -1370,3 +1370,9 @@ AutoMix · Следующий трек не успел подготовитьс�
 Отменить {}	Undo {}
 Повторить {}	Redo {}
 В этом списке или фильтре нет однозначного совпадения.	No unique match in this list or filter.
+Проверить недоступные треки	Check unavailable songs
+Отменить проверку	Cancel check
+Отменить замену	Undo replacement
+Замена не найдена	No replacement found
+Несколько версий	Several versions
+Заменить на {}	Replace with {}
