@@ -1801,6 +1801,13 @@ pub(super) fn TrackMenu(
         }
     }
     if let Some(index) = queue_index {
+        for (up,label) in [(true,t("Переместить выше")),(false,t("Переместить ниже"))] {
+            let neighbor=if up {index.checked_sub(1)} else {index.checked_add(1)};
+            if neighbor.and_then(|i|player.settings.queue.upcoming.get(i))
+                .is_some_and(|t|t.queued_by_user==track.queued_by_user) && player.can_edit_queue() {
+                options.push((TrackAction::Shift(index,up),label,true));
+            }
+        }
         options.push((TrackAction::Remove(index), t("Убрать из очереди"), true));
     }
     if in_library.active {

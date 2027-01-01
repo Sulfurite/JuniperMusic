@@ -157,6 +157,7 @@ pub(super) enum TrackAction {
     Album,
     Jump(usize),
     Remove(usize),
+    Shift(usize,bool),
 }
 
 struct Location {
@@ -420,6 +421,7 @@ pub(super) struct Player {
     pub(super) muted: bool,
     pub(super) queue_panel_open: bool,
     pub(super) show_history: bool,
+    pub(super) edits: crate::model::queue_edits::Edits,
     pub(super) menu_song: Option<(u64, u64, Track)>,
     pub(super) login: Login,
     pub(super) lyrics_open: bool,
@@ -570,6 +572,7 @@ impl Player {
             muted: false,
             queue_panel_open: false,
             show_history: false,
+            edits: Default::default(),
             menu_song: None,
             login: Login::default(),
             lyrics_open: false,
@@ -1930,7 +1933,8 @@ impl Player {
             CollectionAction::Play => self.play_collection(tracks, false),
             CollectionAction::Shuffle => self.play_collection(tracks, true),
             CollectionAction::Next | CollectionAction::Append => {
-                self.settings.queue.enqueue_own(tracks, matches!(action, CollectionAction::Next));
+                if !self.can_edit_queue() { return; }
+                self.edits.add(&mut self.settings.queue, tracks, matches!(action, CollectionAction::Next));
                 self.changed();
                 self.notice(t("Треки добавлены в очередь."));
             }
@@ -2111,6 +2115,7 @@ impl Player {
     }
 
     fn begin_song(&mut self, track: &Track, position: u64) -> u64 {
+        self.edits = Default::default();
         self.relinking = None;
         self.relink_attempted = None;
         self.cancel_interruption();
@@ -2352,17 +2357,22 @@ impl Player {
     }
 
     pub(super) fn track_action(&mut self, track: &Track, action: TrackAction) {
+        if matches!(action, TrackAction::Next | TrackAction::Queue | TrackAction::Remove(_) | TrackAction::Shift(..) | TrackAction::Jump(_)) {
+            if !self.can_edit_queue() {return;}
+            if let TrackAction::Remove(i) | TrackAction::Shift(i,_) | TrackAction::Jump(i)=action
+                && track.entry!=0 && self.settings.queue.upcoming.get(i).is_none_or(|t|t.entry!=track.entry) {return;}
+        }
         match action {
             TrackAction::Play => self.play(track.clone()),
             TrackAction::Playlist => self.choose_playlist(vec![track.clone()]),
             TrackAction::Next => {
-                self.settings.queue.enqueue([track.clone()], true);
+                self.edits.add(&mut self.settings.queue, vec![track.clone()], true);
                 self.changed();
                 self.notice(t("Трек будет следующим в очереди."));
             }
             TrackAction::Queue => {
                 let first = !self.settings.queue.has_manual_tracks();
-                self.settings.queue.enqueue_own(vec![track.clone()], false);
+                self.edits.add(&mut self.settings.queue, vec![track.clone()], false);
                 self.show_history = false;
                 if first && !self.lyrics_open && !self.settings.mini && self.view != View::Queue {
                     self.queue_panel_open = true;
@@ -2392,10 +2402,12 @@ impl Player {
                 }
             }
             TrackAction::Remove(index) => {
-                if index < self.settings.queue.upcoming.len() {
-                    self.settings.queue.upcoming.remove(index);
-                    self.changed();
-                }
+                self.edits.remove(&mut self.settings.queue,index);
+                self.changed();
+            }
+            TrackAction::Shift(index,up) => {
+                self.edits.shift(&mut self.settings.queue,index,up);
+                self.changed();
             }
         }
     }
@@ -2408,7 +2420,8 @@ impl Player {
         if playable.is_empty() {
             return;
         }
-        self.settings.queue.enqueue(playable, true);
+        if !self.can_edit_queue() {return;}
+        self.edits.add(&mut self.settings.queue, playable, true);
         self.changed();
         self.notice(t("Треки будут следующими в очереди."));
     }
@@ -2421,7 +2434,8 @@ impl Player {
         if playable.is_empty() {
             return;
         }
-        self.settings.queue.enqueue_own(playable, false);
+        if !self.can_edit_queue() {return;}
+        self.edits.add(&mut self.settings.queue, playable, false);
         self.changed();
         self.notice(t("Треки добавлены в очередь."));
     }
@@ -3052,6 +3066,15 @@ impl Player {
     }
 
     pub(super) fn play_library_from<'a>(&mut self, ordered: impl Iterator<Item = &'a Track> + Clone, index: usize) {
+        self.play_rows(ordered,index,None);
+    }
+
+    pub(super) fn play_rows<'a>(&mut self, ordered: impl Iterator<Item = &'a Track> + Clone, index: usize, rows: Option<&[usize]>) {
+        let copy = |i:usize,t:&Track| {
+            let mut t=t.clone();
+            t.source_row=Some(rows.map_or(i,|map|map[i]));
+            t
+        };
         let Some(current) = ordered.clone()
             .nth(index)
             .filter(|track| track.playable() && self.playable())
@@ -3062,12 +3085,12 @@ impl Player {
         let start = if shuffle { 0 } else { index + 1 };
         let allowed = |t: &Track| t.playable() && !t.blocked(&self.settings.blocked_artists);
         let prefix = ordered.clone().take(if shuffle { 0 } else { index })
-            .filter(|t| allowed(t)).cloned().collect();
+            .enumerate().filter(|(_,t)| allowed(t)).map(|(i,t)|copy(i,t)).collect();
         let mut tracks = ordered
             .skip(start)
             .enumerate()
             .filter(|(offset, track)| start + offset != index && allowed(track))
-            .map(|(_, track)| track.clone())
+            .map(|(offset, track)| copy(start+offset,track))
             .collect::<Vec<_>>();
         if shuffle {
             crate::queue_smart::smart_shuffle(
@@ -3077,7 +3100,7 @@ impl Player {
                 &mut rand::rng(),
             );
         }
-        tracks.insert(0, current.clone());
+        tracks.insert(0, copy(index,current));
         if self.confirm_queue_loss() {
             self.confirmation = Some(Confirmation::ReplaceLibraryQueue { tracks, prefix });
         } else {
@@ -3435,14 +3458,25 @@ impl Player {
         matches!(self.state.status, Playback::Playing | Playback::Buffering)
     }
 
+    pub(super) fn can_edit_queue(&self) -> bool {
+        self.together.service.role() != Some(crate::listen_together::Role::Guest)
+    }
+
+    pub(super) fn queue_edit(&mut self, redo: bool) {
+        if self.can_edit_queue() && self.confirmation.is_none() && self.edits.apply(&mut self.settings.queue,redo) {
+            self.changed();
+        }
+    }
+
     pub(super) fn clear_queue(&mut self) {
-        self.settings.queue.end_list();
-        self.settings.queue.upcoming.retain(|t| t.queued_by_user);
+        if !self.can_edit_queue() {return;}
+        self.edits.clear(&mut self.settings.queue,false);
         self.changed();
     }
 
     pub(super) fn clear_own_queue(&mut self) {
-        self.settings.queue.upcoming.retain(|t| !t.queued_by_user);
+        if !self.can_edit_queue() {return;}
+        self.edits.clear(&mut self.settings.queue,true);
         self.changed();
     }
 
@@ -3593,6 +3627,7 @@ impl Player {
     }
 
     pub(super) fn toggle_shuffle(&mut self) {
+        self.edits = Default::default();
         self.settings.shuffle = !self.settings.shuffle;
         if self.settings.shuffle {
             self.settings.queue.shuffle();

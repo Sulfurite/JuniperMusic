@@ -14,6 +14,13 @@ pub(super) fn Queue(#[props(default)] panel: bool) -> Element {
     let own = queue.has_manual_tracks();
     let rest = queue.upcoming.iter().any(|t| !t.queued_by_user);
     rsx! {
+        div { class: "queue-body", onkeydown: move |event| {
+            if let Some(redo)=super::super::hotkeys::queue_edit(event.key(),event.modifiers()) {
+                event.prevent_default();
+                event.stop_propagation();
+                ui.update(|p|p.queue_edit(redo));
+            }
+        },
         div { class: "queue-header",
             if !panel { h1 { {t("Очередь")} } }
             div { class: "tabs queue-tabs", "aria-label": t("Прослушивание"),
@@ -25,6 +32,24 @@ pub(super) fn Queue(#[props(default)] panel: bool) -> Element {
                 IconButton { icon: "close", label: t("Закрыть очередь"), action: move |_| ui.update(Player::toggle_queue_panel) }
             }
         }
+        if !history {
+            div { style: "display:flex;flex-wrap:wrap;gap:6px;align-items:center;",
+                if let Some(current)=&queue.current {
+                    button { class:"queue-clear", onclick: move |_| super::super::shell::focus("queue-current"), {t("Показать играющий трек")} }
+                    span { id:"queue-current", tabindex:"-1", class:"subtle", style:"max-width:100%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;", "{current.artist} · {current.title}" }
+                }
+                if player.can_edit_queue() {
+                    for redo in [false,true] {
+                        if let Some(action)=player.edits.label(redo) {
+                            button { class:"queue-clear", title:if redo {"Ctrl+Y"} else {"Ctrl+Z"},
+                                onclick: move |_|ui.update(|p|p.queue_edit(redo)),
+                                if redo { {tf("Повторить {}", &[&t(action)])} } else { {tf("Отменить {}", &[&t(action)])} }
+                            }
+                        }
+                    }
+                }
+            }
+        }
         if history {
             QueueList { part: QueuePart::History }
         } else {
@@ -34,6 +59,7 @@ pub(super) fn Queue(#[props(default)] panel: bool) -> Element {
             if rest || !own {
                 QueueList { part: QueuePart::Rest }
             }
+        }
         }
     }
 }
@@ -101,7 +127,7 @@ fn QueueList(part: QueuePart) -> Element {
                         let listed = p.settings.queue.upcoming.iter().filter(|t| t.queued_by_user == own).cloned().collect();
                         p.choose_playlist(listed);
                     }) }
-                button { class: "queue-clear", onclick: move |_| ui.update(|p| {
+                button { class: "queue-clear", disabled: !player.can_edit_queue(), onclick: move |_| ui.update(|p| {
                     if p.settings.confirm_queue && own {
                         p.confirmation = Some(Confirmation::ClearOwnQueue);
                     } else if own {

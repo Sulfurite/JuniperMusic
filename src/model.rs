@@ -4,6 +4,8 @@ use std::{
     path::{Path, PathBuf},
 };
 
+pub mod queue_edits;
+
 pub const APP_NAME: &str = "Juniper Music";
 
 #[derive(Clone, Debug, Default, Eq, Serialize, Deserialize)]
@@ -11,6 +13,8 @@ pub struct Track {
     /// Local queue identity, never sent to library services or saved in exports.
     #[serde(skip)]
     pub entry: u64,
+    #[serde(skip)]
+    pub source_row: Option<usize>,
     pub id: String,
     pub store: String,
     pub title: String,
@@ -330,6 +334,7 @@ impl Queue {
     }
 
     pub fn begin_list(&mut self, prefix: Vec<Track>, mut tracks: Vec<Track>, keep: bool) {
+        for track in &mut tracks { track.fresh_entry(); }
         if keep && !tracks.is_empty() && self.has_manual_tracks() {
             let manual = self.upcoming.drain(..).filter(|t| t.queued_by_user);
             tracks.splice(1..1, manual);
@@ -368,6 +373,7 @@ impl Queue {
     pub fn enqueue(&mut self, tracks: impl IntoIterator<Item = Track>, first: bool) {
         let index = if first { 0 } else { self.upcoming.len() };
         self.upcoming.splice(index..index, tracks.into_iter().map(|mut track| {
+            track.fresh_entry();
             track.queued_by_user = true;
             track.room_hint = false;
             track

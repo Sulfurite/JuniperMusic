@@ -292,6 +292,15 @@ pub(super) fn Tracks(
     let album = album_artist.is_some();
     let selectable = !queue;
     let list_id = use_hook(next_list_id);
+    let window=super::super::shell::use_window();
+    let mut reveal=use_signal(||None::<usize>);
+    use_effect(move || {
+        if reveal().is_some() {
+            window.scroll_into_view("juniper-content","playing-occurrence",false);
+            super::super::shell::focus("playing-occurrence");
+            reveal.set(None);
+        }
+    });
     let selection = try_consume_context::<TrackSelection>();
     let ui = use_context::<Ui>();
     use_drop(move || {
@@ -439,6 +448,22 @@ pub(super) fn Tracks(
     let playlist_tracks = catalog_selected;
 
     rsx! {
+        if searchable && !queue && player.settings.queue.current.is_some() {
+            button { class:"queue-clear", onclick: {
+                let rows=visible.clone();
+                let source=tracks.clone();
+                move |_| {
+                    let pos=ui.player.peek().settings.queue.current.as_ref()
+                        .and_then(|current| locate(current,&source,&rows));
+                    if let Some(i)=pos {
+                        if i>=limit() { limit.set((i/90+1)*90); }
+                        reveal.set(Some(rows[i]));
+                    } else {
+                        ui.update(|p|p.notice(t("В этом списке или фильтре нет однозначного совпадения.")));
+                    }
+                }
+            }, {t("Показать играющий трек")} }
+        }
         if searchable {
             if header.is_none() {
                 TrackFilter { search: list_search, counts: (visible.len(), total) }
@@ -535,7 +560,7 @@ pub(super) fn Tracks(
                 }
             }
             for (position, (index, track)) in order.take(count).enumerate() {
-                TrackRow { key: "{index}-{track.id}", index: positions.as_ref().map_or(index, |v| v[index]),
+                TrackRow { key: "{index}-{track.id}-{track.entry}", reveal: reveal()==Some(index), index: positions.as_ref().map_or(index, |v| v[index]),
                     position, play_position: shown.as_ref().map_or(position, |v| v[position]),
                     track: track.clone(), queue, table, album, playlist, filtering,
                     show_credit: album_artist.as_ref().is_some_and(|artist| {
@@ -553,6 +578,29 @@ pub(super) fn Tracks(
             button { class: "button more-tracks", onclick: move |_| *limit.write() += 90, {t("Показать ещё")} }
         }
     }
+}
+
+fn locate(current:&Track, source:&[Track], visible:&[usize])->Option<usize> {
+    let matches=|row:usize|source.get(row).is_some_and(|t|current.same_song(t));
+    let row=if let Some(row)=current.source_row.filter(|&i|matches(i)) {
+        row
+    } else {
+        let mut hits=(0..source.len()).filter(|&i|matches(i));
+        let row=hits.next()?;
+        if hits.next().is_some(){return None;}
+        row
+    };
+    visible.iter().position(|&i|i==row)
+}
+
+#[test]
+fn locate_filtered_reverse_page() {
+    let mut songs=vec![Track{id:"1".into(),store:"ru".into(),..Default::default()};190];
+    songs[3].source_row=Some(3);
+    let rows=(0..190).rev().collect::<Vec<_>>();
+    assert_eq!(locate(&songs[3],&songs,&rows),Some(186));
+    assert_eq!(locate(&songs[3],&songs,&rows[..180]),None);
+    assert_eq!(locate(&songs[2],&songs,&rows),None);
 }
 
 pub(super) fn compare_added(left: Option<i64>, right: Option<i64>, descending: bool) -> std::cmp::Ordering {
@@ -573,6 +621,7 @@ pub(super) fn date_added(timestamp: i64) -> Option<String> {
 
 #[component]
 pub(super) fn TrackRow(
+    #[props(default)] reveal:bool,
     index: usize,
     position: usize,
     play_position: usize,
@@ -603,7 +652,8 @@ pub(super) fn TrackRow(
                 .queue
                 .current
                 .as_ref()
-                .is_some_and(|song| song.same_song(&track)),
+                .is_some_and(|song| if queue {song.entry!=0 && song.entry==track.entry}
+                    else {song.same_song(&track) && song.source_row.is_none_or(|i|i==index)}),
             player.settings.queue.play_count(&track),
         )
     }));
@@ -672,7 +722,7 @@ pub(super) fn TrackRow(
                 }
                 if draggable { Glyph { name: "grip" } }
             }
-            button { class: "track-name", disabled: !enabled, onclick: move |event| {
+            button { class: "track-name", id: reveal.then_some("playing-occurrence"), disabled: !enabled, onclick: move |event| {
                 let mods = event.modifiers();
                 let ctrl = mods.contains(Modifiers::CONTROL);
                 let shift = mods.contains(Modifiers::SHIFT);
@@ -687,7 +737,7 @@ pub(super) fn TrackRow(
                 }
                 ui.transport(|p| {
                     if queue { p.track_action(&play, TrackAction::Jump(index)); }
-                    else if let Some(order) = &library_order { p.play_library_from(order.iter(), play_position); }
+                    else if let Some(order) = &library_order { p.play_rows(order.iter(), play_position,Some(&order.indices)); }
                     else { p.track_action(&play, TrackAction::Play); }
                 });
             },

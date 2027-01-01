@@ -7,6 +7,16 @@ use crate::{
 };
 use dioxus::prelude::{Key, Modifiers};
 
+/// Called only on the queue subtree. Editors and modal dialogs are siblings.
+pub(super) fn queue_edit(key: Key, mods: Modifiers) -> Option<bool> {
+    if mods != Modifiers::CONTROL {return None;}
+    match key {
+        Key::Character(c) if c.eq_ignore_ascii_case("z") || c=="я" => Some(false),
+        Key::Character(c) if c.eq_ignore_ascii_case("y") || c=="н" => Some(true),
+        _=>None,
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum Action {
     PlayPause,
