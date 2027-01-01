@@ -32,20 +32,12 @@ pub(super) fn Queue(#[props(default)] panel: bool) -> Element {
                 IconButton { icon: "close", label: t("Закрыть очередь"), action: move |_| ui.update(Player::toggle_queue_panel) }
             }
         }
-        if !history {
-            div { style: "display:flex;flex-wrap:wrap;gap:6px;align-items:center;",
-                if let Some(current)=&queue.current {
-                    button { class:"queue-clear", onclick: move |_| super::super::shell::focus("queue-current"), {t("Показать играющий трек")} }
-                    span { id:"queue-current", tabindex:"-1", class:"subtle", style:"max-width:100%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;", "{current.artist} · {current.title}" }
-                }
-                if player.can_edit_queue() {
-                    for redo in [false,true] {
-                        if let Some(action)=player.edits.label(redo) {
-                            button { class:"queue-clear", title:if redo {"Ctrl+Y"} else {"Ctrl+Z"},
-                                onclick: move |_|ui.update(|p|p.queue_edit(redo)),
-                                if redo { {tf("Повторить {}", &[&t(action)])} } else { {tf("Отменить {}", &[&t(action)])} }
-                            }
-                        }
+        if !history && player.can_edit_queue() {
+            for redo in [false, true] {
+                if let Some(action) = player.edits.label(redo) {
+                    button { class: "queue-clear", title: if redo { "Ctrl+Y" } else { "Ctrl+Z" },
+                        onclick: move |_| ui.update(|p| p.queue_edit(redo)),
+                        if redo { {tf("Повторить {}", &[&t(action)])} } else { {tf("Отменить {}", &[&t(action)])} }
                     }
                 }
             }

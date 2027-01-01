@@ -3274,15 +3274,6 @@ impl Player {
     }
 
     pub(super) fn play_library_from<'a>(&mut self, ordered: impl Iterator<Item = &'a Track> + Clone, index: usize) {
-        self.play_rows(ordered,index,None);
-    }
-
-    pub(super) fn play_rows<'a>(&mut self, ordered: impl Iterator<Item = &'a Track> + Clone, index: usize, rows: Option<&[usize]>) {
-        let copy = |i:usize,t:&Track| {
-            let mut t=t.clone();
-            t.source_row=Some(rows.map_or(i,|map|map[i]));
-            t
-        };
         let Some(current) = ordered.clone()
             .nth(index)
             .filter(|track| track.playable() && self.playable())
@@ -3293,12 +3284,12 @@ impl Player {
         let start = if shuffle { 0 } else { index + 1 };
         let allowed = |t: &Track| t.playable() && !t.blocked(&self.settings.blocked_artists);
         let prefix = ordered.clone().take(if shuffle { 0 } else { index })
-            .enumerate().filter(|(_,t)| allowed(t)).map(|(i,t)|copy(i,t)).collect();
+            .filter(|t| allowed(t)).cloned().collect();
         let mut tracks = ordered
             .skip(start)
             .enumerate()
             .filter(|(offset, track)| start + offset != index && allowed(track))
-            .map(|(offset, track)| copy(start+offset,track))
+            .map(|(_, track)| track.clone())
             .collect::<Vec<_>>();
         if shuffle {
             crate::queue_smart::smart_shuffle(
@@ -3308,7 +3299,7 @@ impl Player {
                 &mut rand::rng(),
             );
         }
-        tracks.insert(0, copy(index,current));
+        tracks.insert(0, current.clone());
         if self.confirm_queue_loss() {
             self.confirmation = Some(Confirmation::ReplaceLibraryQueue { tracks, prefix });
         } else {

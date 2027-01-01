@@ -13,8 +13,6 @@ pub struct Track {
     /// Local queue identity, never sent to library services or saved in exports.
     #[serde(skip)]
     pub entry: u64,
-    #[serde(skip)]
-    pub source_row: Option<usize>,
     /// Retired catalog identifier. Local playback may use an available reissue.
     #[serde(default,skip_serializing_if="String::is_empty")]
     pub original_id: String,
