@@ -7,6 +7,25 @@ All notable changes to Juniper Music are listed here. The format follows
 
 ## [Unreleased]
 
+## [0.3.2] - 2027-01-01
+
+### Added
+- Weekly listening time and day-by-day favorites in Statistics. New entries use played output frames, and older estimates are labeled.
+- Undo and redo for queue changes, including repeated copies of the same song. Use Ctrl+Z and Ctrl+Y while the queue has focus.
+- A manual check for unavailable songs in the queue, with a choice of replacement editions and an option to undo a match.
+- Album and playlist groups in Downloads, with shared storage, a missing-track retry and a preview of the space a removal would free.
+- Optional Night Mode, a shortcut from Signal Path to playback settings, and a preview and undo for resetting a settings section.
+
+### Changed
+- AutoMix (beta) prepares transitions in the background using FFT spectral-flux beat and kick detection, compares beat and phrase boundaries, uses a zero-phase 24 dB/oct bass crossover with outgoing high-frequency roll-off and volume-dip fallback, and preserves consecutive tracks on the same release. Signal Path shows preparation, transition length and fallback reasons.
+- Search and Quick Search can return local matches from the active account's saved library before the catalog replies.
+- The player reuses a short window of decoded audio for compatible seeks. Lyrics backgrounds limit brightness behind the text.
+
+### Fixed
+- Count overlapping playback once and exclude time skipped by seeking, pauses and stalled output.
+- Keep the original library identity when playing a reissue, and protect newer song edits from stale replies.
+- Require a confirmed exclusive output format and an unprocessed signal before showing Bit-Perfect.
+
 ## [0.3.1] - 2026-12-31
 
 ### Added
@@ -213,7 +232,9 @@ Apple Music playback through Native Core, the library, search, artist pages, syn
 full-window lyrics stage, radio, themes, Liquid Glass, the plugin API with its catalogue,
 Listen Together, Discord Rich Presence, and the Russian and English interface.
 
-[Unreleased]: https://github.com/Sulfurite/JuniperMusic/compare/v0.3.0...HEAD
+[Unreleased]: https://github.com/Sulfurite/JuniperMusic/compare/v0.3.2...HEAD
+[0.3.2]: https://github.com/Sulfurite/JuniperMusic/compare/v0.3.1...v0.3.2
+[0.3.1]: https://github.com/Sulfurite/JuniperMusic/compare/v0.3.0...v0.3.1
 [0.3.0]: https://github.com/Sulfurite/JuniperMusic/compare/v0.2.3...v0.3.0
 [0.2.3]: https://github.com/Sulfurite/JuniperMusic/compare/v0.2.2...v0.2.3
 [0.2.2]: https://github.com/Sulfurite/JuniperMusic/compare/v0.2.1...v0.2.2
