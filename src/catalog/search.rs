@@ -169,7 +169,8 @@ impl LibraryIndex {
 #[test]
 #[ignore = "manual timing on a synthetic 10k-song library"]
 fn search_index_timings() {
-    let tracks = (0..10_000).map(|i| Track {
+    let n=std::env::var("JUNIPER_BENCH_ROWS").ok().and_then(|v|v.parse::<usize>().ok()).unwrap_or(10000);
+    let tracks = (0..n).map(|i| Track {
         id: i.to_string(), title: format!("Track {i}"), store: "us".into(),
         artist: format!("Artist {}", i % 500), album: format!("Record {}", i / 10),
         ..Default::default()
@@ -186,11 +187,15 @@ fn search_index_timings() {
     query("track 999");
     let cold = start.elapsed();
     let start = Instant::now();
+    let mut timings=Vec::with_capacity(1000);
     for i in 0..1000 {
+        let then=Instant::now();
         query(["track 99", "track 5", "track 123", "track 999"][i % 4]);
+        timings.push(then.elapsed().as_nanos());
     }
     let warm = start.elapsed() / 1000;
-    eprintln!("search 10000 songs cold={cold:?}, warm average over 1000={warm:?}");
+    timings.sort_unstable();
+    eprintln!("LOOKUP rows={n} cold={cold:?} median_ns={} p95_ns={} average={warm:?}",timings[499],timings[949]);
 }
 
 #[test]

@@ -549,11 +549,12 @@ mod long_list {
             can_edit: true,
             ..Default::default()
         };
-        let tracks: Vec<_> = (1..=5000)
+        let n=std::env::var("JUNIPER_BENCH_ROWS").ok().and_then(|v|v.parse::<usize>().ok()).unwrap_or(5000);
+        let tracks: Vec<_> = (1..=n)
             .map(|id| Track {
                 id: id.to_string(),
                 store: "us".into(),
-                title: if id == 5000 {
+                title: if id == n {
                     "ZX".to_owned()
                 } else {
                     format!("Song {id:04}")
@@ -602,10 +603,15 @@ mod long_list {
             std::hint::black_box(doc.paint());
         };
         let start = Instant::now();
+        let mut frames=Vec::new();
         for _ in 0..24 {
+            let frame=Instant::now();
             scroll(&mut doc, 64.);
+            frames.push(frame.elapsed().as_micros());
         }
         let frame = start.elapsed().as_secs_f64() * 1000. / 24.;
+        frames.sort_unstable();
+        eprintln!("SCROLL rows={n} median_us={} p95_us={}",frames[11],frames[22]);
         eprintln!(
             "LIST rows={mounted} nodes={nodes} first_ms={:.3} scroll_ms={frame:.3} height={row_height}",
             first.as_secs_f64() * 1000.
