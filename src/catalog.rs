@@ -25,6 +25,7 @@ mod recovery;
 mod relink;
 pub(crate) use relink::Availability;
 mod search;
+pub(crate) use search::LocalSearch;
 mod snapshot;
 mod stations;
 

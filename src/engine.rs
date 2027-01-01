@@ -107,7 +107,7 @@ pub enum Event {
     Pins(Vec<crate::model::MusicPin>),
 }
 
-type QuickSearchReply = tokio::sync::oneshot::Sender<Result<Arc<Page>, ApiError>>;
+type QuickSearchReply = tokio::sync::mpsc::UnboundedSender<Result<Arc<Page>, ApiError>>;
 type ActivityFlushResult = (Vec<catalog::PlayActivityRecord>, Result<(), ApiError>);
 
 pub enum Command {
@@ -314,6 +314,7 @@ struct Actor {
     prewarm: bool,
     warming: Option<JoinHandle<()>>,
     core: Option<Core>,
+    local_search: Option<Arc<catalog::LocalSearch>>,
     catalog: Option<Arc<Catalog>>,
     opening_catalog: Option<JoinHandle<Result<Catalog, ApiError>>>,
     hello: Option<Hello>,
@@ -386,6 +387,7 @@ impl Actor {
             prewarm: true,
             warming: None,
             core: None,
+            local_search: None,
             catalog: None,
             opening_catalog: None,
             hello: None,
@@ -1054,7 +1056,12 @@ impl Actor {
             Command::Page(id, query, force) => {
                 let Some(query) = query else { return };
                 let Some(catalog) = self.catalog.clone() else {
-                    self.events.send(Event::Page(id, Err(ApiError::NoSession)));
+                    if let Some(local)=self.local_search.clone() && query==ViewQuery::LibrarySongs {
+                        let events=self.events.clone();
+                        self.page_jobs.push_back(tokio::spawn(async move{
+                            events.send(Event::Page(id,local.songs().await.ok_or(ApiError::NoSession)));
+                        }));
+                    }else{self.events.send(Event::Page(id,Err(ApiError::NoSession)));}
                     return;
                 };
                 let events = self.events.clone();
@@ -1102,28 +1109,43 @@ impl Actor {
             Command::QuickSearch(request) => {
                 abort(&mut self.quick_search);
                 let Some((query, reply)) = request else { return };
-                let Some(catalog) = self.catalog.clone() else {
-                    let _ = reply.send(Err(ApiError::NoSession));
-                    return;
-                };
-                self.quick_search = Some(tokio::spawn(async move {
-                    tokio::time::sleep(Duration::from_millis(180)).await;
-                    let _ = reply.send(catalog.page(query).await);
+                let catalog=self.catalog.clone();
+                let local=self.local_search.clone();
+                self.quick_search=Some(tokio::spawn(async move{
+                    let start=tokio::time::Instant::now();
+                    let mut answered=false;
+                    if let Some(local)=local && let Some(page)=local.lookup(&query,catalog.as_deref()).await {
+                        if reply.send(Ok(page)).is_err(){return;}
+                        answered=true;
+                    }
+                    if let Some(catalog)=catalog{
+                        tokio::time::sleep_until(start+Duration::from_millis(180)).await;
+                        let result=catalog.page(query).await;
+                        if result.is_ok() || !answered {let _=reply.send(result);}
+                    }else if !answered{let _=reply.send(Err(ApiError::NoSession));}
                 }));
             }
             Command::Search(id, query) => {
                 abort(&mut self.search_page);
                 let Some(query) = query else { return };
-                let Some(catalog) = self.catalog.clone() else {
-                    self.events.send(Event::Search(id, Err(ApiError::NoSession)));
-                    return;
-                };
-                let events = self.events.clone();
-                self.search_page = Some(tokio::spawn(async move {
-                    if let Some(cached) = catalog.cached_page(&query).await {
-                        events.send(Event::Search(id, Ok(cached)));
+                let catalog=self.catalog.clone();
+                let local=self.local_search.clone();
+                let events=self.events.clone();
+                self.search_page=Some(tokio::spawn(async move{
+                    let start=tokio::time::Instant::now();
+                    let mut answered=false;
+                    if let Some(local)=local && let Some(page)=local.lookup(&query,catalog.as_deref()).await {
+                        events.send(Event::Search(id,Ok(page)));
+                        answered=true;
                     }
-                    tokio::time::sleep(Duration::from_millis(225)).await;
+                    let Some(catalog)=catalog else{
+                        if !answered{events.send(Event::Search(id,Err(ApiError::NoSession)));}
+                        return;
+                    };
+                    if !answered && let Some(cached)=catalog.cached_page(&query).await{
+                        events.send(Event::Search(id,Ok(cached)));
+                    }
+                    tokio::time::sleep_until(start+Duration::from_millis(225)).await;
                     events.send(Event::Search(id, catalog.page(query).await));
                 }));
             }
@@ -1602,6 +1624,7 @@ impl Actor {
 
     async fn open_catalog(&mut self) {
         let Some(core) = &self.core else { return };
+        self.local_search=None;
         let tokens = match core.rpc.call::<crate::core::Tokens>("session", None).await {
             Ok(tokens) => Ok(tokens),
             Err(CoreError::SignIn) => {
@@ -1627,6 +1650,7 @@ impl Actor {
             use sha2::{Digest,Sha256};
             // Same local scope used by catalog/page-cache. Never persist the token.
             let scope=format!("{:x}",Sha256::digest(session.media_user_token.as_bytes()));
+            self.local_search=Some(Arc::new(catalog::LocalSearch::new(scope.clone())));
             self.events.send(Event::OfflineAccount(scope));
             self.warm(None);
         }
@@ -2085,6 +2109,7 @@ impl Actor {
     }
 
     async fn disconnect(&mut self) {
+        self.local_search=None;
         abort(&mut self.mix_lyrics);
         self.lyric_requests.clear();
         abort(&mut self.favorite_index);
@@ -2267,9 +2292,9 @@ mod tests {
         assert!(popup.is_finished());
         assert!(!actor.search_page.as_ref().unwrap().is_finished());
 
-        let (reply, result) = tokio::sync::oneshot::channel();
+        let (reply, mut result) = tokio::sync::mpsc::unbounded_channel();
         actor.catalog_command(Command::QuickSearch(Some((ViewQuery::Search("demo".into(), false), reply))));
-        assert!(matches!(result.await, Ok(Err(ApiError::NoSession))));
+        assert!(matches!(result.recv().await, Some(Err(ApiError::NoSession))));
         assert!(!actor.search_page.take().unwrap().is_finished());
     }
 

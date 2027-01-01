@@ -300,8 +300,13 @@ fn App() -> Element {
                         }
                         CoreEvent::Search(request, result) => {
                             let mut search = ui.search;
-                            search.write().receive(request, result);
+                            search.write().receive_for(request,result,&player);
                             continue;
+                        }
+                        CoreEvent::OfflineAccount(_) | CoreEvent::Connection(crate::engine::Connection::SignedOut{..}) => {
+                            let mut search=ui.search;
+                            search.write().invalidate();
+                            event
                         }
                         CoreEvent::MainArtist(id, name) => {
                             playback |= player.radio.is_none()

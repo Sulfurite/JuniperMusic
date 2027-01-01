@@ -166,15 +166,19 @@ mod platform {
             host.send(OverlayCommand::Home(id, home));
             return;
         }
-        let (reply, result) = tokio::sync::oneshot::channel();
+        let (reply, mut result) = tokio::sync::mpsc::unbounded_channel();
+        let account=ui.player.peek().account_revision;
         ui.player.peek().send(Command::QuickSearch(Some((ViewQuery::Search(term, library), reply))));
         spawn(async move {
-            let rows = match result.await {
-                Ok(Ok(page)) => Ok(super::win32::quick_search::songs(&page)),
-                Ok(Err(ApiError::NoSession | ApiError::Authorization)) => Err(t("Подключите Apple Music в настройках.")),
-                _ => Err(t("Поиск недоступен")),
-            };
-            host.send(OverlayCommand::Results(id, rows));
+            while let Some(answer)=result.recv().await {
+                if ui.player.peek().account_revision!=account {return;}
+                let rows = match answer {
+                    Ok(page) => Ok(super::win32::quick_search::songs(&page)),
+                    Err(ApiError::NoSession | ApiError::Authorization) => Err(t("Подключите Apple Music в настройках.")),
+                    _ => Err(t("Поиск недоступен")),
+                };
+                host.send(OverlayCommand::Results(id, rows));
+            }
         });
     }
 

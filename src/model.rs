@@ -5,6 +5,7 @@ use std::{
 };
 
 pub mod queue_edits;
+pub mod smart;
 
 pub const APP_NAME: &str = "Juniper Music";
 
@@ -1755,6 +1756,7 @@ pub struct Settings {
     pub shuffle: bool,
     pub core: CorePaths,
     pub queue: Queue,
+    pub smart_lists: smart::Rules,
     pub favorites_playlist: String,
     /// Report playback activity to Apple Music (Replay, Recently Played, recommendations).
     pub apple_play_activity: bool,
@@ -1834,6 +1836,7 @@ impl Default for Settings {
             shuffle: false,
             core: CorePaths::default(),
             queue: Queue::default(),
+            smart_lists: Default::default(),
             favorites_playlist: String::new(),
             apple_play_activity: true,
             offline_cache_limit_mb: 4096,

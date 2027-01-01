@@ -7,29 +7,78 @@ impl Catalog {
         let catalog = ["catalog", self.store.as_str(), "search"];
         let kinds = search_kinds(library).iter().map(|(kind, _)| *kind).collect::<Vec<_>>().join(",");
         let query = [("term", term), ("types", kinds.as_str()), ("limit", "25"), ("with", "topResults")];
-        if library {
-            let response: Mapped<Envelope> = self.get(&["me", "library", "search"], &query[..3]).await?;
-            return Ok(search_groups(response.results, true, &self.store));
-        }
-        let response: Mapped<Envelope> = self.get(&catalog, &query).await?;
-        let mut groups = search_groups(response.results, false, &self.store);
-        let term = fold(term);
-        if term.chars().nth(1).is_none() {
-            return Ok(groups);
-        }
+        let response:Mapped<Envelope>=if library {
+            self.get(&["me","library","search"],&query[..3]).await?
+        } else {
+            self.get(&catalog,&query).await?
+        };
+        let groups=search_groups(response.results,library,&self.store);
+        self.rank_local(groups,term,library).await
+    }
+
+    async fn rank_local(&self,mut groups:Vec<Group>,term:&str,library:bool)->Result<Vec<Group>,ApiError>{
+        let term=fold(term);
+        if term.is_empty() || (term.chars().count()==1 && term.chars().next().is_some_and(char::is_alphanumeric)){return Ok(groups);}
         // Never load another page for a keystroke. Clone only the current account's
         // Arc snapshots under the catalog lock, then build/update indices off the UI.
         let sources = {
             let pages = self.pages.lock().unwrap();
             let get = |key| pages.get(&key).map(|p| p.1.clone());
             [get(ViewQuery::LibrarySongs), get(ViewQuery::LibraryArtists),
-             get(ViewQuery::LibraryAlbums), get(ViewQuery::Recent).or_else(|| get(ViewQuery::ForYou))]
+             get(ViewQuery::LibraryAlbums), if library {None} else {get(ViewQuery::Recent).or_else(|| get(ViewQuery::ForYou))}]
         };
         let index = self.search_index.clone();
         tokio::task::spawn_blocking(move || {
             index.lock().unwrap().rank(&mut groups, &sources, &term);
             groups
         }).await.map_err(|_| ApiError::Unavailable)
+    }
+}
+
+/// Belongs to one authenticated session. Also works when opening the
+/// catalog timed out, using only the account-scoped on-disk song snapshot.
+pub(crate) struct LocalSearch {
+    scope:String,
+    disk:tokio::sync::OnceCell<Option<Arc<Page>>>,
+    index:Arc<Mutex<LibraryIndex>>,
+}
+
+impl LocalSearch {
+    pub fn new(scope:String)->Self{
+        Self{scope,disk:Default::default(),index:Default::default()}
+    }
+    pub async fn songs(&self)->Option<Arc<Page>>{
+        self.disk.get_or_init(||async {
+            let scope=self.scope.clone();
+            tokio::task::spawn_blocking(move ||{
+                let base=crate::model::app_data();
+                let file=base.join("page-cache").join(&scope).join(ViewQuery::LibrarySongs.cache_name());
+                if let Some(page)=read_snapshot(&file){return Some(Arc::new(page));}
+                read_snapshot(&base.join("library-cache").join(format!("{scope}.json"))).map(library_song_page)
+            }).await.ok().flatten()
+        }).await.clone()
+    }
+    pub async fn lookup(&self,query:&ViewQuery,online:Option<&Catalog>)->Option<Arc<Page>>{
+        let ViewQuery::Search(term,library)=query else{return None};
+        let groups=if let Some(catalog)=online {
+            if !catalog.pages.lock().unwrap().contains_key(&ViewQuery::LibrarySongs)
+                && let Some(songs)=self.songs().await {
+                let mut pages=catalog.pages.lock().unwrap();
+                pages.entry(ViewQuery::LibrarySongs).or_insert((Instant::now(),songs));
+            }
+            catalog.rank_local(Vec::new(),term,*library).await.ok()?
+        } else {
+            let page=self.songs().await?;
+            let term=fold(term);
+            if term.is_empty(){return None;}
+            let index=self.index.clone();
+            tokio::task::spawn_blocking(move||{
+                let mut groups=Vec::new();
+                index.lock().unwrap().rank(&mut groups,&[Some(page),None,None,None],&term);
+                groups
+            }).await.ok()?
+        };
+        (!groups.is_empty()).then(||Arc::new(Page{groups,..Default::default()}))
     }
 }
 
@@ -87,8 +136,13 @@ impl PageIndex {
                 if !track.playable() { continue; }
                 self.songs.insert((track.store.clone(), track.id.clone()));
                 let artist = fold(&track.artist);
-                self.artists.insert(artist.clone());
-                if !track.album.is_empty() { self.albums.insert((fold(&track.album), artist)); }
+                if !artist.is_empty() && self.artists.insert(artist.clone()) {
+                    self.labels.push((artist.clone(),group_at,at));
+                }
+                if !track.album.is_empty() {
+                    let album=fold(&track.album);
+                    if self.albums.insert((album.clone(), artist)) {self.labels.push((album,group_at,at));}
+                }
                 self.labels.push((fold(&track.title), group_at, at));
             }
             for item in &group.collections {
@@ -196,6 +250,22 @@ fn search_index_timings() {
     let warm = start.elapsed() / 1000;
     timings.sort_unstable();
     eprintln!("LOOKUP rows={n} cold={cold:?} median_ns={} p95_ns={} average={warm:?}",timings[499],timings[949]);
+}
+
+#[tokio::test]
+async fn local_answers_before_network_and_does_not_cross_accounts(){
+    let local=LocalSearch::new("mock".into());
+    let titles=["Ёж","Еж (Live)","Ёж","🎧 Mix","Home"];
+    let tracks=titles.into_iter().enumerate().map(|(i,title)|Track{id:i.to_string(),store:"ru".into(),title:title.into(),..Default::default()}).collect();
+    local.disk.set(Some(library_song_page(tracks))).ok().unwrap();
+    for (term,count) in [("еж",3),("Ёж",3),("🎧",1),("HOME",1)]{
+        let query=ViewQuery::Search(term.to_owned(),true);
+        let page=local.lookup(&query,None).await.unwrap();
+        assert_eq!(page.groups.last().unwrap().tracks.len(),count);
+    }
+    let different=LocalSearch::new("other".into());
+    different.disk.set(None).ok().unwrap();
+    assert!(different.lookup(&ViewQuery::Search("еж".into(),false),None).await.is_none());
 }
 
 #[test]

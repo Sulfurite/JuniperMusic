@@ -142,6 +142,16 @@ impl Matches {
         if id != self.id { return; }
         match result {
             Ok(tracks) => {
+                let previous=self.selected.checked_sub(self.actions.len()).and_then(|i|self.tracks.get(i));
+                let mut tracks=tracks;
+                if let Some(song)=previous{
+                    let index=tracks.iter().position(|t|t.same_song(song)).unwrap_or_else(||{
+                        if tracks.len()==LIMIT {tracks.pop();}
+                        tracks.push(song.clone());
+                        tracks.len()-1
+                    });
+                    self.selected=index+self.actions.len();
+                }
                 self.tracks = tracks;
                 self.message = t("Ничего не найдено");
             }

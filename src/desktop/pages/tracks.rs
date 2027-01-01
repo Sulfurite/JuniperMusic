@@ -808,3 +808,63 @@ pub(super) fn FavoriteMark() -> Element {
         }
     }
 }
+
+#[component]
+pub(super) fn SmartTracks(tracks:TrackSource)->Element {
+    let ui=use_context::<Ui>();
+    let _=ui.structure.read();
+    let mut selected=use_signal(||None::<usize>);
+    let mut expanded=use_signal(||false);
+    let options=[t("Давно не слушал"),t("Недавно добавил"),t("Любимые офлайн"),t("Пропускаю слишком часто")];
+    let filters=[t("Давно не слушал"),t("Недавно добавил"),t("В избранном"),t("Загружено"),t("Пропускаю слишком часто")];
+    let sort=[t("Сначала давно прослушанные"),t("Сначала новые"),t("Название"),t("По числу пропусков")];
+    let player=ui.player.peek();
+    let active=selected();
+    let slot=active.unwrap_or(0);
+    let rule=player.settings.smart_lists.0[slot];
+    let filtered=if active.is_some(){
+        let _=ui.queue.read();
+        let saved=player.offline.entries.iter().map(|e|e.track.id.as_str()).collect();
+        Some(rule.select(&tracks,&player.settings.queue,&saved,|t|player.remote_favorite(t),time::OffsetDateTime::now_utc().unix_timestamp()))
+    }else{None};
+    rsx!{
+        button { class:"queue-clear","aria-expanded":expanded().to_string(), onclick:move |_|{
+            expanded.toggle(); if !expanded(){selected.set(None);}
+        }, {t("Умные плейлисты")} }
+        if expanded(){
+            div {class:"stats-card",style:"display:flex;flex-flow:row wrap;gap:8px;align-items:center;",
+                for (i,item) in options.iter().enumerate(){
+                    button {class:"button","aria-pressed":(active==Some(i)).to_string(),onclick:move |_|selected.set(Some(i)),"{item}"}
+                }
+                if let Some((count,ref results))=filtered {
+                    p {class:"subtle",style:"width:100%;",{t("Медиатека, загрузки и измеренные прослушивания на этом устройстве. Неизвестные даты не учитываются.")}}
+                    button {class:"button", onclick:move |_|ui.settings(|s|s.smart_lists.0[slot].any = !rule.any),
+                        if rule.any {{t("Любое условие")}}else{{t("Все условия")}} }
+                    for (i,filter) in filters.iter().enumerate() {
+                        button {class:"button","aria-pressed":rule.enabled[i].to_string(),onclick:move |_|ui.settings(|s|s.smart_lists.0[slot].enabled[i] = !rule.enabled[i]),
+                            if rule.enabled[i] { "✓ " } "{filter}"
+                        }
+                    }
+                    for (i,label,n,max) in [(0,t("Дней"),rule.days,3650u16),(1,t("Пропусков"),rule.skips,100),(2,t("Лимит"),rule.limit,500)]{
+                        label { "{label} "
+                            input { r#type:"number", style:"width:68px;",min:"1",max:"{max}",value:"{n}",
+                                onchange:move |e| if let Ok(value)=e.value().parse::<u16>(){ui.settings(|s|{
+                                    let r=&mut s.smart_lists.0[slot];
+                                    let dest=match i{0=>&mut r.days,1=>&mut r.skips,_=>&mut r.limit};
+                                    *dest=value.clamp(1,max);
+                                })}
+                            }
+                        }
+                    }
+                    button {class:"button", onclick:move |_|ui.settings(|s|s.smart_lists.0[slot].sort=(rule.sort%4+1)%4), "{sort[usize::from(rule.sort%4)]}" }
+                    span {role:"status",{tf("Показано {} из {}",&[&results.len(),&count])}}
+                }
+            }
+        }
+        if let Some((_,results))=filtered {
+            Tracks { key:"smart-{slot}", tracks:results,table:true }
+        }else{
+            Tracks {tracks,table:true}
+        }
+    }
+}

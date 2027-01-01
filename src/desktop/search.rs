@@ -89,6 +89,25 @@ impl Search {
         self.request
     }
 
+    pub(super) fn invalidate(&mut self){
+        self.begin(false);
+        self.results=None;
+        self.picker=None;
+    }
+
+    pub(super) fn receive_for(&mut self,request:u64,result:Result<Arc<Page>,ApiError>,player:&Player){
+        if request!=self.request || !self.open{return;}
+        let old=(self.answered==request).then(||sections(self,player).into_iter().flat_map(|s|s.entries).nth(self.selected)).flatten();
+        self.receive(request,result);
+        if let Some(old)=old {
+            self.selected=sections(self,player).into_iter().flat_map(|s|s.entries).position(|item|match (&old,&item){
+                (Entry::Track(a),Entry::Track(b))=>a.same_song(b),
+                (Entry::Collection(a),Entry::Collection(b))=>a.kind==b.kind && a.id==b.id && a.store==b.store,
+                _=>item==old,
+            }).unwrap_or(0);
+        }
+    }
+
     pub(super) fn receive(&mut self, request: u64, result: Result<Arc<Page>, ApiError>) {
         if !self.open || request != self.request {
             return;
@@ -621,10 +640,11 @@ pub(super) fn SearchWindow() -> Element {
     let query = use_memo(move || {
         let _ = ui.structure.read();
         let search = search.read();
-        (search.open && !search.term().is_empty() && ui.player.peek().has_catalog())
-            .then(|| ViewQuery::Search(search.term().to_owned(), search.library))
+        let player=ui.player.peek();
+        (player.account_revision,(search.open && !search.term().is_empty() && (player.has_catalog() || player.offline_path.is_some()))
+            .then(|| ViewQuery::Search(search.term().to_owned(), search.library)))
     });
-    use_effect(move || request(ui, query()));
+    use_effect(move || request(ui, query().1));
     use_effect(move || {
         let _ = ui.structure.read();
         let stale = search.read().picker.as_ref().is_some_and(|picker| !picker.current(&ui.player.peek()));
@@ -744,7 +764,7 @@ fn Results() -> Element {
         div { id: LIST, class: "search-list", role: "listbox", "aria-label": t("Результаты поиска"),
             if !searching && search.picker.is_some() && !found {
                 div { class: "search-message", {t("Найдите и отметьте песни, которые хотите добавить.")} }
-            } else if searching && !player.has_catalog() {
+            } else if searching && !player.has_catalog() && player.offline_path.is_none() {
                 Disconnected {}
             } else if searching {
                 match &search.results {

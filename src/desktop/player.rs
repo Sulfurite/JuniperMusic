@@ -384,7 +384,8 @@ pub(super) struct Player {
     offline_queue: VecDeque<Track>,
     offline_request: u64,
     offline_writer: crate::offline::IndexWriter,
-    offline_path: Option<PathBuf>,
+    pub(super) offline_path: Option<PathBuf>,
+    pub(super) account_revision:u64,
     offline_failed: bool,
     pub(super) song_info_overrides: crate::catalog::SongInfoOverrides,
     edit_base: crate::catalog::SongInfoEdit,
@@ -536,6 +537,7 @@ impl Player {
             offline_cache_supported: None,
             offline: Default::default(),
             offline_path: None,
+            account_revision:0,
             offline_pending: HashSet::new(),
             offline_queue: VecDeque::new(),
             offline_request: 0,
@@ -674,7 +676,7 @@ impl Player {
                 .map(|artist| ViewQuery::ArtistSection(artist, section)),
             _ => None,
         };
-        let query = query.filter(|_| self.has_catalog());
+        let query = query.filter(|q| self.has_catalog() || (self.offline_path.is_some() && *q==ViewQuery::LibrarySongs));
         self.page = query.as_ref().and_then(|query| {
             let index = self.pages.iter().position(|(cached, _)| cached == query)?;
             let cached = self.pages.remove(index)?;
@@ -722,6 +724,7 @@ impl Player {
                     self.reset_downloads();
                     self.offline=Default::default();
                     self.offline_path=None;
+                    self.account_revision=self.account_revision.wrapping_add(1);
                 }
                 self.connection = connection;
                 if self.recovery.restart_login && !matches!(self.connection, Connection::Connecting(_))
@@ -754,6 +757,10 @@ impl Player {
                     }
                     self.seek = None;
                     self.clear_catalog();
+                }
+                if matches!(self.connection,Connection::Ready{store:None,..}) && self.offline_path.is_some()
+                    && self.view==View::Library && self.library_tab==LibraryTab::Songs {
+                    self.request_page(false);
                 }
                 if let Connection::Ready {
                     store: Some(store), ..
@@ -866,6 +873,8 @@ impl Player {
                 let path=crate::model::app_data().join("offline").join(format!("{scope}.json"));
                 if self.offline_path.as_ref()!=Some(&path) {
                     self.reset_downloads();
+                    self.account_revision=self.account_revision.wrapping_add(1);
+                    self.clear_catalog();
                     self.offline_path=Some(path.clone());
                     let source=if path.exists(){path}else{crate::offline::OfflineIndex::default_path()};
                     self.offline=crate::offline::OfflineIndex::load(&source);
