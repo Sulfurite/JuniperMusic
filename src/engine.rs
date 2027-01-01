@@ -2281,6 +2281,46 @@ mod tests {
     }
 
     #[tokio::test]
+    #[ignore = "times Quick Search through the engine with a temporary library and no network"]
+    async fn offline_first_result_timings() {
+        let n = std::env::var("JUNIPER_BENCH_ROWS")
+            .ok().and_then(|v| v.parse::<usize>().ok()).unwrap_or(10_000);
+        let root = std::env::var_os("JUNIPER_APP_DATA")
+            .filter(|s| !s.is_empty()).expect("set JUNIPER_APP_DATA to a temporary directory");
+        let folder = std::path::PathBuf::from(root).join("library-cache");
+        std::fs::create_dir_all(&folder).unwrap();
+        let file = tempfile::Builder::new().suffix(".json").tempfile_in(folder).unwrap();
+        let scope = file.path().file_stem().unwrap().to_str().unwrap().to_owned();
+        let tracks: Vec<_> = (0..n).map(|i| Track {
+            id: i.to_string(), title: format!("Track {i}"), store: "us".into(),
+            artist: format!("Artist {}", i % 500), album: format!("Record {}", i / 10),
+            ..Default::default()
+        }).collect();
+        serde_json::to_writer(std::io::BufWriter::new(file.as_file()), &tracks).unwrap();
+        drop(tracks);
+        let file = file.into_temp_path();
+        let bytes = std::fs::metadata(&file).unwrap().len();
+        let (tx, _rx) = std_mpsc::channel();
+        let mut actor = Actor::new(Events { tx, wake: Arc::new(|| {}) });
+        actor.local_search = Some(Arc::new(catalog::LocalSearch::new(scope)));
+        let mut timings = Vec::new();
+        for i in 0..=100 {
+            let term = ["track 999", "track 5", "track 123", "track 99"][i % 4];
+            let (reply, mut rx) = mpsc::unbounded_channel();
+            let query = ViewQuery::Search(term.to_owned(), true);
+            let start = std::time::Instant::now();
+            actor.catalog_command(Command::QuickSearch(Some((query, reply))));
+            let page = rx.recv().await.unwrap().unwrap();
+            timings.push(start.elapsed().as_micros());
+            assert!(page.groups.iter().flat_map(|g| &g.tracks)
+                .any(|t| t.title.to_lowercase().starts_with(term)));
+        }
+        let cold = timings.remove(0);
+        timings.sort_unstable();
+        eprintln!("FIRST rows={n} bytes={bytes} cold_us={cold} median_us={} p95_us={}", timings[49], timings[94]);
+    }
+
+    #[tokio::test]
     async fn quick_search_cancels_only_its_own_request_and_reports_missing_session() {
         let (tx, _rx) = std_mpsc::channel();
         let mut actor = Actor::new(Events { tx, wake: Arc::new(|| {}) });
