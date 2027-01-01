@@ -118,6 +118,9 @@ func (p *Player) schedule(j *job, resolver Resolver) (*deck, CrossfadeConfig) {
 	defer p.mu.Unlock()
 	p.promote(j)
 	cfg := p.Crossfade()
+	if cfg.Mode == CrossfadeModeAuto && (j.pair.Preserve == "album" || j.pair.Preserve == "natural") {
+		cfg = CrossfadeConfig{Mode: CrossfadeModeOff}
+	}
 	if j.nextID == "" || p.state.Status == "paused" || j.ctx.Err() != nil || p.job != j || j.pending != nil {
 		return nil, cfg
 	}
@@ -134,7 +137,7 @@ func (p *Player) schedule(j *job, resolver Resolver) (*deck, CrossfadeConfig) {
 	if j.next.buffered() && p.state.Format != nil && compatible(j.next.format, *p.state.Format) {
 		short := cfg.Mode == CrossfadeModeAuto && min(p.state.Duration, j.next.duration) < 20000
 		if cfg.Mode == CrossfadeModeOff || short {
-			j.stage = DSPStage{Kind: "gapless", Name: "Gapless"}
+			j.stage = DSPStage{Kind: "gapless", Name: "Gapless", Detail: j.pair.Preserve}
 		}
 	}
 	return j.next, cfg

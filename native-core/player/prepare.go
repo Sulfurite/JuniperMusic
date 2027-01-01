@@ -104,6 +104,7 @@ func (m *mixer) transition(a *deck, tail []byte, resolver Resolver, speed float6
 		p.mu.Unlock()
 		return finish(tail)
 	}
+	preserve := j.pair.Preserve
 	j.mixing = true
 	p.mu.Unlock()
 	rate, fs := int(f.SampleRate), frameSize(f)
@@ -161,7 +162,10 @@ func (m *mixer) transition(a *deck, tail []byte, resolver Resolver, speed float6
 	if len(r.mix) > 0 && plan.StartA*fs >= sent {
 		prefix = plan.StartA * fs
 	} else {
-		reason := ""
+		reason := plan.Reason
+		if cfg.Mode == CrossfadeModeOff {
+			reason = preserve
+		}
 		if len(r.mix) > 0 {
 			reason = "late"
 		}

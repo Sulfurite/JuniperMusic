@@ -6,6 +6,8 @@ import (
 )
 
 type Plan struct {
+	Reason, Alternative string
+
 	Kind                                            string
 	StartA, StartB, FramesA, FramesB, Frames, Beats int
 	BPMa, BPMb                                      float64
@@ -38,53 +40,7 @@ func PlanTransition(a, b Analysis, rate, manual int, durA, durB int64) Plan {
 	if manual > 0 {
 		return simple("fade", manual)
 	}
-	bpmA, bpmB := a.BPM, b.BPM
-	if bpmB > 1.5*bpmA {
-		bpmB /= 2
-	} else if bpmB*1.5 < bpmA {
-		bpmB *= 2
-	}
-	if min(a.Confidence, b.Confidence) > .32 && bpmA > 0 && math.Abs(bpmB/bpmA-1) <= .095 {
-		stepA, stepB := 60*float64(rate)/bpmA, 60*float64(rate)/bpmB
-		for _, beats := range []int{32, 16, 8} {
-			na, nb := int(math.Round(stepA*float64(beats))), int(math.Round(stepB*float64(beats)))
-			// Prefer phrase boundaries when nearby, otherwise align downbeats.
-			align := func(g Grid, step float64, limit int, back bool) int {
-				for _, stride := range []int{32, 4, 1} {
-					base := map[int]int{32: g.Phrase, 4: g.Downbeat, 1: g.Beat}[stride]
-					span := float64(stride) * step
-					k := float64(limit-base) / span
-					if back {
-						k = math.Floor(k)
-					} else {
-						k = math.Ceil(k)
-					}
-					at := base + int(math.Round(k*span))
-					if math.Abs(float64(limit-at)) <= step*3.99 {
-						return at
-					}
-				}
-				return limit
-			}
-			startA := align(a.Grid, stepA, a.OutA-na, true)
-			startB := align(b.Grid, stepB, b.FullB, false)
-			if startA < a.First || startB+nb > b.Last {
-				continue
-			}
-			if a.hole(startA, startA+na) || b.hole(startB, startB+nb) {
-				break
-			}
-			return Plan{"beat", startA, startB, na, nb, int(math.Round(float64(beats*120*rate) / (bpmA + bpmB))), beats, bpmA, bpmB}
-		}
-	}
-	p := simple("bass", 6)
-	if a.hole(p.StartA, a.Last) || b.hole(p.StartB, p.StartB+p.Frames) {
-		p = simple("fade", 2)
-		if a.hole(p.StartA, a.Last) || b.hole(p.StartB, p.StartB+p.Frames) {
-			return Plan{}
-		}
-	}
-	return p
+	return choose(a, b, rate)
 }
 
 // Forward/backward one-pole filtering cancels group delay in the overlap.

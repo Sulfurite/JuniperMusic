@@ -137,6 +137,7 @@ pub enum Command {
         generation: u64,
         track: Track,
         next: Option<Box<Track>>,
+        preserve: &'static str,
         position: u64,
         quality: Quality,
     },
@@ -154,7 +155,7 @@ pub enum Command {
     Volume(f32),
     Normalization(crate::model::Normalization),
     Crossfade(crate::model::CrossfadeMode, u8),
-    SetNext(u64, Option<String>, u64),
+    SetNext(u64, Option<String>, u64, &'static str),
     Relink(u64, Track),
     Equalizer(Box<crate::audio_eq::EqSettings>),
     RefreshDevices,
@@ -294,7 +295,7 @@ struct Resolved {
     position: u64,
     quality: Quality,
     result: Result<Track, ApiError>,
-    next_id: Option<(String, u64)>,
+    next_id: Option<(String, u64, &'static str)>,
     /// `result` carries a station id for `playRadio` instead of a song.
     station: bool,
 }
@@ -603,6 +604,7 @@ impl Actor {
                 generation,
                 track,
                 next,
+                preserve,
                 position,
                 quality,
             } => {
@@ -621,7 +623,7 @@ impl Actor {
                                     next.store.is_empty() || next.store == cat.store
                                 })
                         })
-                        .map(|next| (next.id, next.entry));
+                        .map(|next| (next.id, next.entry, preserve));
                     if let Some(catalog) =
                         catalog.filter(|c| !track.store.is_empty() && track.store != c.store)
                     {
@@ -773,7 +775,7 @@ impl Actor {
                     events.send(Event::Relinked(generation, track.store, track.id, result));
                 });
             }
-            Command::SetNext(generation, next, entry) => {
+            Command::SetNext(generation, next, entry, preserve) => {
                 if self.hello.as_ref().is_some_and(|h| h.two_deck)
                     && let Some(active) = &self.active
                     && active.generation == generation && !active.radio
@@ -782,6 +784,7 @@ impl Actor {
                     if self.hello.as_ref().is_some_and(|h| h.queue_entries) {
                         params["entry"] = json!(self.state.entry);
                         params["nextEntry"] = json!(entry);
+                        params["preserve"] = json!(preserve);
                     }
                     self.notify_control("setNext", Some(params)).await;
                 }
@@ -1816,7 +1819,8 @@ impl Actor {
                 params["entry"] = json!(track.entry);
                 params["nextEntry"] = json!(play.next_id.as_ref().map_or(0, |next| next.1));
             }
-            if let Some((next, _)) = play.next_id {
+            if let Some((next, _, preserve)) = play.next_id {
+                if !preserve.is_empty() { params["preserve"] = json!(preserve); }
                 params["nextTrackId"] = json!(next);
             }
             ("play", params)

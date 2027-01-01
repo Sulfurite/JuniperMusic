@@ -388,6 +388,7 @@ pub(super) struct Player {
     fade_out: Option<u64>,
     scheduled_next: Option<String>,
     scheduled_entry: u64,
+    preserve: &'static str,
     timing_attempt: u64,
     relinking: Option<String>,
     relink_attempted: Option<String>,
@@ -546,6 +547,7 @@ impl Player {
             fade_out: None,
             scheduled_next: None,
             scheduled_entry: 0,
+            preserve: "",
             timing_attempt: 0,
             relinking: None,
             relink_attempted: None,
@@ -2068,6 +2070,10 @@ impl Player {
         }
     }
 
+    fn preserve_join(&self) -> &'static str {
+        self.deck_candidate().map_or("", |t| self.settings.queue.preserve_join(t, self.settings.shuffle))
+    }
+
     fn sync_next(&mut self) {
         if !self.state.two_deck || !matches!(self.state.status, Playback::Playing | Playback::Paused | Playback::Buffering) {
             return;
@@ -2075,10 +2081,12 @@ impl Player {
         self.identify_pair();
         let entry = self.deck_candidate().map_or(0, |t| t.entry);
         let next = self.deck_candidate().map(|t| self.playback_id(t));
-        if next != self.scheduled_next.as_deref() || entry != self.scheduled_entry {
+        let preserve = self.preserve_join();
+        if next != self.scheduled_next.as_deref() || entry != self.scheduled_entry || self.preserve != preserve {
             self.scheduled_next = next.map(str::to_owned);
             self.scheduled_entry = entry;
-            self.send(Command::SetNext(self.generation, self.scheduled_next.clone(), entry));
+            self.preserve = preserve;
+            self.send(Command::SetNext(self.generation, self.scheduled_next.clone(), entry, preserve));
         }
     }
 
@@ -2135,7 +2143,9 @@ impl Player {
         });
         self.scheduled_entry = next.as_ref().map_or(0, |t| t.entry);
         self.scheduled_next = next.as_ref().map(|t| t.id.clone());
+        self.preserve = self.preserve_join();
         self.send(Command::Play {
+            preserve: self.preserve,
             generation: self.generation,
             track,
             position,

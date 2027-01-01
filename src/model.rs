@@ -18,6 +18,14 @@ pub struct Track {
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub artist_ids: Vec<String>,
     pub album: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub release_id: String,
+    #[serde(default)]
+    pub disc_number: u32,
+    #[serde(default)]
+    pub track_number: u32,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub isrc: String,
     pub duration: u64,
     #[serde(default)]
     pub year: String,
@@ -69,6 +77,10 @@ impl PartialEq for Track {
             && self.artist == other.artist
             && self.artist_ids == other.artist_ids
             && self.album == other.album
+            && self.release_id == other.release_id
+            && self.disc_number == other.disc_number
+            && self.track_number == other.track_number
+            && self.isrc == other.isrc
             && self.duration == other.duration
             && self.year == other.year
             && self.release_date == other.release_date
@@ -237,6 +249,8 @@ fn valid_song_id(id: &str) -> bool {
 pub struct Queue {
     #[serde(skip_serializing_if = "Option::is_none")]
     list: Option<ListCursor>,
+    #[serde(skip)]
+    manual_current: bool,
     pub current: Option<Track>,
     pub upcoming: Vec<Track>,
     history: Vec<Track>,
@@ -251,6 +265,25 @@ pub struct Queue {
 }
 
 impl Queue {
+    pub fn preserve_join(&self, next: &Track, shuffle: bool) -> &'static str {
+        let Some(current) = &self.current else { return "" };
+        if !shuffle && !self.manual_current && !next.queued_by_user && !next.room_hint
+            && !current.release_id.is_empty() && current.release_id == next.release_id
+            && current.store == next.store && current.disc_number == next.disc_number
+            && current.track_number != 0 && current.track_number.checked_add(1) == Some(next.track_number)
+        {
+            return "album";
+        }
+        for t in [current, next] {
+            let category = t.genre.to_lowercase();
+            if ["spoken", "speech", "classical", "классич", "аудиокниг", "разговор", "concert"]
+                .iter().any(|term| category.contains(term))
+                || t.title.to_lowercase().contains("(live") || t.album.to_lowercase().contains(" live")
+            { return "natural"; }
+        }
+        ""
+    }
+
     pub fn playback_id<'a>(&'a self, track: &'a Track) -> &'a str {
         if track.in_catalog()
             && let Some(id) = self.catalog_replacements.get(&track.store).and_then(|ids| ids.get(&track.id))
@@ -351,6 +384,7 @@ impl Queue {
     }
 
     fn activate(&mut self, mut track: Track) -> Track {
+        self.manual_current = track.queued_by_user || track.room_hint;
         track.room_hint = false;
         track.queued_by_user = false;
         if let Some(last) = self.current.replace(track.clone())
@@ -2741,4 +2775,18 @@ mod position_tests {
         assert_eq!(off.crossfade_mode, CrossfadeMode::Off);
         assert_eq!(off.crossfade, 0);
     }
+}
+
+#[test]
+fn album_order_requires_a_release_and_ordered_entries() {
+    let a = Track { release_id:"r".into(), disc_number:1, track_number:1, ..Default::default() };
+    let mut b = Track { track_number:2, ..a.clone() };
+    let q = Queue { current:Some(a), ..Default::default() };
+    assert_eq!(q.preserve_join(&b,false),"album");
+    assert_eq!(q.preserve_join(&b,true),"");
+    b.queued_by_user=true;
+    assert_eq!(q.preserve_join(&b,false),"");
+    b.queued_by_user=false;
+    b.release_id="different".into();
+    assert_eq!(q.preserve_join(&b,false),"");
 }

@@ -441,6 +441,9 @@ struct Attributes {
     editorial_video: Option<EditorialVideo>,
     editorial_artwork: HashMap<String, serde_json::Value>,
     album_name: String,
+    track_number: Option<u32>,
+    disc_number: Option<u32>,
+    isrc: Option<String>,
     duration_in_millis: u64,
     artwork: Option<Artwork>,
     play_params: Option<PlayParameters>,
@@ -626,6 +629,15 @@ impl Resource {
                 .filter(|artist| artist.kind == "artists" && !artist.id.is_empty())
                 .map(|artist| artist.id.clone()).collect(),
             album: attributes.album_name.clone(),
+            release_id: self.relationships.get("albums").or_else(|| catalog?.relationships.get("albums"))
+                .and_then(|r| r.data.first()).map(|r| r.id.clone()).or_else(|| {
+                    let url = attributes.url.as_deref()?.split('?').next()?;
+                    let id = url.split_once("/album/")?.1.rsplit('/').next()?;
+                    (!id.is_empty() && id.bytes().all(|b| b.is_ascii_digit())).then(|| id.to_owned())
+                }).unwrap_or_default(),
+            disc_number: attributes.disc_number.or_else(|| catalog?.attributes.disc_number).unwrap_or_default(),
+            track_number: attributes.track_number.or_else(|| catalog?.attributes.track_number).unwrap_or_default(),
+            isrc: attributes.isrc.clone().or_else(|| catalog?.attributes.isrc.clone()).unwrap_or_default(),
             duration: attributes.duration_in_millis,
             year: attributes.release_date.get(..4).unwrap_or_default().into(),
             release_date: attributes.release_date.clone(),

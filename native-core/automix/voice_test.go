@@ -72,3 +72,40 @@ func TestVoiceAblation(t *testing.T) {
 	}
 	t.Log("errors/560", failures)
 }
+
+func TestLabelledVoices(t *testing.T) {
+	const rate = 8000
+	x := rhythm(rate, 120, 24)
+	base := Analyze(x, rate, 1)
+	profile := Describe(x, rate, 1)
+	for _, c := range []struct {
+		name     string
+		a, b     [2]int64
+		wantLong bool
+	}{
+		{"separate", [2]int64{9500, 12500}, [2]int64{10500, 14000}, true},
+		{"simultaneous", [2]int64{14000, 18000}, [2]int64{6000, 10000}, false},
+		{"first syllable", [2]int64{20000, 24000}, [2]int64{0, 2200}, false},
+		{"dense rap", [2]int64{8000, 23700}, [2]int64{300, 15000}, false},
+		{"held note", [2]int64{14000, 24000}, [2]int64{8000, 9000}, false},
+	} {
+		apply := func(r [2]int64) Analysis {
+			x := base
+			x.Profile = profile.Fuse(Timing{Spans: [][4]int64{{r[0], r[1], 0, 95}}}, 0, rate)
+			return x
+		}
+		p := PlanTransition(apply(c.a), apply(c.b), rate, 0, 32000, 32000)
+		// Equal tempi: annotation is projected independently, sample by sample.
+		conflict := 0
+		for i := 0; i < p.Frames; i++ {
+			a, b := int64((p.StartA+i)*1000/rate), int64((p.StartB+i)*1000/rate)
+			if a >= c.a[0] && a < c.a[1] && b >= c.b[0] && b < c.b[1] {
+				conflict++
+			}
+		}
+		t.Logf("%s %.2fs conflict %d frames %s", c.name, float64(p.Frames)/rate, conflict, p.Reason)
+		if conflict != 0 || (p.Frames > 12*rate) != c.wantLong {
+			t.Error(c.name, p)
+		}
+	}
+}
