@@ -2,6 +2,7 @@ package automix
 
 import (
 	"math"
+	"slices"
 	"testing"
 )
 
@@ -159,6 +160,58 @@ func TestCoherenceAndMono(t *testing.T) {
 			if math.Abs(float64(v)) > .46 {
 				t.Fatal("gain", sign, v)
 			}
+		}
+	}
+}
+
+// Measure the *rendered* pulse trains independently. No planner confidence,
+// score, source projection or timing metadata enters the onset detector.
+func TestRenderedBeatAlignment(t *testing.T) {
+	for _, rate := range []int{8000, 44100, 48000} {
+		a, b := rhythm(rate, 120, 24), rhythm(rate, 124, 24)
+		plan := PlanTransition(Analyze(a, rate, 1), Analyze(b, rate, 1), rate, 0, 32000, 32000)
+		if plan.Kind != "beat" {
+			t.Fatalf("no beat plan at %d: %+v", rate, plan)
+		}
+		stereo := func(mono []float32, side int) []float32 {
+			out := make([]float32, len(mono)*2)
+			for i, v := range mono {
+				out[2*i+side] = v
+			}
+			return out
+		}
+		pcm := plan.Mix(stereo(a, 0), stereo(b, 1), rate, 2)
+		detect := func(side int) []int {
+			var at []int
+			last := -rate
+			for i := plan.Frames / 4; i < plan.Frames*3/4; i++ {
+				if i-last < rate/3 || pcm[2*i+side]-pcm[2*i+side-2] < .11 {
+					continue
+				}
+				at = append(at, i)
+				last = i
+			}
+			return at
+		}
+		x, y := detect(0), detect(1)
+		var delta []int
+		for _, i := range x {
+			best := rate
+			for _, j := range y {
+				best = min(best, int(math.Abs(float64(i-j))))
+			}
+			if best < rate/4 {
+				delta = append(delta, best)
+			}
+		}
+		slices.Sort(delta)
+		if len(delta) < 12 {
+			t.Fatalf("paired %d of %d and %d", len(delta), len(x), len(y))
+		}
+		p95 := 1000 * float64(delta[(len(delta)*95-1)/100]) / float64(rate)
+		t.Logf("rate=%d measured=%d p50=%.2f ms p95=%.2f ms", rate, len(delta), 1000*float64(delta[len(delta)/2])/float64(rate), p95)
+		if p95 > 45 {
+			t.Error("attacks not locked", delta)
 		}
 	}
 }
