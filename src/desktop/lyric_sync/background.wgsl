@@ -115,5 +115,12 @@ fn fragment(in: Varying) -> @location(0) vec4<f32> {
     if (params.aspects.w > 0.0) {
         color = grain(color, in.position.xy, params.aspects.w);
     }
-    return vec4<f32>(clamp(color, vec3<f32>(0.0), vec3<f32>(1.0)), 1.0);
+    // Evaluate the final moving pixel after blur, crossfade, poster and
+    // grain. Limit only the bright parts under words. The continuous curve
+    // and existing cover fade avoid switching between text colours.
+    color = clamp(color, vec3<f32>(0.0), vec3<f32>(1.0));
+    let words = smoothstep(params.poster.w - 0.08, params.poster.w, in.uv.x);
+    let light = dot(color * color, vec3<f32>(0.2126, 0.7152, 0.0722));
+    let shade = sqrt(0.155 / max(0.155, light));
+    return vec4<f32>(color * mix(1.0, shade, words), 1.0);
 }

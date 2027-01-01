@@ -208,6 +208,7 @@ pub(in crate::desktop) fn LyricsBackdrop(
     animated: bool,
     blur: f64,
     fps: u8,
+    #[props(default)] words_left:f32,
     #[props(default)] grain: bool,
     #[props(default)] poster: Option<String>,
 ) -> Element {
@@ -225,6 +226,6 @@ pub(in crate::desktop) fn LyricsBackdrop(
         return rsx! {};
     };
     {
-        rsx! { super::background::NativeBackdrop { source, dynamic: mode == LyricsBackground::Dynamic, animated, blur, fps, grain, poster } }
+        rsx! { super::background::NativeBackdrop { source, dynamic: mode == LyricsBackground::Dynamic, animated, blur, fps, grain, poster, words_left } }
     }
 }

@@ -54,6 +54,7 @@ pub(in crate::desktop) fn LyricsStage() -> Element {
             if let Some(backdrop) = backdrop {
                 super::super::lyric_sync::LyricsBackdrop { mode: backdrop.mode, art: track.and_then(|track| crate::covers::artwork(&player.settings, track)),
                     artist: backdrop.artist, animated: backdrop.animated, blur: backdrop.blur, fps: backdrop.fps,
+                    words_left:crate::art::words_left(options.artwork),
                     grain: backdrop.grain, poster: poster.then(|| track.and_then(|track| crate::covers::artwork(&player.settings, track))).flatten() }
             }
             // Over the artwork background the shader draws the poster; over the theme's colour

@@ -102,6 +102,13 @@ fn write_cache(index: &Mutex<Option<ArtworkIndex>>, extension: &str, path: &Path
 
 /// The artwork's dominant colour, weighted toward saturated pixels.
 ///
+/// Left edge of the text column in the full-screen grid. Hidden covers
+/// and the narrow lyrics panel use the whole canvas.
+pub(crate) fn words_left(art:crate::model::LyricStageArtwork)->f32{
+    use crate::model::LyricStageArtwork::*;
+    match art {Left=>1.0/2.08,Poster=>0.45,_=>0.0}
+}
+
 /// Samples a 20×20 thumbnail; each opaque pixel counts `12 + max - min` times, so
 /// vivid colours lead and greyscale art still yields its average tone.
 pub(crate) fn cover_tone(bytes: &[u8]) -> Option<[u8; 3]> {
@@ -225,5 +232,31 @@ mod tone_tests {
     #[test]
     fn transparent_art_has_no_tone() {
         assert_eq!(cover_tone(&png(|_| [255, 0, 0, 0])), None);
+    }
+}
+
+#[test]
+fn words_keep_readable_contrast_on_light_dark_patterned_and_moving_frames(){
+    // Same sRGB-domain bound as the final pass of background.wgsl.
+    let luminance=|rgb:[f32;3]|{
+        let [r,g,b]=rgb.map(|c| if c<=0.04045 {c/12.92}else{((c+0.055)/1.055).powf(2.4)});
+        0.2126*r+0.7152*g+0.0722*b
+    };
+    let white=luminance([245./255.,246./255.,251./255.]);
+    let mut previous=0.;
+    for i in 0..=255{
+        let gray=i as f32/255.;
+        for rgb in [[gray;3],[1.,gray,0.],[gray,0.,1.],[0.,gray,0.],[0.06;3]]{
+            let [r,g,b]=rgb;
+            let l=0.2126*r*r+0.7152*g*g+0.0722*b*b;
+            let gain=(0.155/l.max(0.155)).sqrt();
+            let bg=luminance(rgb.map(|c|c*gain));
+            assert!((white+0.05)/(bg+0.05)>=4.5);
+            if l<=0.155{assert_eq!(gain,1.);}
+            if rgb==[gray;3]{
+                assert!((bg-previous).abs()<0.005);
+                previous=bg;
+            }
+        }
     }
 }

@@ -50,6 +50,7 @@ pub(super) fn NativeBackdrop(
     blur: f64,
     fps: u8,
     grain: bool,
+    words_left:f32,
     poster: Option<String>,
 ) -> Element {
     let window = shell::use_window();
@@ -62,6 +63,8 @@ pub(super) fn NativeBackdrop(
     let fixture_art = None::<Arc<image::RgbaImage>>;
     let motion = use_hook(|| Rc::new(Cell::new((dynamic, animated))));
     motion.set((dynamic, animated));
+    let words=use_hook(||Rc::new(Cell::new(words_left)));
+    words.set(words_left);
     let grain_cell = use_hook(|| Rc::new(Cell::new(grain)));
     if grain_cell.get() != grain {
         grain_cell.set(grain);
@@ -206,6 +209,7 @@ pub(super) fn NativeBackdrop(
         motion,
         speed,
         grain: grain_cell,
+        words,
         poster: poster_ready,
         gpu: None,
     });
@@ -221,6 +225,7 @@ struct Painter {
     motion: Rc<Cell<(bool, bool)>>,
     speed: Rc<Cell<f32>>,
     grain: Rc<Cell<bool>>,
+    words: Rc<Cell<f32>>,
     poster: Rc<RefCell<Option<Arc<image::RgbaImage>>>>,
     gpu: Option<Gpu>,
 }
@@ -284,7 +289,7 @@ impl CustomPaintSource for Painter {
         let grain = if self.grain.get() { GRAIN } else { 0.0 };
         let poster = self.poster.borrow().clone();
         match checked_gpu(&device, || {
-            gpu.paint(ctx, width, height, art, self.motion.get(), speed, grain, poster)
+            gpu.paint(ctx, width, height, art, self.motion.get(), speed, grain, poster,self.words.get())
         }).flatten() {
             Some(handle) => Some(handle),
             None => {
@@ -385,6 +390,7 @@ impl Gpu {
         speed: f32,
         grain: f32,
         poster: Option<Arc<image::RgbaImage>>,
+        words_left:f32,
     ) -> Option<TextureHandle> {
         let gpu = self;
         let changed = gpu.seen.as_ref().is_none_or(|old| !Arc::ptr_eq(old, &art));
@@ -422,7 +428,7 @@ impl Gpu {
             poster_alpha,
             gpu.poster.as_ref().map_or(1.0, |poster| poster.aspect),
             POSTER_SHARE,
-            0.0,
+            words_left,
         ];
         let limit = if gpu.poster.is_some() {
             POSTER_FRAME_PIXELS
