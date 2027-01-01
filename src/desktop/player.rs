@@ -1852,7 +1852,7 @@ impl Player {
         if self.settings.normalization != crate::model::Normalization::Off {
             self.send(Command::Normalization(self.settings.normalization));
         }
-        if self.settings.eq.enabled {
+        if self.settings.eq.enabled || self.settings.eq.night {
             self.send(Command::Equalizer(Box::new(self.settings.eq.clone())));
         }
     }

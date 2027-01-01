@@ -237,6 +237,7 @@ impl SignalPath {
         if !self.is_lossless(){return Some(t("Источник с потерями."));}
         if let Some(stage)=self.dsp.iter().find(|s|s.kind!="gapless"){
             return Some(match stage.kind.as_str(){
+                "night"=>t("Включён ночной режим."),
                 "volume"=>t("Громкость плеера отличается от 100 %."),
                 "equalizer"=>t("Включён эквалайзер."),
                 "normalization"=>t("Включена нормализация."),
@@ -427,6 +428,7 @@ fn localize_dsp_stage(stage: &DspStage) -> (String, String) {
             }).collect::<Vec<_>>().join(" · ");
             (stage.name.clone(), detail)
         }
+        "night" => (t("Ночной режим").to_owned(),stage.detail.clone()),
         "volume" => (t("Громкость").to_owned(),stage.detail.clone()),
         "resample" => (t("Передискретизация").to_owned(),stage.detail.clone()),
         "normalization" => (t("Нормализация громкости").to_owned(), stage.detail.clone()),

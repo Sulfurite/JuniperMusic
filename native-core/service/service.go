@@ -233,6 +233,7 @@ func (s *Server) Call(ctx context.Context, r Request) (any, error) {
 		Current     bool     `json:"current"`
 		Exclusive   bool     `json:"exclusive"`
 		Enabled     bool     `json:"enabled"`
+		Night       bool     `json:"night"`
 		PreampDB    float64  `json:"preampDb"`
 		Bands       []struct {
 			Enabled *bool   `json:"enabled"`
@@ -369,6 +370,7 @@ func (s *Server) Call(ctx context.Context, r Request) (any, error) {
 			}
 		}
 		return true, s.player.SetEqualizer(player.EQConfig{
+			Night:    p.Night,
 			Enabled:  p.Enabled,
 			PreampDB: p.PreampDB,
 			Bands:    bands,

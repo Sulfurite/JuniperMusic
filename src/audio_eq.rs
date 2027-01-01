@@ -141,6 +141,7 @@ pub fn builtin_presets() -> Vec<EqPreset> {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct EqSettings {
+    pub night:bool,
     pub enabled: bool,
     pub active_preset: String,
     pub preamp_db: f64,
@@ -154,6 +155,7 @@ impl Default for EqSettings {
     fn default() -> Self {
         Self {
             enabled: false,
+            night:false,
             active_preset: "flat".into(),
             preamp_db: 0.0,
             bands: standard_10_bands([0.0; 10]),
@@ -392,6 +394,7 @@ impl EqSettings {
             })
             .collect();
         json!({
+            "night":self.night,
             "enabled": self.enabled,
             "preampDb": self.preamp_db.clamp(MIN_PREAMP_DB, MAX_PREAMP_DB),
             "bands": bands,

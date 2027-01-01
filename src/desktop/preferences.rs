@@ -1463,6 +1463,10 @@ fn AudioSettings() -> Element {
     rsx! {
         Group { title: t("Звук"),
             VolumeSetting {}
+            Switch { label:t("Ночной режим"),hint:t("Смягчает громкие звуки и приподнимает тихие. Действует на оба канала."),
+                checked:player.settings.eq.night, disabled:player.equalizer_supported==Some(false),
+                change:move |enabled|ui.update(|p|{p.settings.eq.night=enabled;p.sync_equalizer();}),
+            }
             SettingRow { label: t("Нормализация громкости"), dropdown: true,
                 hint: if player.normalization_supported == Some(false) {
                     t("Для нормализации обновите Native Core из полного архива Juniper Music.")

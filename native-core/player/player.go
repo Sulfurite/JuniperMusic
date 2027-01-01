@@ -410,6 +410,9 @@ func (p *Player) State() State {
 		if stage, ok := p.eqConfig.Load().DSPStage(); ok {
 			extra = append(extra, stage)
 		}
+		if cfg := p.eqConfig.Load(); cfg != nil && cfg.Night {
+			extra = append(extra, DSPStage{Kind: "night", Name: "Night", Detail: "2:1 · −20 dBFS"})
+		}
 		if s.Volume != 100 {
 			extra = append(extra, DSPStage{Kind: "volume", Name: "Volume", Detail: fmt.Sprintf("%.1f%%", s.Volume)})
 		}

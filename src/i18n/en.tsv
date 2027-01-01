@@ -1416,3 +1416,6 @@ Shared использует микшер Windows.	Shared mode uses the Windows m
 Точный формат выхода не подтверждён.	Exact output format has not been confirmed.
 Открыть нужную настройку	Open relevant settings
 Передискретизация	Resampling
+Ночной режим	Night mode
+Включён ночной режим.	Night mode is on.
+Смягчает громкие звуки и приподнимает тихие. Действует на оба канала.	Softens loud sounds and lifts quiet passages. Both channels share one gain.

@@ -44,6 +44,7 @@ type EQBand struct {
 // EQConfig is an immutable equalizer configuration snapshot shared atomically
 // between RPC callers and the active playback goroutine.
 type EQConfig struct {
+	Night    bool     `json:"night"`
 	Enabled  bool     `json:"enabled"`
 	PreampDB float64  `json:"preampDb"`
 	Bands    []EQBand `json:"bands"`
@@ -113,6 +114,7 @@ func ValidateEQConfig(cfg EQConfig) (EQConfig, error) {
 		}
 	}
 	return EQConfig{
+		Night:    cfg.Night,
 		Enabled:  cfg.Enabled,
 		PreampDB: cfg.PreampDB,
 		Bands:    bands,
@@ -359,6 +361,7 @@ func (e *eqProcessor) processInterleaved(samples []float64) {
 // quantizing back to packed PCM. When both normalization and EQ are inactive
 // and settled, input PCM is returned unmodified for bit-exact transparency.
 type audioPipeline struct {
+	night     nightCompressor
 	format    codec.Format
 	width     int
 	channels  int
@@ -440,7 +443,8 @@ func (a *audioPipeline) process(cache *loudnessCache, pcm []byte, target int32, 
 		target = 0
 	}
 	a.eq.update(eqCfg)
-	eqActive := a.eq.active()
+	night := !a.allowNorm && eqCfg != nil && eqCfg.Night
+	eqActive := a.eq.active() || night || a.night.mix > 0
 
 	// Complete transparent bypass when neither normalization nor EQ is active and
 	// the lookahead buffer has drained back to exact unity gain.
@@ -489,6 +493,7 @@ func (a *audioPipeline) process(cache *loudnessCache, pcm []byte, target int32, 
 		}
 		// Run parametric EQ with unlimited float64 headroom before lookahead limiting.
 		a.eq.processInterleaved(a.floatBuf[startIdx:])
+		a.night.process(a.floatBuf[startIdx:], a.channels, a.format.SampleRate, night)
 	}
 
 	// Wait for the initial 400 ms loudness window on first play when normalizing.

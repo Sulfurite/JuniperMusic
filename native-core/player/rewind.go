@@ -45,7 +45,7 @@ func (p *Player) rememberPCM(j *job, d *deck, pcm []byte, f codec.Format) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	eq := p.eqConfig.Load()
-	if j.pending != nil || j.mixing || p.targetLUFS.Load() != 0 || eq != nil && eq.Enabled || !compatible(f, d.format) || d.norm.level != nil {
+	if j.pending != nil || j.mixing || p.targetLUFS.Load() != 0 || eq != nil && (eq.Enabled || eq.Night) || !compatible(f, d.format) || d.norm.level != nil {
 		j.recent = recentPCM{}
 		return
 	}
@@ -59,7 +59,7 @@ func (p *Player) rewind(j *job, id, quality string, ms int64) *deck {
 	if j == nil || j.quality != quality || j.mixing || j.pending != nil || j.ctx.Err() != nil || p.targetLUFS.Load() != 0 {
 		return nil
 	}
-	if _, eq := p.eqConfig.Load().DSPStage(); eq {
+	if cfg := p.eqConfig.Load(); cfg != nil && (cfg.Enabled || cfg.Night) {
 		return nil
 	}
 	d := j.recent.deck
