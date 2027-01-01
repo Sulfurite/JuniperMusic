@@ -68,8 +68,12 @@ func (p Plan) Mix(a, b []float32, rate, ch int) []float32 {
 	y := b[p.StartB*ch : (p.StartB+p.FramesB)*ch]
 	var loA, loB []float32
 	if p.Kind == "beat" && p.BPMa != p.BPMb {
-		u := glide(x, p.Frames, rate, ch, 1, p.BPMb/p.BPMa)
+		// Independent, deterministic phase states. Run both channels of a
+		// deck together and parallelize only the two independent stretches.
+		left := make(chan []float32, 1)
+		go func(input []float32) { left <- glide(input, p.Frames, rate, ch, 1, p.BPMb/p.BPMa) }(x)
 		v := glide(y, p.Frames, rate, ch, p.BPMa/p.BPMb, 1)
+		u := <-left
 		if u == nil || v == nil {
 			return nil
 		}
@@ -94,10 +98,12 @@ func (p Plan) Mix(a, b []float32, rate, ch int) []float32 {
 	// Local RMS trim is bounded to +/-1.5 dB and vanishes at the
 	// endpoints. Normalized decks use unity trim (no second normalizer).
 	var xx, yy, xy float64
-	for i := range x {
-		xx += float64(x[i] * x[i])
-		yy += float64(y[i] * y[i])
-		xy += float64(x[i] * y[i])
+	if p.Reason != "manual" {
+		for i := range x {
+			xx += float64(x[i] * x[i])
+			yy += float64(y[i] * y[i])
+			xy += float64(x[i] * y[i])
+		}
 	}
 	rho := max(0., min(1., xy/math.Sqrt(max(1e-20, xx*yy))))
 	trim := 0.

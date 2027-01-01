@@ -216,7 +216,7 @@ func (p *Player) render(j *job, resolver Resolver, id, quality string, ahead *pr
 		for !d.done {
 			// Only hold the tail while the output has enough PCM. In particular
 			// never block on a network read with playable frames in hand.
-			for len(tail) > 0 && len(d.packets) == 0 && !d.complete.Load() {
+			for len(tail) > 0 && len(d.packets) == 0 && !d.complete.Load() && (m.clocked() || !d.offline) {
 				if m.cushion() < 450*time.Millisecond || (!d.offline && !m.clocked()) {
 					n := min(len(tail), blockFrames*fs)
 					if err := m.write(tail[:n], false); err != nil {

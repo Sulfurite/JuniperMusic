@@ -1,7 +1,11 @@
 package automix
 
 import (
+	"bytes"
+	"encoding/gob"
 	"fmt"
+	"os"
+	"path/filepath"
 	"reflect"
 	"syscall"
 	"testing"
@@ -64,8 +68,55 @@ func BenchmarkTransitionAnalysis(b *testing.B) {
 	}
 }
 
-// Uncached reference. The same benchmark can exercise disk-backed candidates
-// by changing only this adapter. Identity is deliberately ignored on the baseline.
-func AnalyzeWindow(_, _, _, _ string, pcm []float32, rate, channels int) Analysis {
-	return Analyze(pcm, rate, channels)
+var referenceCache Cache
+
+func AnalyzeWindow(profile, id, q, side string, pcm []float32, rate, channels int) Analysis {
+	return referenceCache.Analyze(profile+id, q, side, pcm, rate, channels, false)
+}
+
+// Temporary, test-only upper bound for a disk cache. No keys, PCM or words.
+func BenchmarkFeatureStorage(b *testing.B) {
+	const rate = 44100
+	x := rhythm(rate, 120, 24)
+	dir := b.TempDir()
+	file := filepath.Join(dir, "features.bin")
+	encode := func() {
+		a := Analyze(x, rate, 1)
+		a.Profile = Describe(x, rate, 1)
+		var buf bytes.Buffer
+		if err := gob.NewEncoder(&buf).Encode(a); err != nil {
+			b.Fatal(err)
+		}
+		if err := os.WriteFile(file, buf.Bytes(), 0600); err != nil {
+			b.Fatal(err)
+		}
+	}
+	encode()
+	for _, mode := range []string{"cold", "repeat", "disk-cold", "disk-repeat"} {
+		b.Run(mode, func(b *testing.B) {
+			var cache Cache
+			cache.Analyze("test", "q", "a", x, rate, 1, true)
+			b.ResetTimer()
+			for i := 0; i < b.N; i++ {
+				switch mode {
+				case "cold":
+					cache.Clear()
+					fallthrough
+				case "repeat":
+					cache.Analyze("test", "q", "a", x, rate, 1, true)
+				case "disk-cold":
+					encode()
+				case "disk-repeat":
+					data, err := os.ReadFile(file)
+					if err != nil {
+						b.Fatal(err)
+					}
+					var a Analysis
+					if err := gob.NewDecoder(bytes.NewReader(data)).Decode(&a); err != nil {
+						b.Fatal(err)
+					}
+				}
+			}
+		})
+	}
 }

@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"github.com/InkCitrus/apple-music-native-core/audio"
+	"github.com/InkCitrus/apple-music-native-core/automix"
 	"github.com/InkCitrus/apple-music-native-core/catalog"
 	"github.com/InkCitrus/apple-music-native-core/codec"
 	"github.com/InkCitrus/apple-music-native-core/native"
@@ -106,6 +107,7 @@ type keyStartup struct {
 }
 
 type Player struct {
+	features       automix.Cache
 	attempt        atomic.Uint64
 	renderCost     atomic.Int64
 	decoder        stream.DecoderQueue
@@ -1134,6 +1136,7 @@ func (p *Player) release(closed bool) {
 	p.keyStartup = nil
 	p.mu.Unlock()
 	p.decks.Wait()
+	p.features.Clear()
 	if startup != nil {
 		startup.cancel()
 		<-startup.done

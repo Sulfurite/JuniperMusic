@@ -67,7 +67,8 @@ func BenchmarkReadyMix(b *testing.B) {
 	for i := range times {
 		start := time.Now()
 		x, y := unpack(a, codec.Format{Bits: 16}), unpack(c, codec.Format{Bits: 16})
-		plan := automix.PlanTransition(automix.Analyze(x, rate, 2), automix.Analyze(y, rate, 2), rate, 0, 32000, 32000)
+		var cache automix.Cache
+		plan := automix.PlanTransition(cache.Analyze("a", "q", "tail", x, rate, 2, true), cache.Analyze("b", "q", "head", y, rate, 2, true), rate, 0, 32000, 32000)
 		data := pack(plan.Mix(x, y, rate, 2), codec.Format{Bits: 16})
 		if len(data) == 0 {
 			b.Fatal("no mix")

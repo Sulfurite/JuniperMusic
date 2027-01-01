@@ -29,6 +29,8 @@ func (m *mixer) cushion() time.Duration {
 	return time.Hour
 }
 
+var renderSlot = make(chan struct{}, 1)
+
 type preparedMix struct {
 	head, mix []byte
 	plan      automix.Plan
@@ -71,11 +73,16 @@ func (m *mixer) prepare(a, b *deck, tail []byte, cfg CrossfadeConfig, limit int)
 	}
 	m.setPhase(b, "analyzing")
 	x, y := unpack(tail, f), unpack(r.head[:n*fs], f)
-	left, right := automix.Analyze(x, rate, ch), automix.Analyze(y, rate, ch)
-	if cfg.Mode == CrossfadeModeAuto {
+	auto := cfg.Mode == CrossfadeModeAuto
+	var left, right automix.Analysis
+	if !auto {
+		left, right = automix.Edges(x, rate, ch), automix.Edges(y, rate, ch)
+	} else {
+		left = m.p.features.Analyze(a.id, a.quality, "tail", x, rate, ch, true)
+		right = m.p.features.Analyze(b.id, b.quality, "head", y, rate, ch, true)
 		origin := a.offset*int64(rate)/1000 + a.norm.framesIn*int64(rate)/int64(a.format.SampleRate) - int64(len(x)/ch)
-		left.Profile = automix.Describe(x, rate, ch).Fuse(b.timing[0], origin, rate)
-		right.Profile = automix.Describe(y, rate, ch).Fuse(b.timing[1], 0, rate)
+		left.Profile = left.Profile.Fuse(b.timing[0], origin, rate)
+		right.Profile = right.Profile.Fuse(b.timing[1], 0, rate)
 	}
 	r.plan = automix.PlanTransition(left, right, rate, cfg.Seconds, a.duration, b.duration)
 	r.plan.Normalized = m.p.targetLUFS.Load() != 0
@@ -131,7 +138,19 @@ func (m *mixer) transition(a *deck, tail []byte, resolver Resolver, speed float6
 	if limit > 0 && cfg.Mode != CrossfadeModeOff {
 		result := make(chan preparedMix, 1)
 		p.decks.Add(1)
-		go func() { defer p.decks.Done(); result <- m.prepare(a, b, tail, cfg, limit) }()
+		go func() {
+			defer p.decks.Done()
+			// Bound even the non-interruptible part of CGO across rapid skips.
+			select {
+			case renderSlot <- struct{}{}:
+				defer func() { <-renderSlot }()
+			case <-b.ctx.Done():
+				return
+			case <-j.ctx.Done():
+				return
+			}
+			result <- m.prepare(a, b, tail, cfg, limit)
+		}()
 		tick := time.NewTicker(5 * time.Millisecond)
 		defer tick.Stop()
 	wait:

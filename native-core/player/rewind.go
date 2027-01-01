@@ -44,8 +44,8 @@ func (p *Player) rememberPCM(j *job, d *deck, pcm []byte, f codec.Format) {
 	}
 	p.mu.Lock()
 	defer p.mu.Unlock()
-	_, eq := p.eqConfig.Load().DSPStage()
-	if j.pending != nil || j.mixing || p.targetLUFS.Load() != 0 || eq || !compatible(f, d.format) || d.norm.level != nil {
+	eq := p.eqConfig.Load()
+	if j.pending != nil || j.mixing || p.targetLUFS.Load() != 0 || eq != nil && eq.Enabled || !compatible(f, d.format) || d.norm.level != nil {
 		j.recent = recentPCM{}
 		return
 	}

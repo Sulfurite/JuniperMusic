@@ -16,7 +16,9 @@ type Analysis struct {
 	Hop                      int
 }
 
-func Analyze(pcm []float32, rate, channels int) Analysis {
+func Analyze(pcm []float32, rate, channels int) Analysis { return analyze(pcm, rate, channels, true) }
+func Edges(pcm []float32, rate, channels int) Analysis   { return analyze(pcm, rate, channels, false) }
+func analyze(pcm []float32, rate, channels int, grid bool) Analysis {
 	hop := max(1, rate/200)
 	a := Analysis{Hop: hop}
 	n := len(pcm) / channels
@@ -24,11 +26,20 @@ func Analyze(pcm []float32, rate, channels int) Analysis {
 	var peak float32
 	for i := range e {
 		x := pcm[i*hop*channels : min((i+1)*hop, n)*channels]
-		var sum float64
-		for _, v := range x {
-			sum += float64(v * v)
+		size := len(x)
+		var u, v, w, z float64
+		for len(x) >= 4 {
+			u += float64(x[0] * x[0])
+			v += float64(x[1] * x[1])
+			w += float64(x[2] * x[2])
+			z += float64(x[3] * x[3])
+			x = x[4:]
 		}
-		e[i] = float32(math.Sqrt(sum / float64(len(x))))
+		sum := u + v + w + z
+		for _, sample := range x {
+			sum += float64(sample * sample)
+		}
+		e[i] = float32(math.Sqrt(sum / float64(size)))
 		peak = max(peak, e[i])
 	}
 	a.Energy = e
@@ -47,7 +58,7 @@ func Analyze(pcm []float32, rate, channels int) Analysis {
 			a.OutA = min(n, (i+1)*hop)
 		}
 	}
-	if a.Last == 0 || len(e) < 1000 {
+	if !grid || a.Last == 0 || len(e) < 1000 {
 		return a
 	}
 	// Ignore small fluctuations in the RMS of a stationary tone as it
