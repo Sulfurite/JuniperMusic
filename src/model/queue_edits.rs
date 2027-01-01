@@ -158,7 +158,7 @@ impl Edits {
         self.push(
             q,
             Delta::Take((start..end).collect(), false),
-            "добавление",
+            crate::i18n::n_("добавление"),
             false,
         );
     }
@@ -168,7 +168,7 @@ impl Edits {
         }
         self.prepare(q);
         let inverse = Delta::Take(vec![index], false).invert(q);
-        self.push(q, inverse, "удаление", false);
+        self.push(q, inverse, crate::i18n::n_("удаление"), false);
     }
     pub fn clear(&mut self, q: &mut Queue, own: bool) {
         self.prepare(q);
@@ -179,7 +179,7 @@ impl Edits {
             .filter_map(|(i, t)| (t.queued_by_user == own).then_some(i))
             .collect();
         let inverse = Delta::Take(indices, !own).invert(q);
-        self.push(q, inverse, "очистку очереди", false);
+        self.push(q, inverse, crate::i18n::n_("очистку очереди"), false);
     }
     pub fn shift(&mut self, q: &mut Queue, i: usize, up: bool) {
         let Some(j) = (if up {
@@ -197,7 +197,7 @@ impl Edits {
         }
         self.prepare(q);
         let inverse = Delta::Move(i, j).invert(q);
-        self.push(q, inverse, "перестановку", false);
+        self.push(q, inverse, crate::i18n::n_("перестановку"), false);
     }
     pub fn label(&self, redo: bool) -> Option<&'static str> {
         (if redo { &self.future } else { &self.past })
