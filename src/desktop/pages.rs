@@ -420,10 +420,8 @@ fn PageBody(page: VisiblePage, view: View, tab: LibraryTab) -> Element {
                             if !group_tracks.is_empty() {
                                 if home {
                                     HomeTracks { label: title.clone(), tracks: group_tracks.iter().take(HOME_ROW).cloned().collect::<Vec<_>>() }
-                                } else if view==View::Library && tab==LibraryTab::Songs {
-                                    tracks::SmartTracks { key:"{index}-{title}",tracks:group_tracks }
                                 } else {
-                                    Tracks { key: "{index}-{title}", tracks: group_tracks, table: false,
+                                    Tracks { key: "{index}-{title}", tracks: group_tracks, table: view == View::Library && tab == LibraryTab::Songs,
                                         playlist: view == View::Collection && data.is_some_and(|item| item.kind.ends_with("playlists")),
                                         album_artist: album_artist.map(str::to_owned),
                                     }
