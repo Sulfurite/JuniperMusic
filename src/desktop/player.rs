@@ -404,6 +404,7 @@ pub(super) struct Player {
     fade_out: Option<u64>,
     scheduled_next: Option<String>,
     scheduled_entry: u64,
+    staged_entries:VecDeque<Track>,
     preserve: &'static str,
     timing_attempt: u64,
     pub(super) scan: Scan,
@@ -566,6 +567,7 @@ impl Player {
             fade_out: None,
             scheduled_next: None,
             scheduled_entry: 0,
+            staged_entries:Default::default(),
             preserve: "",
             timing_attempt: 0,
             scan: Default::default(),
@@ -1157,9 +1159,20 @@ impl Player {
                     self.stop();
                     return;
                 }
-                if let Some(track) = self.settings.queue.next_allowed(
-                    true, self.settings.repeat, self.settings.shuffle, &self.settings.blocked_artists,
-                ) {
+                // Mixed frames already accepted by the device cannot be withdrawn.
+                // Honor that exact occurrence even after a last-moment edit. Keep
+                // the replacement next in line rather than restarting it over B.
+                let committed=self.staged_entries.iter().find(|t|state.entry!=0 &&
+                    t.entry==state.entry && t.id==state.track_id).cloned();
+                let track=if let Some(row)=committed {
+                    let queue=&mut self.settings.queue;
+                    let index=queue.upcoming.iter().position(|t|t.entry==row.entry)
+                        .unwrap_or_else(||{queue.upcoming.push(row);queue.upcoming.len()-1});
+                    queue.jump(index)
+                }else{
+                    self.settings.queue.next_allowed(true,self.settings.repeat,self.settings.shuffle,&self.settings.blocked_artists)
+                };
+                if let Some(track) = track {
                     let track = self.playback_track(track);
                     if track.id == state.track_id && (state.entry == 0 || track.entry == state.entry) {
                         self.begin_song(&track, state.position);
@@ -2201,6 +2214,10 @@ impl Player {
             self.scheduled_next = next.map(str::to_owned);
             self.scheduled_entry = entry;
             self.preserve = preserve;
+            if let Some(t)=self.deck_candidate().cloned() {
+                self.staged_entries.push_front(self.media_track(t));
+                self.staged_entries.truncate(16);
+            }
             self.send(Command::SetNext(self.generation, self.scheduled_next.clone(), entry, preserve));
         }
     }
@@ -2220,6 +2237,7 @@ impl Player {
 
     fn begin_song(&mut self, track: &Track, position: u64) -> u64 {
         self.edits = Default::default();
+        self.staged_entries.clear();
         self.relinking = None;
         self.relink_attempted = None;
         self.cancel_interruption();
@@ -2273,6 +2291,7 @@ impl Player {
             self.playback_id(item).clone_into(&mut next.id);
             next
         });
+        if let Some(t)=&next {self.staged_entries.push_front(t.as_ref().clone());}
         self.scheduled_entry = next.as_ref().map_or(0, |t| t.entry);
         self.scheduled_next = next.as_ref().map(|t| t.id.clone());
         self.preserve = self.preserve_join();
@@ -3843,6 +3862,26 @@ mod tests {
 
     fn song(id: &str) -> Track {
         Track { id: id.to_owned(), store: "us".to_owned(), ..Track::default() }
+    }
+
+    #[test]
+    fn deleting_a_committed_copy_does_not_restart_the_new_next(){
+        let mut p=signed_in();
+        p.play_collection(vec![song("1"),song("2"),song("2"),song("3")],false);
+        let b=p.settings.queue.upcoming[0].clone();
+        let other=p.settings.queue.upcoming[1].entry;
+        let generation=p.generation;
+        p.state.two_deck=true;
+        p.state.status=Playback::Playing;
+        p.track_action(&b,TrackAction::Remove(0));
+        assert_eq!(p.scheduled_entry,other);
+        p.receive(Event::Advanced(generation,State{entry:b.entry,two_deck:true,status:Playback::Playing,
+            position:1400,track_id:b.id.clone(),..State::default()}));
+        assert_eq!(p.settings.queue.current.as_ref().unwrap().entry,b.entry);
+        assert_eq!(p.settings.queue.upcoming[0].entry,other);
+        assert_eq!(p.state.position,1400);
+        assert_eq!(p.generation,generation+1);
+        assert!(p.edits.label(false).is_none());
     }
 
     #[test]
