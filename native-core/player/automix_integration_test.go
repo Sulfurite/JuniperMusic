@@ -2,6 +2,8 @@ package player
 
 import (
 	"math"
+	"os"
+	"path/filepath"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -23,6 +25,7 @@ type probeSink struct {
 	maxSilence int
 	silence    int
 	mixed      int
+	capture    []byte
 }
 
 func (s *probeSink) Position() float64 { return float64(s.frames.Load()) / probeRate }
@@ -42,6 +45,9 @@ func (s *probeSink) Write(b []byte) error {
 				time.Sleep(time.Millisecond)
 			}
 		}
+	}
+	if s.capture != nil {
+		s.capture = append(s.capture, b...)
 	}
 	st := s.p.State()
 	mixed := false
@@ -99,6 +105,10 @@ func TestPreparedAutoMix(t *testing.T) {
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			s := &probeSink{}
+			dir := os.Getenv("JUNIPER_SYNTHETIC_AB")
+			if dir != "" {
+				s.capture = []byte{}
+			}
 			p := New(Config{Native: native.Config{Profile: t.TempDir()}, OpenOutput: func(codec.Format, float32) (Output, error) { return s, nil }})
 			defer p.Close()
 			s.p = p
@@ -172,6 +182,11 @@ func TestPreparedAutoMix(t *testing.T) {
 			case <-p.job.done:
 			case <-time.After(25 * time.Second):
 				t.Fatal("timeout")
+			}
+			if dir != "" {
+				if err := os.WriteFile(filepath.Join(dir, c.name+".s16"), s.capture, 0600); err != nil {
+					t.Fatal(err)
+				}
 			}
 			st := p.State()
 			t.Logf("AUTO %-14s %-46s mix=%.2fs total=%.2fs peak=%.4f clipped=%d silenceInMix=%.3fs", c.name, s.label, float64(s.mixed)/probeRate, s.Position(), float64(s.peak)/32768, s.rails, float64(s.maxSilence)/probeRate)
