@@ -1403,3 +1403,16 @@ AutoMix · Следующий трек не успел подготовитьс�
 Пропусков	Skips
 Лимит	Limit
 Показано {} из {}	Showing {} of {}
+Источник с потерями.	Lossy source.
+Громкость плеера отличается от 100 %.	Player volume differs from 100%.
+Включён эквалайзер.	Equalizer is on.
+Включена нормализация.	Normalization is on.
+Сейчас смешиваются два трека.	Two songs are being mixed.
+Изменена частота дискретизации.	Sample rate conversion is active.
+Обработка изменяет отсчёты PCM.	Processing changes PCM samples.
+Shared использует микшер Windows.	Shared mode uses the Windows mixer.
+Число каналов изменилось.	Channel count changed.
+Разрядность выхода ниже исходной.	Output bit depth is lower than the source.
+Точный формат выхода не подтверждён.	Exact output format has not been confirmed.
+Открыть нужную настройку	Open relevant settings
+Передискретизация	Resampling

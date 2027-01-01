@@ -230,13 +230,31 @@ impl SignalPath {
 
     /// Evaluates bit-perfect integrity from the reported source, DSP and output parameters.
     pub fn evaluate_bit_perfect(&self) -> bool {
-        self.bit_perfect
-            && self.is_lossless()
-            && self.is_exclusive()
-            && self.output.sample_rate > 0
-            && self.output.sample_rate == self.source.sample_rate
-            && (self.output.bits == 0 || self.output.bits >= self.source.bits)
-            && self.dsp.iter().all(|s| s.kind == "gapless")
+        self.blocker().is_none()
+    }
+
+    pub fn blocker(&self)->Option<&'static str>{
+        if !self.is_lossless(){return Some(t("Источник с потерями."));}
+        if let Some(stage)=self.dsp.iter().find(|s|s.kind!="gapless"){
+            return Some(match stage.kind.as_str(){
+                "volume"=>t("Громкость плеера отличается от 100 %."),
+                "equalizer"=>t("Включён эквалайзер."),
+                "normalization"=>t("Включена нормализация."),
+                "transition"=>t("Сейчас смешиваются два трека."),
+                "resample"=>t("Изменена частота дискретизации."),
+                _=>t("Обработка изменяет отсчёты PCM."),
+            });
+        }
+        if !self.is_exclusive(){return Some(t("Shared использует микшер Windows."));}
+        if self.is_resampled(){return Some(t("Изменена частота дискретизации."));}
+        if self.output.channels!=self.source.channels{return Some(t("Число каналов изменилось."));}
+        if self.output.bits>0 && self.output.bits<self.source.bits{return Some(t("Разрядность выхода ниже исходной."));}
+        if !self.bit_perfect || self.output.device_fallback || !self.output.exclusive_fallback.is_empty()
+            || self.output.bits==0 || self.source.bits==0 || self.source.sample_rate==0
+            || self.output.sample_rate==0 || self.output.channels==0 {
+            return Some(t("Точный формат выхода не подтверждён."));
+        }
+        None
     }
 
     pub fn badge(&self) -> Option<QualityBadge> {
@@ -306,7 +324,7 @@ impl SignalPath {
             }
         }
 
-        if self.is_resampled() {
+        if self.is_resampled() && !self.dsp.iter().any(|s|s.kind=="resample") {
             rows.push(StageRow {
                 kind: "resample",
                 title: t("Передискретизация ОС").to_owned(),
@@ -409,6 +427,8 @@ fn localize_dsp_stage(stage: &DspStage) -> (String, String) {
             }).collect::<Vec<_>>().join(" · ");
             (stage.name.clone(), detail)
         }
+        "volume" => (t("Громкость").to_owned(),stage.detail.clone()),
+        "resample" => (t("Передискретизация").to_owned(),stage.detail.clone()),
         "normalization" => (t("Нормализация громкости").to_owned(), stage.detail.clone()),
         "equalizer" => (t("Эквалайзер").to_owned(), stage.detail.clone()),
         "limiter" => (t("Лимитер пиков").to_owned(), stage.detail.clone()),
@@ -472,6 +492,12 @@ mod tests {
     fn bit_perfect_requires_lossless_exclusive_matching_rate_and_no_dsp() {
         let perfect = sample_path(("alac", 96_000, 24), ("exclusive", 96_000, 32), vec![], true);
         assert!(perfect.evaluate_bit_perfect());
+        let mut unknown=perfect.clone();
+        unknown.output.bits=0;
+        assert!(unknown.blocker().is_some());
+        unknown=perfect.clone();
+        unknown.output.channels=1;
+        assert!(unknown.blocker().is_some());
         let mut transition = perfect.clone();
         transition.dsp.push(serde_json::from_str(r#"{"kind":"gapless","name":"Gapless"}"#).unwrap());
         assert!(transition.evaluate_bit_perfect());

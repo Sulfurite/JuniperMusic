@@ -410,6 +410,9 @@ func (p *Player) State() State {
 		if stage, ok := p.eqConfig.Load().DSPStage(); ok {
 			extra = append(extra, stage)
 		}
+		if s.Volume != 100 {
+			extra = append(extra, DSPStage{Kind: "volume", Name: "Volume", Detail: fmt.Sprintf("%.1f%%", s.Volume)})
+		}
 		s.SignalPath = BuildSignalPath(s.Format, outInfo, s.OutputRate, s.Live, p.targetLUFS.Load(), extra...)
 	}
 	return s

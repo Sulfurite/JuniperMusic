@@ -91,8 +91,6 @@ func BuildSignalPath(format *codec.Format, info *audio.OutputInfo, outputRate fl
 		Mode:       "shared",
 		DeviceID:   "default",
 		DeviceName: "System Audio Output",
-		Channels:   format.Channels,
-		Bits:       format.Bits,
 	}
 	if outputRate > 0 && !math.IsNaN(outputRate) && !math.IsInf(outputRate, 0) {
 		out.SampleRate = uint32(math.Round(outputRate))
@@ -123,13 +121,15 @@ func BuildSignalPath(format *codec.Format, info *audio.OutputInfo, outputRate fl
 	isLossless := src.Codec == "alac"
 	isExclusive := out.Mode == "exclusive"
 	rateMatches := out.SampleRate > 0 && out.SampleRate == src.SampleRate
-	bitsPreserved := out.Bits == 0 || out.Bits >= src.Bits
+	confirmed := info != nil && info.SampleRate > 0 && info.Bits > 0 && info.Channels > 0 &&
+		info.Channels == src.Channels && !info.DeviceFallback && info.ExclusiveFallback == ""
+	bitsPreserved := src.Bits > 0 && out.Bits >= src.Bits
 	noAlteringDSP := len(dsp) == 0 || len(dsp) == 1 && dsp[0].Kind == "gapless"
 
 	return &SignalPath{
 		Source:     src,
 		DSP:        dsp,
 		Output:     out,
-		BitPerfect: isLossless && isExclusive && rateMatches && bitsPreserved && noAlteringDSP,
+		BitPerfect: confirmed && !live && isLossless && isExclusive && rateMatches && bitsPreserved && noAlteringDSP,
 	}
 }

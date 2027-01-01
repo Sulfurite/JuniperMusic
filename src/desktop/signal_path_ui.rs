@@ -95,6 +95,7 @@ pub(super) fn QualityBadge(#[props(default)] radio: bool) -> Element {
 
 #[component]
 fn SignalPathPopover(path: SignalPath, standby: Option<(&'static str, bool)>) -> Element {
+    let ui=use_context::<Ui>();
     let grade = path.grade();
     let stages = path.stages();
     let notices = path.fallback_notices();
@@ -132,6 +133,13 @@ fn SignalPathPopover(path: SignalPath, standby: Option<(&'static str, bool)>) ->
                 p { class: "signal-path-note", "data-tone": "bit-perfect",
                     {t("Поток передаётся на ЦАП без передискретизации и DSP-обработки.")}
                 }
+            }
+            if let Some(reason)=path.blocker(){
+                p {class:"signal-path-note","Bit-Perfect · {reason}"}
+                button {class:"queue-clear", onclick:move |_|{
+                    close_menu(ui);
+                    ui.update(|p|{p.audio_settings_request=1;p.navigate(super::View::Settings);});
+                },{t("Открыть нужную настройку")}}
             }
             for (idx, notice) in notices.iter().enumerate() {
                 p { key: "fb-{idx}", class: "signal-path-warning", role: "status", "{notice}" }

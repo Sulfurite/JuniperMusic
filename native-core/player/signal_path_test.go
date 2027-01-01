@@ -12,12 +12,12 @@ type stubInfoSink struct {
 	info audio.OutputInfo
 }
 
-func (s *stubInfoSink) Write([]byte) error  { return nil }
-func (s *stubInfoSink) Pause(bool) error    { return nil }
+func (s *stubInfoSink) Write([]byte) error   { return nil }
+func (s *stubInfoSink) Pause(bool) error     { return nil }
 func (s *stubInfoSink) Volume(float32) error { return nil }
-func (s *stubInfoSink) Position() float64   { return 0 }
-func (s *stubInfoSink) Abort()              {}
-func (s *stubInfoSink) Close() float64      { return 0 }
+func (s *stubInfoSink) Position() float64    { return 0 }
+func (s *stubInfoSink) Abort()               {}
+func (s *stubInfoSink) Close() float64       { return 0 }
 func (s *stubInfoSink) Info() audio.OutputInfo {
 	return s.info
 }
@@ -209,4 +209,19 @@ func TestPlayerOutputConfigAndSignalPathInState(t *testing.T) {
 		t.Fatalf("equalizer missing from signalPath: %+v", st.SignalPath)
 	}
 	close(j.done)
+}
+
+func TestSignalRequiresDeviceConfirmation(t *testing.T) {
+	f := codec.Format{Codec: "alac", Bits: 24, SampleRate: 48000, Channels: 2}
+	for _, info := range []*audio.OutputInfo{nil, {Mode: "exclusive", SampleRate: 48000, Channels: 2}, {Mode: "exclusive", SampleRate: 48000, Bits: 24, Channels: 1}} {
+		if BuildSignalPath(&f, info, 48000, false, 0).BitPerfect {
+			t.Fatal(info)
+		}
+	}
+	info := &audio.OutputInfo{Mode: "exclusive", SampleRate: 48000, Bits: 24, Channels: 2}
+	for _, kind := range []string{"volume", "normalization", "equalizer", "resample", "transition", "night"} {
+		if BuildSignalPath(&f, info, 48000, false, 0, DSPStage{Kind: kind}).BitPerfect {
+			t.Fatal(kind)
+		}
+	}
 }

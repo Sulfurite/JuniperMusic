@@ -191,6 +191,15 @@ pub(super) fn Preferences(connections: bool) -> Element {
         }
     });
     let mut search = use_signal(String::new);
+    use_effect(move ||{
+        let _=ui.structure.read();
+        let mut p=ui.player;
+        if p.peek().audio_settings_request!=0 {
+            p.write().audio_settings_request=0;
+            search.set(String::new());
+            category.set(Category::Playback);
+        }
+    });
     let mut expanded = use_signal(|| false);
     let indicator = if expanded() { "up" } else { "down" };
     let filter = search().trim().to_lowercase();
