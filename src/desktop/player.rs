@@ -880,8 +880,9 @@ impl Player {
                     self.account_revision=self.account_revision.wrapping_add(1);
                     self.clear_catalog();
                     self.offline_path=Some(path.clone());
-                    let source=if path.exists(){path}else{crate::offline::OfflineIndex::default_path()};
-                    self.offline=crate::offline::OfflineIndex::load(&source);
+                    self.offline = crate::offline::OfflineIndex::load_profile(
+                        &path, &crate::offline::OfflineIndex::default_path(),
+                    );
                     self.save_offline_index();
                 }
                 if self.offline_cache_supported==Some(true) {
@@ -2799,14 +2800,18 @@ impl Player {
 
     pub(super) fn download_track(&mut self, track: Track) {
         let track=self.media_track(track);
-        if !track.playable() || self.is_downloaded(&track.id) || self.is_downloading(&track.id) {
+        if !track.playable() {
             return;
         }
         if self.offline_cache_supported == Some(false) {
             self.notice(t("Для оффлайн-кэша обновите Native Core из полного архива Juniper Music."));
             return;
         }
-        self.offline.singles.insert(track.id.clone());
+        let added = self.offline.singles.insert(track.id.clone());
+        if self.is_downloaded(&track.id) || self.is_downloading(&track.id) {
+            if added { self.save_offline_index(); }
+            return;
+        }
         self.offline_queue.push_back(track);
         self.pump_offline_queue();
     }
@@ -2877,7 +2882,13 @@ impl Player {
 
     pub(super) fn download_tracks(&mut self,mut tracks:Vec<Track>){
         self.resolve_downloads(&mut tracks);
-        self.offline.singles.extend(tracks.iter().filter(|t|t.playable()).map(|t|t.id.clone()));
+        if self.offline_cache_supported != Some(false) {
+            let before = self.offline.singles.len();
+            self.offline.singles.extend(tracks.iter().filter(|t| t.playable()).map(|t| t.id.clone()));
+            // The entire selection may already belong to a group. In that case
+            // there is no download completion to persist the new ownership.
+            if self.offline.singles.len() != before { self.save_offline_index(); }
+        }
         self.queue_downloads(tracks);
     }
 
@@ -4084,6 +4095,31 @@ mod tests {
         p.receive(Event::OfflineDownloadFinished(p.offline_request, song("3"), quality, Ok(downloaded(512))));
         assert!(p.is_downloaded("3"));
         assert_ne!(p.notice.map(|n| n.0), Some(t("Трек сохранён для оффлайн-прослушивания.")));
+    }
+
+    #[test]
+    fn explicitly_saving_a_group_track_keeps_it_without_downloading_again() {
+        let mut p = signed_in();
+        let quality = p.settings.quality;
+        p.offline.group(crate::offline::Group {
+            key: "album".into(), name: "test".into(), quality,
+            tracks: vec![song("1"), song("2"), song("3")],
+        });
+        for id in ["1", "2", "3"] {
+            p.offline.upsert(crate::offline::OfflineTrackRecord {
+                track: song(id), quality, bytes: 42, downloaded_at: 7,
+            });
+        }
+        p.download_track(song("1"));
+        p.download_tracks(vec![song("2"), song("2")]);
+        assert!(p.offline_pending.is_empty() && p.offline_queue.is_empty());
+        assert_eq!(p.offline.summaries()[0].reclaim, 42);
+        let tmp = tempfile::tempdir().unwrap();
+        let path = tmp.path().join("index.json");
+        p.offline.save(&path).unwrap();
+        p.offline = crate::offline::OfflineIndex::load(&path);
+        p.remove_download_group("album");
+        assert!(p.is_downloaded("1") && p.is_downloaded("2") && !p.is_downloaded("3"));
     }
 
     #[test]

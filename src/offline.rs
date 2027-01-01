@@ -45,7 +45,7 @@ pub struct Summary {
 #[derive(Default)]
 pub struct IndexWriter {
     next: u64,
-    written: std::sync::Arc<std::sync::Mutex<u64>>,
+    written: std::sync::Arc<std::sync::Mutex<std::collections::HashMap<PathBuf, u64>>>,
 }
 
 impl IndexWriter {
@@ -54,9 +54,10 @@ impl IndexWriter {
         let revision = self.next;
         let written = self.written.clone();
         move || {
-            let mut last = written
+            let mut revisions = written
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
+            let last = revisions.entry(path.clone()).or_default();
             if revision > *last {
                 *last = revision;
                 if snapshot.save(&path).is_err() {
@@ -70,6 +71,42 @@ impl IndexWriter {
 impl OfflineIndex {
     pub fn default_path() -> PathBuf {
         app_data().join("offline-index.json")
+    }
+
+    /// The pre-group index has no account identifier. Preserve the original
+    /// file and let only the first profile import it, even across a restart
+    /// before the first asynchronous snapshot has been written.
+    pub fn load_profile(path: &Path, legacy: &Path) -> Self {
+        if path.exists() || !legacy.is_file() {
+            return Self::load(path);
+        }
+        let (Some(folder), Some(name)) = (path.parent(), path.file_name().and_then(|v| v.to_str()))
+        else {
+            return Self::default();
+        };
+        let marker = folder.join("legacy-owner");
+        if !marker.exists() {
+            let claim = || -> std::io::Result<()> {
+                std::fs::create_dir_all(folder)?;
+                for item in std::fs::read_dir(folder)? {
+                    if item?.path().extension().is_some_and(|ext| ext == "json") {
+                        return Ok(());
+                    }
+                }
+                let tmp = tempfile::NamedTempFile::new_in(folder)?;
+                std::fs::write(tmp.path(), name)?;
+                tmp.persist_noclobber(&marker).map_err(|e| e.error)?;
+                Ok(())
+            };
+            if claim().is_err() && !marker.exists() {
+                crate::journal::warn("offline", "could not mark the legacy index for migration");
+            }
+        }
+        if std::fs::read_to_string(marker).is_ok_and(|owner| owner == name) {
+            Self::load(legacy)
+        } else {
+            Self::default()
+        }
     }
 
     pub fn load(path: &Path) -> Self {
@@ -319,6 +356,30 @@ mod tests {
         index.retain_present(&["3".into(), "4".into()]);
         assert_eq!(index.summaries()[0].complete, 1);
         assert_eq!(index.groups[0].tracks.len(), 2);
+    }
+
+    #[test]
+    fn legacy_inventory_belongs_to_one_profile_and_writes_are_ordered_per_path() {
+        let dir = tempfile::tempdir().unwrap();
+        let legacy = dir.path().join("offline-index.json");
+        let first = dir.path().join("offline/first.json");
+        let second = dir.path().join("offline/second.json");
+        let original =
+            serde_json::to_vec(&serde_json::json!({"entries":[sample("1",42,0)]})).unwrap();
+        std::fs::write(&legacy, &original).unwrap();
+        let mut writer = IndexWriter::default();
+        let imported = OfflineIndex::load_profile(&first, &legacy);
+        assert!(imported.singles.contains("1"));
+        assert!(OfflineIndex::load_profile(&first, &legacy).contains("1"));
+        let a = writer.job(imported, first.clone());
+        let mut other = OfflineIndex::load_profile(&second, &legacy);
+        assert!(!other.contains("1"));
+        other.upsert(sample("2", 16, 1));
+        writer.job(other, second.clone())();
+        a();
+        assert_eq!(OfflineIndex::load(&first).entries, [sample("1", 42, 0)]);
+        assert_eq!(OfflineIndex::load(&second).entries, [sample("2", 16, 1)]);
+        assert_eq!(std::fs::read(legacy).unwrap(), original);
     }
 
     #[test]
