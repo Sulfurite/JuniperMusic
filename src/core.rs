@@ -180,6 +180,8 @@ pub struct Hello {
     pub two_deck: bool,
     #[serde(default, rename = "queueEntries")]
     pub queue_entries: bool,
+    #[serde(default, rename = "vocalTimings")]
+    pub vocal_timings: bool,
     #[serde(default, rename = "deviceManagement")]
     pub device_management: bool,
 }

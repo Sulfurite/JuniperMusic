@@ -68,6 +68,11 @@ func (m *mixer) prepare(a, b *deck, tail []byte, cfg CrossfadeConfig, limit int)
 	m.setPhase(b, "analyzing")
 	x, y := unpack(tail, f), unpack(r.head[:n*fs], f)
 	left, right := automix.Analyze(x, rate, ch), automix.Analyze(y, rate, ch)
+	if cfg.Mode == CrossfadeModeAuto {
+		origin := a.offset*int64(rate)/1000 + a.norm.framesIn*int64(rate)/int64(a.format.SampleRate) - int64(len(x)/ch)
+		left.Profile = automix.Describe(x, rate, ch).Fuse(b.timing[0], origin, rate)
+		right.Profile = automix.Describe(y, rate, ch).Fuse(b.timing[1], 0, rate)
+	}
 	r.plan = automix.PlanTransition(left, right, rate, cfg.Seconds, a.duration, b.duration)
 	if b.ctx.Err() != nil || r.plan.Frames == 0 {
 		return
@@ -194,4 +199,30 @@ func (m *mixer) transition(a *deck, tail []byte, resolver Resolver, speed float6
 		return nil, nil, err
 	}
 	return b, r.head[consumed*fs:], nil
+}
+
+func (p *Player) VocalTiming(attempt uint64, side int, timing automix.Timing) bool {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if attempt == 0 || side < 0 || side > 1 || p.job == nil || p.job.next == nil || p.job.mixing {
+		return false
+	}
+	b := p.job.next
+	if attempt != b.attempt {
+		return false
+	}
+	duration := p.state.Duration
+	if side == 1 {
+		duration = 0
+		select {
+		case <-b.ready:
+			duration = b.duration
+		default:
+		}
+	}
+	if !timing.Valid(duration) {
+		return false
+	}
+	b.timing[side] = timing
+	return true
 }

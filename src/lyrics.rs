@@ -6,6 +6,8 @@ use crate::{
 use serde::{Deserialize, Serialize};
 
 mod romanization;
+mod timing;
+pub(crate) use timing::Timing;
 pub(crate) mod spicy;
 mod ttml;
 pub(crate) mod custom;
@@ -178,14 +180,30 @@ struct Response {
 
 const USER_AGENT: &str = concat!("Juniper Music/", env!("CARGO_PKG_VERSION"));
 
-pub async fn fetch(
+#[derive(Clone, Default)]
+pub(crate) struct Request(std::sync::Arc<tokio::sync::OnceCell<Option<std::sync::Arc<Lyrics>>>>);
+
+impl Request {
+    pub async fn timed(&self, track: &Track, catalog: Option<&Catalog>, mode: SpicyMode) -> Option<std::sync::Arc<Lyrics>> {
+        self.0.get_or_init(|| async { primary(track, catalog, mode).await.map(std::sync::Arc::new) }).await.clone()
+    }
+
+    pub async fn display(&self, track: &Track, catalog: Option<&Catalog>, mode: SpicyMode)
+        -> Result<std::sync::Arc<Lyrics>, LyricsError>
+    {
+        if let Some(result) = self.timed(track, catalog, mode).await { return Ok(result); }
+        lrclib(track, catalog).await.map(std::sync::Arc::new)
+    }
+}
+
+async fn primary(
     track: &Track,
     catalog: Option<&Catalog>,
     mode: SpicyMode,
-) -> Result<Lyrics, LyricsError> {
+) -> Option<Lyrics> {
     let entry = custom::Entry::song(track);
     if let Ok(Some(lyrics)) = tokio::task::spawn_blocking(move || custom::kept(&entry)).await {
-        return Ok(lyrics);
+        return Some(lyrics);
     }
     let apple = async {
         match catalog {
@@ -193,7 +211,7 @@ pub async fn fetch(
             None => None,
         }
     };
-    let lyrics = match mode {
+    match mode {
         SpicyMode::Disabled => apple.await,
         SpicyMode::CommunityFirst => {
             let spicy = spicy::for_track(track);
@@ -217,11 +235,7 @@ pub async fn fetch(
                 select_source(apple, spicy::for_track(track).await, mode)
             }
         }
-    };
-    if let Some(lyrics) = lyrics {
-        return Ok(lyrics);
     }
-    lrclib(track, catalog).await
 }
 
 fn select_source(apple: Option<Lyrics>, spicy: Option<Lyrics>, mode: SpicyMode) -> Option<Lyrics> {

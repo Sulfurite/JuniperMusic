@@ -388,6 +388,7 @@ pub(super) struct Player {
     fade_out: Option<u64>,
     scheduled_next: Option<String>,
     scheduled_entry: u64,
+    timing_attempt: u64,
     relinking: Option<String>,
     relink_attempted: Option<String>,
     /// When playback stops by itself; set from the player's menu, for this run only.
@@ -545,6 +546,7 @@ impl Player {
             fade_out: None,
             scheduled_next: None,
             scheduled_entry: 0,
+            timing_attempt: 0,
             relinking: None,
             relink_attempted: None,
             sleep: None,
@@ -1151,6 +1153,7 @@ impl Player {
                 self.state = state;
                 self.synced = Instant::now();
                 self.check_catalog_id();
+                self.request_timings();
                 if self.radio.is_none() && self.settings.apple_play_activity && self.has_catalog() {
                     let now_ms = Self::now_ms();
                     match self.state.status {
@@ -1832,6 +1835,8 @@ impl Player {
     pub(super) fn clear_catalog(&mut self) {
         self.relinking = None;
         self.stage_motion.clear();
+        self.lyrics_cache.clear();
+        self.timing_attempt = 0;
         self.playlists.disconnect();
         self.artwork_uploading = None;
         self.authorized_devices = None;
@@ -2033,6 +2038,22 @@ impl Player {
             t.queued_by_user || t.room_hint || !t.blocked(&self.settings.blocked_artists))?;
         (next.playable() && (next.store.is_empty() || next.store == self.active_storefront())
             && self.markers_for(&next.id, next.duration).is_none()).then_some(next)
+    }
+
+    fn request_timings(&mut self) {
+        use crate::model::CrossfadeMode;
+        if self.settings.crossfade_mode != CrossfadeMode::Auto || self.state.attempt == 0
+            || self.timing_attempt == self.state.attempt || self.state.next_entry != self.scheduled_entry
+            || self.state.next_status == "trackUnavailable" { return; }
+        let (Some(a), Some(b)) = (&self.settings.queue.current, self.deck_candidate()) else { return };
+        if self.playback_id(b) != self.state.next_track_id { return; }
+        let mut pair = Box::new([a.clone(), b.clone()]);
+        for track in pair.iter_mut() { track.id = self.playback_id(track).to_owned(); }
+        let cached = self.lyrics.as_ref().and_then(|v| v.as_ref().ok()).cloned()
+            .or_else(|| self.lyrics_cache.get(&(a.id.clone(), a.store.clone()))
+                .filter(|(at, _)| at.elapsed() < Duration::from_secs(1800)).map(|(_, l)| l.clone()));
+        self.timing_attempt = self.state.attempt;
+        self.send(Command::MixLyrics(self.state.attempt, pair, self.settings.spicy_lyrics, cached));
     }
 
     fn identify_pair(&mut self) {
@@ -3113,6 +3134,8 @@ impl Player {
         self.lyrics_id += 1;
         self.send(Command::Lyrics(self.lyrics_id, None, self.settings.spicy_lyrics));
         self.lyrics = Some(Ok(lyrics));
+        self.timing_attempt = 0;
+        self.request_timings();
     }
 
     pub(super) fn refresh_lyrics(&mut self) {

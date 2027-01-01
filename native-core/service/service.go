@@ -8,6 +8,7 @@ import (
 	"errors"
 	"github.com/InkCitrus/apple-music-native-core/audio"
 	"github.com/InkCitrus/apple-music-native-core/auth"
+	"github.com/InkCitrus/apple-music-native-core/automix"
 	"github.com/InkCitrus/apple-music-native-core/catalog"
 	"github.com/InkCitrus/apple-music-native-core/codec"
 	"github.com/InkCitrus/apple-music-native-core/native"
@@ -216,6 +217,9 @@ func (s *Server) Call(ctx context.Context, r Request) (any, error) {
 	}
 	var p struct {
 		player.Entries
+		Attempt     uint64
+		Side        int
+		Timing      automix.Timing
 		TrackID     string   `json:"trackId"`
 		NextTrackID string   `json:"nextTrackId"`
 		StationID   string   `json:"stationId"`
@@ -266,6 +270,7 @@ func (s *Server) Call(ctx context.Context, r Request) (any, error) {
 			"offlineCache":     true,
 			"autoCrossfade":    true,
 			"twoDeck":          true,
+			"vocalTimings":     true,
 			"queueEntries":     true,
 			"deviceManagement": true,
 			"devices":          deviceIDs,
@@ -314,6 +319,8 @@ func (s *Server) Call(ctx context.Context, r Request) (any, error) {
 			e = s.player.Seek(ctx, p.Position, q)
 		}
 		return s.player.State(), e
+	case "vocalTiming":
+		return s.player.VocalTiming(p.Attempt, p.Side, p.Timing), nil
 	case "setNext":
 		return true, s.player.SetNextEntry(p.TrackID, p.NextTrackID, p.Entries)
 	case "pause":

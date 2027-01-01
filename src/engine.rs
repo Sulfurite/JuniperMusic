@@ -197,6 +197,7 @@ pub enum Command {
     AuthorizedDevices,
     DeauthorizeDevice(catalog::AuthorizedDevice),
     Lyrics(u64, Option<Track>, lyrics::SpicyMode),
+    MixLyrics(u64, Box<[Track; 2]>, lyrics::SpicyMode, Option<Arc<Lyrics>>),
     /// Dominant colour of an artwork template, answered with `Event::CoverTone`.
     CoverTone(String),
     StageMotion(Option<(String, String)>),
@@ -341,6 +342,8 @@ struct Actor {
     library_adds: Vec<JoinHandle<()>>,
     library_index: Option<JoinHandle<()>>,
     lyrics: Option<JoinHandle<()>>,
+    mix_lyrics: Option<JoinHandle<()>>,
+    lyric_requests: VecDeque<(String, String, lyrics::SpicyMode, Instant, lyrics::Request)>,
     stage_motion: Option<JoinHandle<()>>,
     cover_tone: Option<JoinHandle<()>>,
     auth: Option<JoinHandle<()>>,
@@ -408,6 +411,8 @@ impl Actor {
             library_adds: Vec::new(),
             library_index: None,
             lyrics: None,
+            mix_lyrics: None,
+            lyric_requests: VecDeque::new(),
             stage_motion: None,
             cover_tone: None,
             auth: None,
@@ -509,6 +514,7 @@ impl Actor {
             | Command::OfflineStats
             | Command::Fade { .. } => self.playback_command(command, resolved).await,
             Command::Lyrics(..)
+            | Command::MixLyrics(..)
             | Command::StageMotion(_)
             | Command::CoverTone(_) => self.lyrics_command(command),
             Command::Page(..)
@@ -914,18 +920,56 @@ impl Actor {
             _ => unreachable!("only playback commands come here"),
         }
     }
+    fn lyric_request(&mut self, track: &Track, mode: lyrics::SpicyMode) -> lyrics::Request {
+        self.lyric_requests.retain(|r| r.3.elapsed() < Duration::from_secs(60));
+        if let Some(r) = self.lyric_requests.iter().find(|r| r.0 == track.store && r.1 == track.id && r.2 == mode) {
+            return r.4.clone();
+        }
+        let request = lyrics::Request::default();
+        if self.lyric_requests.len() >= 4 { self.lyric_requests.pop_front(); }
+        self.lyric_requests.push_back((track.store.clone(), track.id.clone(), mode, Instant::now(), request.clone()));
+        request
+    }
+
     /// Lyrics and the artwork colour that tints them.
     fn lyrics_command(&mut self, command: Command) {
         match command {
+            Command::MixLyrics(attempt, tracks, mode, cached) => {
+                if !self.hello.as_ref().is_some_and(|h| h.vocal_timings) { return; }
+                let Some(rpc) = self.core.as_ref().map(|core| core.rpc.clone()) else { return };
+                abort(&mut self.mix_lyrics);
+                let catalog = self.catalog.clone();
+                let [a, b] = *tracks;
+                let first = self.lyric_request(&a, mode);
+                let second = self.lyric_request(&b, mode);
+                self.mix_lyrics = Some(tokio::spawn(async move {
+                    let send = |side: u8, track: Track, request: lyrics::Request, ready: Option<Arc<Lyrics>>| {
+                        let rpc = rpc.clone();
+                        let catalog = catalog.clone();
+                        async move {
+                            let lyrics = match ready {
+                                Some(l) => Some(l),
+                                None => request.timed(&track, catalog.as_deref(), mode).await,
+                            };
+                            if let Some(l) = lyrics {
+                                let timing = lyrics::Timing::from_lyrics(&l, track.duration);
+                                let _ = rpc.call::<bool>("vocalTiming", Some(json!({
+                                    "attempt":attempt,"side":side,"timing":timing
+                                }))).await;
+                            }
+                        }
+                    };
+                    tokio::join!(send(0, a, first, cached), send(1, b, second, None));
+                }));
+            }
             Command::Lyrics(id, track, mode) => {
                 abort(&mut self.lyrics);
                 if let Some(track) = track {
                     let events = self.events.clone();
                     let catalog = self.catalog.clone();
+                    let request = self.lyric_request(&track, mode);
                     self.lyrics = Some(tokio::spawn(async move {
-                        let result = lyrics::fetch(&track, catalog.as_deref(), mode)
-                            .await
-                            .map(Arc::new);
+                        let result = request.display(&track, catalog.as_deref(), mode).await;
                         events.send(Event::Lyrics(id, result));
                     }));
                 }
@@ -2000,6 +2044,8 @@ impl Actor {
     }
 
     async fn disconnect(&mut self) {
+        abort(&mut self.mix_lyrics);
+        self.lyric_requests.clear();
         abort(&mut self.favorite_index);
         abort(&mut self.suggest_less_index);
         self.discard_play_activity();

@@ -9,6 +9,7 @@ type Grid struct {
 	Beat, Downbeat, Phrase int
 }
 type Analysis struct {
+	Profile
 	Grid
 	First, Last, OutA, FullB int
 	Energy                   []float32

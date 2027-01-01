@@ -6,6 +6,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/InkCitrus/apple-music-native-core/automix"
 	"github.com/InkCitrus/apple-music-native-core/catalog"
 	"github.com/InkCitrus/apple-music-native-core/codec"
 	"github.com/InkCitrus/apple-music-native-core/stream"
@@ -14,6 +15,7 @@ import (
 // A deck owns one decoder, never an output or the profile's key session.
 // ready publishes the immutable format. Closing packets publishes err.
 type deck struct {
+	timing           [2]automix.Timing // p.mu until plan selection
 	complete         atomic.Bool
 	attempt          uint64
 	offline          bool
