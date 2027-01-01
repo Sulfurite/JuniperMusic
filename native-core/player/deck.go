@@ -15,6 +15,7 @@ import (
 // A deck owns one decoder, never an output or the profile's key session.
 // ready publishes the immutable format. Closing packets publishes err.
 type deck struct {
+	replay           []byte
 	timing           [2]automix.Timing // p.mu until plan selection
 	complete         atomic.Bool
 	attempt          uint64
@@ -208,6 +209,20 @@ func frameSize(f codec.Format) int { return int(f.Bits/8) * int(f.Channels) }
 // Normalization has one independent gain envelope per deck. The EQ and
 // output limiter belong to the sink and continue across every splice.
 func (d *deck) read(p *Player, ctx context.Context, output codec.Format) ([]byte, error) {
+	if len(d.replay) > 0 {
+		if ctx.Err() != nil {
+			return nil, ctx.Err()
+		}
+		n := min(len(d.replay), blockFrames*frameSize(d.format))
+		data := d.replay[:n]
+		d.replay = d.replay[n:]
+		if d.norm == nil {
+			d.norm = newAudioPipeline(d.format, p.config.Native.Profile, d.id, d.quality, false, true)
+		}
+		p.loudnessMu.Lock()
+		defer p.loudnessMu.Unlock()
+		return d.norm.process(&p.loudness, data, p.targetLUFS.Load(), nil, false), nil
+	}
 	select {
 	case <-ctx.Done():
 		return nil, ctx.Err()

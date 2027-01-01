@@ -139,3 +139,26 @@ func TestBeatWindows(t *testing.T) {
 		}
 	}
 }
+
+func TestCoherenceAndMono(t *testing.T) {
+	const n = 16000
+	x, y := make([]float32, n), make([]float32, n)
+	for i := range x {
+		x[i] = float32(.45 * math.Sin(float64(i)*.45))
+	}
+	p := Plan{Kind: "bass", Frames: n, FramesA: n, FramesB: n}
+	for _, sign := range []float32{1, -1} {
+		for i := range x {
+			y[i] = x[i] * sign
+		}
+		z := p.Mix(x, y, 8000, 1)
+		if z[0] != x[0] || math.Abs(float64(z[n-1]-y[n-1])) > 1e-6 {
+			t.Fatal("edge")
+		}
+		for _, v := range z {
+			if math.Abs(float64(v)) > .46 {
+				t.Fatal("gain", sign, v)
+			}
+		}
+	}
+}

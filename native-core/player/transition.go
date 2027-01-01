@@ -176,7 +176,13 @@ func (p *Player) render(j *job, resolver Resolver, id, quality string, ahead *pr
 	} else if ahead != nil {
 		ahead.cancel()
 	}
-	defer func() { d.cancel() }()
+	defer func() {
+		p.mu.Lock()
+		if j.keep != d {
+			d.cancel()
+		}
+		p.mu.Unlock()
+	}()
 	select {
 	case <-j.ctx.Done():
 		return codec.Format{}, j.ctx.Err()
@@ -233,6 +239,7 @@ func (p *Player) render(j *job, resolver Resolver, id, quality string, ahead *pr
 				}
 				return f, err
 			}
+			p.rememberPCM(j, d, pcm, f)
 			next, cfg := p.schedule(j, resolver)
 			// Decode the final window ahead of the DAC. The sliding bound also
 			// handles inaccurate catalog durations and long periods of silence.
@@ -273,6 +280,9 @@ func (p *Player) render(j *job, resolver Resolver, id, quality string, ahead *pr
 				}
 			}
 		}
+		p.mu.Lock()
+		j.recent = recentPCM{}
+		p.mu.Unlock()
 		d.cancel()
 		next, head, err := m.transition(d, tail, resolver, float64(decoded)/float64(rate)/max(.001, time.Since(started).Seconds()))
 		if err != nil {

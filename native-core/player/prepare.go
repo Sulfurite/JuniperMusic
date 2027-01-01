@@ -74,6 +74,7 @@ func (m *mixer) prepare(a, b *deck, tail []byte, cfg CrossfadeConfig, limit int)
 		right.Profile = automix.Describe(y, rate, ch).Fuse(b.timing[1], 0, rate)
 	}
 	r.plan = automix.PlanTransition(left, right, rate, cfg.Seconds, a.duration, b.duration)
+	r.plan.Normalized = m.p.targetLUFS.Load() != 0
 	if b.ctx.Err() != nil || r.plan.Frames == 0 {
 		return
 	}

@@ -65,6 +65,8 @@ type Config struct {
 	OpenOutputWithConfig func(codec.Format, float32, audio.OutputConfig) (Output, error)
 }
 type job struct {
+	recent         recentPCM
+	keep           *deck
 	ctx            context.Context
 	cancel         context.CancelFunc
 	done           chan struct{}
@@ -451,10 +453,10 @@ func (p *Player) PlayWithNext(ctx context.Context, id string, position int64, qu
 func (p *Player) PlayEntries(ctx context.Context, id string, position int64, quality, nextID string, pair Entries) error {
 	p.op.Lock()
 	defer p.op.Unlock()
-	return p.playLocked(ctx, id, position, quality, nextID, false, pair)
+	return p.playLocked(ctx, id, position, quality, nextID, false, pair, false)
 }
 
-func (p *Player) playLocked(ctx context.Context, id string, position int64, quality, nextID string, paused bool, pair Entries) error {
+func (p *Player) playLocked(ctx context.Context, id string, position int64, quality, nextID string, paused bool, pair Entries, seek bool) error {
 	if !catalogID.MatchString(id) && !catalog.IsLibraryID(id) {
 		return errors.New("unsupported")
 	}
@@ -484,12 +486,28 @@ func (p *Player) playLocked(ctx context.Context, id string, position int64, qual
 	// context keeps downloaded and decoded packets alive on a manual skip.
 	var prepared *deck
 	p.mu.Lock()
-	if old := p.job; old != nil && !old.mixing && old.next != nil && old.next.id == id && old.pair.Next == pair.Current && old.quality == quality && position == 0 && old.next.usable() {
+	old := p.job
+	if seek {
+		prepared = p.rewind(old, id, quality, position)
+	}
+	if !seek && old != nil && !old.mixing && old.next != nil && old.next.id == id && old.pair.Next == pair.Current && old.quality == quality && position == 0 && old.next.usable() {
 		prepared, old.next = old.next, nil
 		old.nextID = ""
 	}
 	p.mu.Unlock()
 	p.stopLocked()
+	if seek && prepared != nil {
+		frame := position * int64(prepared.format.SampleRate) / 1000
+		data := old.recent.from(frame)
+		if len(data) == 0 || prepared.ctx.Err() != nil || prepared.done {
+			prepared.cancel()
+			prepared = nil
+		} else {
+			prepared.replay = append(data, prepared.replay...)
+			prepared.offset = position
+			prepared.norm = nil
+		}
+	}
 	child, cancel := context.WithCancel(ctx)
 	j := &job{ctx: child, cancel: cancel, done: make(chan struct{}), pair: pair, prepared: prepared, offset: position, nextID: nextID, quality: quality, reopenable: true}
 	p.mu.Lock()
@@ -1078,7 +1096,7 @@ func (p *Player) seekLocked(ctx context.Context, ms int64, quality string) error
 		pair = p.job.pair
 	}
 	p.mu.Unlock()
-	return p.playLocked(ctx, s.TrackID, ms, quality, nextID, s.Status == "paused", pair)
+	return p.playLocked(ctx, s.TrackID, ms, quality, nextID, s.Status == "paused", pair, true)
 }
 func (p *Player) Stop() {
 	p.op.Lock()
