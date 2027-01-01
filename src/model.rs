@@ -6,7 +6,7 @@ use std::{
 
 pub const APP_NAME: &str = "Juniper Music";
 
-#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, Default, Eq, Serialize, Deserialize)]
 pub struct Track {
     /// Local queue identity, never sent to library services or saved in exports.
     #[serde(skip)]
@@ -56,6 +56,31 @@ impl BlockedArtist {
             return self.id == id;
         }
         !self.name.trim().is_empty() && self.name.trim().to_lowercase() == name.trim().to_lowercase()
+    }
+}
+
+// Occurrence is a queue cursor. A song's metadata still compares equal
+// across a settings round trip, before or after entering the queue.
+impl PartialEq for Track {
+    fn eq(&self, other: &Self) -> bool {
+        self.id == other.id
+            && self.store == other.store
+            && self.title == other.title
+            && self.artist == other.artist
+            && self.artist_ids == other.artist_ids
+            && self.album == other.album
+            && self.duration == other.duration
+            && self.year == other.year
+            && self.release_date == other.release_date
+            && self.genre == other.genre
+            && self.explicit == other.explicit
+            && self.art == other.art
+            && self.url == other.url
+            && self.date_added == other.date_added
+            && self.in_favorites == other.in_favorites
+            && self.play_count == other.play_count
+            && self.room_hint == other.room_hint
+            && self.queued_by_user == other.queued_by_user
     }
 }
 
