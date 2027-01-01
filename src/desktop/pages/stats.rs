@@ -9,12 +9,15 @@ use crate::{
 #[component]
 pub(super) fn Stats() -> Element {
     let ui = use_context::<Ui>();
+    let mut selected = use_signal(|| None::<usize>);
     let mut period = use_signal(StatsPeriod::default);
     let _ = ui.structure.read();
     let _ = ui.queue.read();
     let player = ui.player.peek();
     let active_period = period();
     let stats = compute(&player.settings.queue, active_period);
+    let week = crate::stats::week(&player.settings.queue,time::OffsetDateTime::now_utc(),crate::stats::local_utc_offset());
+    let top = week.iter().map(|d| d.ms).max().unwrap_or(1).max(1);
     let playable = player.playable();
     let has_catalog = player.has_catalog();
     let max_track_plays = stats.top_tracks.first().map_or(1, |item| item.plays.max(1));
@@ -37,6 +40,28 @@ pub(super) fn Stats() -> Element {
                 }
             }
 
+            section { class: "stats-card",
+                h2 { {t("Эта неделя")} }
+                div { class: "stats-bars stats-current-week",
+                    for (i, day) in week.iter().enumerate() {
+                        button { key: "{i}", class: "stats-bar-col", "aria-pressed": (selected()==Some(i)).to_string(),
+                            onclick: move |_| selected.set((selected()!=Some(i)).then_some(i)),
+                            span { class: "stats-bar-label", "{format_listening_time(day.ms)}" }
+                            span { class: "stats-bar-track",
+                                span { class: "stats-bar-fill", style: "height:{3 + day.ms * 64 / top}px;" }
+                            }
+                            span { class: "stats-bar-label", "{t(WEEKDAY_LABELS[i])}" }
+                        }
+                    }
+                }
+                if let Some(day) = selected() {
+                    if week[day].songs.is_empty() { p { {t("Нет прослушиваний за этот период")} } }
+                    for (title, ms) in &week[day].songs {
+                        p { "{title} · {format_listening_time(*ms)}" }
+                    }
+                }
+                if stats.estimated { p { class: "stats-card-note", {t("Для старых записей время указано приблизительно.")} } }
+            }
             if stats.total_plays == 0 {
                 section { class: "stats-empty", role: "status",
                     h2 {

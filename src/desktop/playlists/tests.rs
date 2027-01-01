@@ -759,6 +759,12 @@ fn find_and_remove_playlist_duplicates_ui_and_stats_tab() {
     assert_eq!(doc.rects(".stats-bars-hours .stats-bar-col").len(), 24);
     assert_eq!(doc.rects(".stats-track-row").len(), 2);
     assert!(doc.texts(".stats-track-row .stats-rank-title")[0] == "Blue");
+    let initial = ui.player.peek().generation;
+    assert_eq!(doc.rects(".stats-current-week button").len(), 7);
+    click(&mut doc, ".stats-current-week button");
+    assert_eq!(ui.player.peek().generation, initial);
+    click(&mut doc, ".stats-current-week button");
+    doc.scroll("#juniper-content", 0., 310.);
     // Clicking the top track starts playback.
     let gen_before = ui.player.peek().generation;
     click(&mut doc, ".stats-track-row");

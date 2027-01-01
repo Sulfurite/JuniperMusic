@@ -21,6 +21,9 @@ import (
 )
 
 type State struct {
+	Clock       uint64        `json:"clock,omitempty"`
+	OutputMs    int64         `json:"outputMs,omitempty"`
+	JoinedMs    int64         `json:"joinedMs,omitempty"`
 	Status      string        `json:"status"`
 	TrackID     string        `json:"trackId,omitempty"`
 	Live        bool          `json:"live,omitempty"`
@@ -377,7 +380,8 @@ func (p *Player) State() State {
 				stats := output.Stats()
 				s.OutputStats = &stats
 			}
-			s.Position = max(0, p.job.offset+int64(math.Max(0, p.job.sink.Position())*1000))
+			s.OutputMs = int64(math.Max(0, p.job.sink.Position()) * 1000)
+			s.Position = max(0, p.job.offset+s.OutputMs)
 			if s.Duration > 0 && s.Position > s.Duration {
 				s.Position = s.Duration
 			}
@@ -528,7 +532,7 @@ func (p *Player) playLocked(ctx context.Context, id string, position int64, qual
 	if p.upload != nil && p.upload.id != id {
 		p.upload = nil // another song: the file's memory goes back
 	}
-	p.state = State{Status: "buffering", TwoDeck: true, Entry: pair.Current, TrackID: id, Position: position, Volume: p.state.Volume}
+	p.state = State{Status: "buffering", TwoDeck: true, Clock: p.playRequest, Entry: pair.Current, TrackID: id, Position: position, Volume: p.state.Volume}
 	if paused {
 		p.state.Status = "paused"
 	}
@@ -897,6 +901,9 @@ func (p *Player) finishJob(j *job, err error) {
 	p.mu.Lock()
 	p.promote(j)
 	sink := j.sink
+	if sink != nil {
+		p.state.OutputMs = int64(math.Max(0, sink.Position()) * 1000)
+	}
 	if sink != nil {
 		if output, ok := sink.(interface{ Stats() audio.Stats }); ok {
 			stats := output.Stats()

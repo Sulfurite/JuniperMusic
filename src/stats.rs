@@ -104,6 +104,7 @@ pub struct ListeningStats {
     pub timed_plays: u32,
     /// Whether `AllTime` merged or fell back to legacy undated `played` / `play_counts`.
     pub used_legacy_fallback: bool,
+    pub estimated: bool,
 }
 
 impl Default for ListeningStats {
@@ -121,6 +122,7 @@ impl Default for ListeningStats {
             by_hour: [ActivityBucket::default(); 24],
             timed_plays: 0,
             used_legacy_fallback: false,
+            estimated: false,
         }
     }
 }
@@ -144,6 +146,7 @@ pub fn compute_at(
     let mut total_plays: u32 = 0;
     let mut timed_plays: u32 = 0;
     let mut used_legacy_fallback = false;
+    let mut estimated = false;
 
     let mut weekday_counts = [0u32; 7];
     let mut hour_counts = [0u32; 24];
@@ -238,7 +241,8 @@ pub fn compute_at(
         {
             continue;
         }
-        let duration_ms = if event.duration_ms > 0 {
+        estimated |= event.heard_ms.is_none();
+        let duration_ms = if let Some(ms) = event.heard_ms { ms } else if event.duration_ms > 0 {
             event.duration_ms
         } else {
             event.track.duration
@@ -392,6 +396,7 @@ pub fn compute_at(
         by_hour,
         timed_plays,
         used_legacy_fallback,
+        estimated: estimated || used_legacy_fallback,
     }
 }
 
@@ -494,6 +499,89 @@ pub fn local_utc_offset() -> UtcOffset {
         }
     }
     UtcOffset::UTC
+}
+
+// The outgoing song owns the mix up to joined_ms. Each output
+// reopening has a new clock, independent of source seek positions.
+pub fn heard_delta(previous: &crate::model::State, next: &crate::model::State, elapsed: u64, joining: bool) -> u64 {
+    use crate::model::Playback;
+    if previous.status != Playback::Playing || !matches!(next.status, Playback::Playing | Playback::Paused | Playback::Ended) {
+        return 0;
+    }
+    let distance = if next.clock != 0 {
+        if previous.clock != next.clock { return 0; }
+        let end = if joining { next.joined_ms } else { next.output_ms };
+        end.saturating_sub(previous.output_ms)
+    } else {
+        next.position.saturating_sub(previous.position)
+    };
+    if distance > elapsed.saturating_add(500) { 0 } else { distance }
+}
+
+#[derive(Default)]
+pub struct Day {
+    pub ms: u64,
+    pub songs: Vec<(String, u64)>,
+}
+
+pub fn week(queue: &Queue, now: OffsetDateTime, offset: UtcOffset) -> [Day; 7] {
+    let local = now.to_offset(offset);
+    let monday = local.date().to_julian_day() - i32::from(local.weekday().number_days_from_monday());
+    let mut days: [Day; 7] = Default::default();
+    type Totals<'a> = HashMap<(&'a str,&'a str), (String,u64)>;
+    let mut songs: [Totals<'_>;7] = Default::default();
+    for e in queue.play_events() {
+        let Ok(start) = OffsetDateTime::from_unix_timestamp(e.played_at) else { continue };
+        let mut day = start.to_offset(offset).date().to_julian_day() - monday;
+        let mut left = e.heard_ms.unwrap_or(e.duration_ms).min(86_400_000);
+        let mut space = (86_400 - (e.played_at+i64::from(offset.whole_seconds())).rem_euclid(86_400)) as u64 * 1000;
+        while left > 0 {
+            let heard = left.min(space);
+            if (0..7).contains(&day) {
+                let i = day as usize;
+                days[i].ms += heard;
+                let entry = songs[i].entry((&e.track.store,&e.track.id))
+                    .or_insert_with(|| (format!("{} · {}", e.track.artist, e.track.title),0));
+                entry.1 += heard;
+            }
+            left -= heard;
+            space = 86_400_000;
+            day += 1;
+        }
+    }
+    for (day, map) in days.iter_mut().zip(songs) {
+        day.songs = map.into_values().collect();
+        day.songs.sort_by(|a,b| b.1.cmp(&a.1).then(a.0.cmp(&b.0)));
+        day.songs.truncate(5);
+    }
+    days
+}
+
+#[test]
+fn actual_time_ignores_seek_stalls_and_counts_one_output() {
+    use crate::model::{PlayOutcome,Playback,State};
+    let frame = |out| State { clock:1, status:Playback::Playing, output_ms:out, ..Default::default() };
+    let mut q=Queue::default();
+    q.start(Track {id:"1".into(),duration:240000,..Default::default()});
+    q.log_playback();
+    q.count_heard(heard_delta(&frame(0),&frame(5000),5000,false),Some(PlayOutcome::Skipped));
+    assert_eq!(compute(&q,StatsPeriod::AllTime).total_ms,5000);
+    assert_eq!(heard_delta(&frame(0),&frame(180000),500,false),0);
+    assert_eq!(heard_delta(&frame(1200),&frame(1200),8000,false),0);
+    let joined = State {joined_ms:32000,position:6000,..frame(32000)};
+    assert_eq!(heard_delta(&frame(0),&joined,32000,true)+heard_delta(&joined,&frame(58000),26000,false),58000);
+}
+
+#[test]
+fn week_splits_midnight_and_uses_local_offset() {
+    let mut q=Queue::default();
+    let now=OffsetDateTime::from_unix_timestamp(5*86400).unwrap();
+    assert!(week(&q,now,UtcOffset::UTC).iter().all(|d| d.ms==0));
+    q.start(Track {duration:10000,..Default::default()});
+    q.log_playback_at(now.unix_timestamp()-5);
+    let w=week(&q,now,UtcOffset::UTC);
+    assert_eq!((w[0].ms,w[1].ms),(5000,5000));
+    assert_eq!(week(&q,now,UtcOffset::from_hms(2,0,0).unwrap())[1].ms,10000);
 }
 
 #[cfg(test)]

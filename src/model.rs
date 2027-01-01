@@ -229,7 +229,14 @@ pub struct PlayEvent {
     pub track: Track,
     pub played_at: i64,
     pub duration_ms: u64,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub heard_ms: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub outcome: Option<PlayOutcome>,
 }
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum PlayOutcome { Finished, Skipped, Stopped }
 
 // Only the portion before the cursor. The suffix lives in upcoming, including
 // edits made while playing. Previous is bounded independently of list length.
@@ -484,6 +491,9 @@ impl Queue {
     pub fn log_playback(&mut self) {
         let now = time::OffsetDateTime::now_utc().unix_timestamp();
         self.log_playback_at(now);
+        if self.current.is_some() && let Some(event) = self.play_events.last_mut() {
+            event.heard_ms = Some(0);
+        }
     }
 
     pub fn log_playback_at(&mut self, played_at: i64) {
@@ -507,12 +517,24 @@ impl Queue {
                 duration_ms: track.duration,
                 track: track.clone(),
                 played_at,
+                heard_ms: None,
+                outcome: None,
             });
             let excess = self.play_events.len().saturating_sub(PLAY_EVENT_LIMIT);
             if excess > 0 {
                 self.play_events.drain(..excess);
             }
         }
+    }
+
+    pub fn count_heard(&mut self, ms: u64, outcome: Option<PlayOutcome>) -> bool {
+        let Some(event) = self.play_events.last_mut() else { return false };
+        if event.outcome.is_some() { return false; }
+        let Some(heard) = &mut event.heard_ms else { return false };
+        let old = *heard;
+        *heard = old.saturating_add(ms);
+        event.outcome = outcome;
+        outcome.is_some() || old / 15_000 != *heard / 15_000
     }
 
     pub fn play_events(&self) -> &[PlayEvent] {
@@ -784,6 +806,9 @@ pub struct State {
     #[serde(default)]
     pub auto_fade_ms: u64,
     pub two_deck: bool,
+    pub clock: u64,
+    pub output_ms: u64,
+    pub joined_ms: u64,
     pub previous_track_id: String,
     pub entry: u64,
     pub next_entry: u64,

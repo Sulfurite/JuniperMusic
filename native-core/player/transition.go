@@ -31,6 +31,7 @@ func (p *Player) promote(j *job) {
 	p.state.Duration, p.state.Format = h.duration, &h.format
 	p.state.Offline = h.offline
 	p.state.Entry = j.pair.Next
+	p.state.JoinedMs = h.at * 1000 / int64(j.rate)
 	j.pair = Entries{Current: p.state.Entry}
 	p.state.Position = 0
 	j.offset = h.offset

@@ -1103,6 +1103,7 @@ impl Player {
                     self.send(Command::Stop(generation + 1));
                     return;
                 }
+                self.count_output(&state, true);
                 let records = self.play_activity.on_ended(Self::now_ms());
                 self.emit_play_activity(records);
                 if self.sleep == Some(SleepTimer::AfterSong) {
@@ -1130,8 +1131,13 @@ impl Player {
             Event::Playback(generation, state) if generation == self.generation => {
                 if state.status == Playback::Playing && self.logged_playback != Some(generation) && self.radio.is_none() {
                     self.settings.queue.log_playback();
+                    if state.clock != 0 {
+                        self.settings.queue.count_heard(state.output_ms.saturating_sub(state.joined_ms).min(5_000), None);
+                    }
                     self.logged_playback = Some(generation);
                     self.changed();
+                } else if self.logged_playback == Some(generation) {
+                    self.count_output(&state, false);
                 }
                 if let Some(sp) = &state.signal_path {
                     let key = (
@@ -1734,6 +1740,7 @@ impl Player {
     }
 
     pub(super) fn flush_settings(&mut self) {
+        self.finish_local(crate::model::PlayOutcome::Stopped);
         self.flush_position();
         let failed = self
             .settings_write
@@ -2090,6 +2097,19 @@ impl Player {
         }
     }
 
+    fn count_output(&mut self, next: &State, joining: bool) {
+        if self.logged_playback != Some(self.generation) || self.radio.is_some() { return; }
+        let delta = crate::stats::heard_delta(&self.state, next, self.synced.elapsed().as_millis() as u64, joining);
+        let outcome = (joining || next.status == Playback::Ended).then_some(crate::model::PlayOutcome::Finished);
+        if self.settings.queue.count_heard(delta, outcome) { self.dirty = Some(Instant::now()); }
+    }
+
+    fn finish_local(&mut self, outcome: crate::model::PlayOutcome) {
+        if self.logged_playback == Some(self.generation) && self.settings.queue.count_heard(0,Some(outcome)) {
+            self.dirty = Some(Instant::now());
+        }
+    }
+
     fn begin_song(&mut self, track: &Track, position: u64) -> u64 {
         self.relinking = None;
         self.relink_attempted = None;
@@ -2131,6 +2151,9 @@ impl Player {
     }
 
     pub(super) fn launch_at(&mut self, track: Track, position: u64) {
+        if !self.recovery.interrupted && self.state.status == Playback::Playing {
+            self.finish_local(crate::model::PlayOutcome::Skipped);
+        }
         let fade_in = self.fade_out.take().is_some();
         self.identify_pair();
         let mut track = self.playback_track(track);
@@ -2163,6 +2186,7 @@ impl Player {
     }
 
     pub(super) fn stop(&mut self) {
+        self.finish_local(crate::model::PlayOutcome::Stopped);
         self.relinking = None;
         if self.recovery.interrupted {
             self.cancel_interruption();
