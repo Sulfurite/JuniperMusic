@@ -215,3 +215,84 @@ func TestRenderedBeatAlignment(t *testing.T) {
 		}
 	}
 }
+
+func TestSpectralFluxDetectsKickUnderLoudPad(t *testing.T) {
+	const rate = 44100
+	makeTrack := func(bpm int) []float32 {
+		x := make([]float32, rate*24)
+		for i := range x {
+			s := float64(i) / rate
+			// Loud sustained mid-band chord masks broadband RMS, while a kick
+			// pulses below 120 Hz on every beat and stronger on every downbeat.
+			pad := 0.34*math.Sin(2*math.Pi*440*s) + 0.24*math.Sin(2*math.Pi*659.25*s)
+			phase := s * float64(bpm) / 60
+			f := phase - math.Floor(phase)
+			kick := 0.0
+			if f < 0.09 {
+				amp := 0.24
+				if int(phase)%4 == 0 {
+					amp = 0.34
+				}
+				kick = amp * math.Sin(2*math.Pi*(95-35*f/0.09)*f) * math.Exp(-f*28)
+			}
+			x[i] = float32(pad + kick)
+		}
+		return x
+	}
+	a, b := Analyze(makeTrack(120), rate, 1), Analyze(makeTrack(124), rate, 1)
+	if math.Abs(a.BPM-120) > 1.5 || math.Abs(b.BPM-124) > 1.5 {
+		t.Fatalf("expected 120/124 BPM under pad, got %+v %+v", a.Grid, b.Grid)
+	}
+	plan := PlanTransition(a, b, rate, 0, 50000, 50000)
+	if plan.Kind != "beat" {
+		t.Fatalf("expected beat transition under pad, got %+v", plan)
+	}
+}
+
+func TestBeatAirRolloffAndVolumeHoleGuard(t *testing.T) {
+	const rate = 44100
+	const n = rate * 4
+	x, y := make([]float32, n), make([]float32, n)
+	for i := range n {
+		s := float64(i) / rate
+		// Outgoing track A has prominent 8 kHz top-end; incoming B is a steady 600 Hz mid tone.
+		x[i] = float32(0.28 * math.Sin(2*math.Pi*8000*s))
+		y[i] = float32(0.28 * math.Sin(2*math.Pi*600*s))
+	}
+	p := Plan{Kind: "beat", BPMa: 120, BPMb: 120, Frames: n, FramesA: n, FramesB: n}
+	beatMix := p.Mix(x, y, rate, 1)
+	fadeMix := Plan{Kind: "fade", Reason: "manual", Frames: n, FramesA: n, FramesB: n}.Mix(x, y, rate, 1)
+	if math.Abs(float64(beatMix[0]-x[0])) > 1e-5 || math.Abs(float64(beatMix[n-1]-y[n-1])) > 1e-5 {
+		t.Fatal("beat mix altered splice boundaries")
+	}
+	// Measure 8 kHz energy in the outgoing third (65%..85% of the overlap).
+	hiEnergy := func(sig []float32) float64 {
+		lo := lowpass(sig, rate, 1, 4000)
+		var sum float64
+		for i := n * 65 / 100; i < n*85/100; i++ {
+			d := float64(sig[i] - lo[i])
+			sum += d * d
+		}
+		return sum
+	}
+	if hiEnergy(beatMix) >= hiEnergy(fadeMix)*0.75 {
+		t.Fatalf("expected outgoing >4 kHz roll-off in beat mix: beat=%g fade=%g", hiEnergy(beatMix), hiEnergy(fadeMix))
+	}
+
+	// Volume-hole guard: reject a mix with a dead center between audible edges.
+	fullA, fullB := make([]float32, rate*10), make([]float32, rate*10)
+	for i := range fullA {
+		fullA[i] = float32(0.3 * math.Sin(2*math.Pi*330*float64(i)/rate))
+		fullB[i] = float32(0.3 * math.Sin(2*math.Pi*440*float64(i)/rate))
+	}
+	holePlan := Plan{Kind: "bass", StartA: rate * 5, StartB: 0, FramesA: rate * 4, FramesB: rate * 4, Frames: rate * 4}
+	good := holePlan.Mix(fullA, fullB, rate, 1)
+	if holePlan.HasVolumeHole(fullA, fullB, good, rate, 1) {
+		t.Fatal("false positive volume hole on clean bass-swap")
+	}
+	dipped := append([]float32(nil), good...)
+	clear(dipped[rate*3/2 : rate*5/2])
+	if !holePlan.HasVolumeHole(fullA, fullB, dipped, rate, 1) {
+		t.Fatal("missed severe mid-transition volume hole")
+	}
+}

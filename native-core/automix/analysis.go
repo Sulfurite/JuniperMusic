@@ -2,7 +2,139 @@
 // relative to the supplied excerpt, never wall-clock times.
 package automix
 
-import "math"
+import (
+	"math"
+	"math/cmplx"
+)
+
+const (
+	fluxWin = 512
+	fluxHop = 64
+)
+
+var (
+	fluxHann [fluxWin]float64
+	fluxRev  [fluxWin]uint16
+	fluxW    [fluxWin / 2]complex128
+)
+
+func init() {
+	for i := range fluxWin {
+		fluxHann[i] = 0.5 - 0.5*math.Cos(2*math.Pi*float64(i)/fluxWin)
+		var r uint16
+		for b := range 9 {
+			if i&(1<<b) != 0 {
+				r |= 1 << (8 - b)
+			}
+		}
+		fluxRev[i] = r
+	}
+	for k := range fluxWin / 2 {
+		fluxW[k] = cmplx.Exp(complex(0, -2*math.Pi*float64(k)/fluxWin))
+	}
+}
+
+func fft512(x *[fluxWin]complex128) {
+	for i := range fluxWin {
+		if j := int(fluxRev[i]); i < j {
+			x[i], x[j] = x[j], x[i]
+		}
+	}
+	for step := 2; step <= fluxWin; step <<= 1 {
+		half := step >> 1
+		stride := fluxWin / step
+		for i := 0; i < fluxWin; i += step {
+			for k := range half {
+				u, v := x[i+k], x[i+k+half]*fluxW[k*stride]
+				x[i+k], x[i+k+half] = u+v, u-v
+			}
+		}
+	}
+}
+
+// spectralFlux computes full-band and kick-band (<160 Hz) log spectral flux on
+// a mono signal downsampled to ~8 kHz so Hi-Res and CD audio cost the same.
+func spectralFlux(pcm []float32, rate, channels int) (full, kick []float64, decim int, fps float64) {
+	decim = max(1, rate/8000)
+	n := len(pcm) / channels
+	m := n / decim
+	if m < fluxWin {
+		return nil, nil, decim, 0
+	}
+	mono := make([]float64, m)
+	inv := 1 / float64(decim*channels)
+	var power float64
+	for i := range m {
+		var sum float64
+		base := i * decim * channels
+		for k := range decim * channels {
+			sum += float64(pcm[base+k])
+		}
+		v := sum * inv
+		mono[i] = v
+		power += v * v
+	}
+	rms := math.Sqrt(power / float64(m))
+	if rms < 1e-4 {
+		return nil, nil, decim, 0
+	}
+	gain := 0.2 / rms
+	aRate := float64(rate) / float64(decim)
+	fps = aRate / fluxHop
+	kickBins := max(2, min(fluxWin/2-1, int(math.Round(160*fluxWin/aRate))))
+	frames := m/fluxHop + 1
+	full = make([]float64, frames)
+	kick = make([]float64, frames)
+	var prev [fluxWin / 2]float64
+	var buf [fluxWin]complex128
+	for f := range frames {
+		centre := f * fluxHop
+		for i := range fluxWin {
+			j := centre - fluxWin/2 + i
+			var v float64
+			if j >= 0 && j < m {
+				v = mono[j] * gain * fluxHann[i]
+			}
+			buf[i] = complex(v, 0)
+		}
+		fft512(&buf)
+		for k := 1; k < fluxWin/2; k++ {
+			mag := math.Log1p(12 * cmplx.Abs(buf[k]))
+			// Skip the leading half-window fade-in so a steady low tone's
+			// edge-entry step does not seed the onset curve.
+			if d := mag - prev[k]; d > 0 && f > fluxWin/(2*fluxHop) {
+				full[f] += d
+				if k <= kickBins {
+					kick[f] += d
+				}
+			}
+			prev[k] = mag
+		}
+	}
+	// Subtract a local ~220 ms moving mean so sustained pads and vocals vanish
+	// and only rhythmic attacks remain.
+	detrend := func(x []float64) {
+		const r = 14
+		src := append([]float64(nil), x...)
+		var sum float64
+		for i := 0; i < min(r, len(src)); i++ {
+			sum += src[i]
+		}
+		for i := range x {
+			if i+r < len(src) {
+				sum += src[i+r]
+			}
+			if i-r-1 >= 0 {
+				sum -= src[i-r-1]
+			}
+			mean := sum / float64(min(i+r, len(src)-1)-max(i-r, 0)+1)
+			x[i] = max(0, src[i]-mean)
+		}
+	}
+	detrend(full)
+	detrend(kick)
+	return full, kick, decim, fps
+}
 
 type Grid struct {
 	BPM, Confidence        float64
@@ -24,6 +156,7 @@ func analyze(pcm []float32, rate, channels int, grid bool) Analysis {
 	n := len(pcm) / channels
 	e := make([]float32, (n+hop-1)/hop)
 	var peak float32
+	var sumSq float64
 	for i := range e {
 		x := pcm[i*hop*channels : min((i+1)*hop, n)*channels]
 		size := len(x)
@@ -41,6 +174,7 @@ func analyze(pcm []float32, rate, channels int, grid bool) Analysis {
 		}
 		e[i] = float32(math.Sqrt(sum / float64(size)))
 		peak = max(peak, e[i])
+		sumSq += sum
 	}
 	a.Energy = e
 	threshold := max(0.00032, peak*0.003)
@@ -61,23 +195,47 @@ func analyze(pcm []float32, rate, channels int, grid bool) Analysis {
 	if !grid || a.Last == 0 || len(e) < 1000 {
 		return a
 	}
-	// Ignore small fluctuations in the RMS of a stationary tone as it
-	// moves in and out of phase with the analysis windows.
-	onset := make([]float64, len(e))
-	var total float64
-	for i := 1; i < len(e); i++ {
-		v := max(0, float64(e[i]-e[i-1]-.02*peak))
-		onset[i] = v
-		total += v * v
+	// Severely brick-walled / flat-topped audio rings under time-stretching;
+	// skip beat-matching when almost the entire signal sits near full scale.
+	rms := math.Sqrt(sumSq / float64(max(1, n*channels)))
+	if rms > 0.60 && float64(peak)/rms < 1.55 {
+		return a
 	}
-	if total < 1e-7 {
+	full, kick, decim, fps := spectralFlux(pcm, rate, channels)
+	if len(full) < 64 {
+		return a
+	}
+	onset := make([]float64, len(full))
+	var maxOnset float64
+	for i := range full {
+		v := full[i] + 1.5*kick[i]
+		onset[i] = v
+		maxOnset = max(maxOnset, v)
+	}
+	if maxOnset < 0.05 {
+		return a
+	}
+	var total float64
+	floor := 0.02 * maxOnset
+	for i, v := range onset {
+		if v <= floor {
+			onset[i] = 0
+		} else {
+			v -= floor
+			onset[i] = v
+			total += v * v
+		}
+	}
+	if total < 1e-6 {
 		return a
 	}
 	best, lag := 0., 0
-	fps := float64(rate) / float64(hop)
 	for l := int(math.Ceil(fps * 60 / 184)); l <= int(fps*60/68); l++ {
+		if l+1 >= len(onset)-1 {
+			break
+		}
 		var score float64
-		for i := l + 1; i < len(e)-1; i++ {
+		for i := l + 1; i < len(onset)-1; i++ {
 			score += onset[i] * max(onset[i-l], .8*onset[i-l-1], .8*onset[i-l+1])
 		}
 		score /= total
@@ -125,18 +283,32 @@ func analyze(pcm []float32, rate, channels int, grid bool) Analysis {
 	}
 	offset := math.Mod((sy-period*sx)/weight+period, period)
 	accents := make([]float64, 32)
-	var aligned float64
+	var aligned, alignedLo, alignedHi, totalLo, totalHi float64
+	mid := (a.First + a.Last) / (2 * fluxHop * decim)
 	for i, v := range onset {
+		e2 := v * v
+		if i < mid {
+			totalLo += e2
+		} else {
+			totalHi += e2
+		}
 		k := math.Round((float64(i) - offset) / period)
 		if math.Abs(float64(i)-offset-k*period) < period*.12 {
-			accents[(int(k)+32)%32] += v * v
-			aligned += v * v
+			accents[(int(k)+32)%32] += e2 + 2*kick[i]*kick[i]
+			aligned += e2
+			if i < mid {
+				alignedLo += e2
+			} else {
+				alignedHi += e2
+			}
 		}
 	}
-	// A sustained low note can correlate at many lags. A credible beat
-	// must concentrate onset energy near its predicted grid, not just
-	// have a high autocorrelation score.
-	if aligned < .40*total {
+	// A sustained low note, wandering live rhythm, or ramping tempo can match
+	// a constant period only in part of the excerpt. Require consistent grid
+	// alignment across both halves of the audible span.
+	if aligned < .40*total ||
+		(totalLo > .15*total && alignedLo < .32*totalLo) ||
+		(totalHi > .15*total && alignedHi < .32*totalHi) {
 		return a
 	}
 	bars := make([]float64, 4)
@@ -149,7 +321,10 @@ func analyze(pcm []float32, rate, channels int, grid bool) Analysis {
 			accents[i] = 0
 		}
 	}
-	pos := func(k int) int { return int(math.Round((offset + float64(k)*period) * float64(hop))) }
+	shift := float64(fluxWin/4) * float64(decim)
+	pos := func(k int) int {
+		return max(0, int(math.Round((offset+float64(k)*period)*float64(fluxHop*decim)+shift)))
+	}
 	a.Grid = Grid{60 * fps / period, min(1, best), pos(0), pos(down), pos(strongest(accents))}
 	return a
 }

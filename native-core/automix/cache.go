@@ -32,7 +32,7 @@ var pcmTable = crc32.MakeTable(crc32.Castagnoli)
 func (c *Cache) Analyze(id, quality, side string, pcm []float32, rate, ch int, spectral bool) Analysis {
 	// Read-only, synchronous view. The slice is not retained by Checksum.
 	raw := unsafe.Slice((*byte)(unsafe.Pointer(unsafe.SliceData(pcm))), len(pcm)*4)
-	key := featureKey{2, id, quality, side, rate, ch, len(pcm), spectral, crc32.Checksum(raw, pcmTable)}
+	key := featureKey{3, id, quality, side, rate, ch, len(pcm), spectral, crc32.Checksum(raw, pcmTable)}
 	c.mu.Lock()
 	for i := range c.slots {
 		if c.slots[i].key == key {

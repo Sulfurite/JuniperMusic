@@ -91,6 +91,16 @@ func (m *mixer) prepare(a, b *deck, tail []byte, cfg CrossfadeConfig, limit int)
 	}
 	m.setPhase(b, "planned")
 	samples := r.plan.Mix(x, y, rate, ch)
+	if auto && len(samples) > 0 && r.plan.Kind != "fade" && r.plan.HasVolumeHole(x, y, samples, rate, ch) {
+		fallback := automix.PlanTransition(left, right, rate, 2, a.duration, b.duration)
+		fallback.Normalized = r.plan.Normalized
+		fallback.Reason = "dip"
+		if alt := fallback.Mix(x, y, rate, ch); len(alt) > 0 && !fallback.HasVolumeHole(x, y, alt, rate, ch) {
+			r.plan, samples = fallback, alt
+		} else {
+			samples = nil
+		}
+	}
 	if len(samples) == 0 {
 		r.plan = automix.Plan{}
 		return
